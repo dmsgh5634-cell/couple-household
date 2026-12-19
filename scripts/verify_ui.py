@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""index.html(feat. 2차) UI 검증 — Playwright(Chromium) 로 실제로 조작한다.
+"""index.html UI 검증 — Playwright(Chromium) 로 실제로 조작한다.
 
 대상: 로컬 index.html (기본) 또는 LEDGER_URL 로 지정한 라이브 페이지
   1) 로그인 화면: 기본 연결값 prefill(Project URL / Publishable key) · 이메일+비밀번호 강조 ·
      매직링크 한도 안내 · 분리된 데모 샌드박스
-  2) 데모 모드: 가계부 4개(소은가게부·고정지출·은호·소이) · 390px 탭 잘림/넘침 0 ·
-     모든 화면 · CRUD · 카드 정산판 · 통계 · 문자 테스터(현대 네이버→은호네이버) · Excel 가져오기
+  2) 데모 모드 · 모바일 홈/탭 레이아웃 개편:
+     - 상단 슬림 헤더(가계부 드롭다운 4개·검색) · 연월 바(‹ 26년 12월 › · 기간) ·
+       서브 탭(달력·일일·자산·카드·예산 + TODO·메모) · 월 요약 1줄 바(표기옵션)
+     - 컴팩트 달력 + 날짜 선택 시 달력 바로 아래 선택 날짜 내역 즉시 표시(컴팩트 거래 행)
+     - 하단 5칸 내비(홈·통계·중앙 +·태그보고서·더보기)
+     - 390x844 한 화면 배치 · 탭 잘림/가로 넘침 0 · 데스크탑 1280 호환
+     - 풀스크린 + 신규 내역 입력: 날짜 화살표 · 지출/수입/이체 전환 · 할부 토글 ·
+       즐겨 찾는 태그 칩 · 커스텀 계산기 키패드(사칙연산 =, OK) · 내용 포커스 시 키패드 숨김/복귀
+     - 모든 화면 · CRUD · 카드 정산판 · 통계 · 문자 테스터 · Excel 가져오기
   3) Supabase 모드(전부 브라우저 네트워크 mock — 운영 DB 쓰기 0회):
      로그인 → ledger_* 13종 GET → 실제 CRUD(INSERT/UPDATE/DELETE) · 토큰 자동 갱신(사전/401 재시도) ·
      갱신 실패 로그아웃 · focus/visibility 즉시 동기화 · 모달 중 덮어쓰기 보류 · 10초 폴링 ·
@@ -54,8 +61,8 @@ ANDROID_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTM
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 VIEWS_DESKTOP = ["calendar", "daily", "search", "assets", "cards", "budgets", "stats", "tags", "settings"]
-BOTTOM_VIEWS = ["calendar", "daily", "cards", "stats"]
-MENU_VIEWS = ["search", "assets", "budgets", "tags", "settings"]
+SUBTAB_VIEWS = ["calendar", "daily", "assets", "cards", "budgets"]
+CALC_KEYS = ["1", "2", "3", "÷", "⌫", "4", "5", "6", "×", "C", "7", "8", "9", "-", "=", ".", "0", "00", "+", "OK"]
 
 
 def today_iso():
@@ -104,6 +111,73 @@ class Runner:
 
     def overflow(self, page):
         return page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+
+
+# =============================================================================
+# 조작 헬퍼 (새 레이아웃)
+# =============================================================================
+def select_book(page, book_id):
+    page.select_option("#bookSelect", book_id)
+    page.wait_for_timeout(160)
+
+
+def open_entry(page, desktop=False):
+    page.click("#desktopQuickAdd" if desktop else "#navQuickAdd")
+    page.wait_for_timeout(220)
+
+
+def close_entry(page):
+    page.click("#txEntry .entry-close")
+    page.wait_for_timeout(150)
+
+
+def calc_keys(page, keys):
+    for k in keys:
+        page.click(f'.calc-key[data-key="{k}"]')
+        page.wait_for_timeout(20)
+
+
+def open_todo_form(page):
+    page.click('.subtab-tools [data-action="quick-todo"]')
+    page.wait_for_timeout(120)
+    page.click('#todoSheet [data-action="todo-add"]')
+    page.wait_for_timeout(120)
+
+
+def open_memo_form(page):
+    page.click('.subtab-tools [data-action="quick-memo"]')
+    page.wait_for_timeout(120)
+    page.click('#memoSheet [data-action="memo-add"]')
+    page.wait_for_timeout(120)
+
+
+def go_view(page, view, width):
+    if width < 1024 and view in SUBTAB_VIEWS:
+        page.click(f'.subtab-btn[data-view="{view}"]')
+    elif width < 1024 and view in ("stats", "tags", "settings"):
+        page.click(f'.bn-item[data-view="{view}"]')
+    else:
+        page.click(f'.sidebar [data-view="{view}"]')
+    page.wait_for_timeout(220)
+
+
+def enter_demo(page, prefix=""):
+    page.click('[data-action="login-tab"][data-tab="demo"]')
+    page.wait_for_timeout(100)
+    page.click('[data-action="enter-demo"]')
+    page.wait_for_timeout(350)
+
+
+def layout_metrics(page):
+    return page.evaluate("""() => {
+      const box = sel => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom), right: Math.round(r.right)}; };
+      return {
+        header: box('.app-header'), month: box('.month-bar'), subtabs: box('.subtab-bar'), summary: box('.summary-line'),
+        cal: box('.cal-card'), day: box('#dayPanel'), bnav: box('.bottom-nav'), plus: box('.bn-plus'),
+        vw: window.innerWidth, vh: window.innerHeight,
+        overflow: document.documentElement.scrollWidth - window.innerWidth
+      };
+    }""")
 
 
 # =============================================================================
@@ -319,7 +393,6 @@ class MockSupabase:
                         self.rows[table].append(it)
                 return js(201, None)
             if method == "DELETE":
-                before = len(self.rows[table])
                 idq = (query.get("id") or [""])[0]
                 ibq = (query.get("import_batch_id") or [""])[0]
                 if idq.startswith("in.("):
@@ -342,6 +415,7 @@ def run_demo_viewport(browser, name, width, height):
     ctx = browser.new_context(viewport={"width": width, "height": height})
     page = ctx.new_page()
     r.attach(page, name)
+    mobile = width < 1024
 
     page.goto(URL, wait_until="load")
     page.wait_for_timeout(300)
@@ -359,223 +433,405 @@ def run_demo_viewport(browser, name, width, height):
     # 데모 탭은 분리된 샌드박스
     page.click('[data-action="login-tab"][data-tab="demo"]')
     r.check("데모 탭 — 가계부 4개 안내 + 데모 버튼", "가계부 4개" in page.inner_text("#loginRoot") and page.locator('[data-action="enter-demo"]').count() == 1)
-    page.click('[data-action="enter-demo"]')
-    page.wait_for_timeout(350)
+    enter_demo(page)
     r.check("데모 진입 후 앱 표시", page.is_visible("#appRoot") and page.is_hidden("#loginRoot"))
     r.check("데모 세션은 localStorage 데모 모드", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1') || 'null')?.mode") == "demo")
 
-    # --- 상단 요약 4개 + 가계부 4개 ---
-    kpis = page.eval_on_selector_all(".kpi .k-value", "els => els.map(e => e.textContent.trim())")
-    r.check("상단 요약 KPI 4개(수입/지출/합계/순수 지출)", len(kpis) == 4 and all("원" in k for k in kpis), str(kpis))
-    r.check("가계부 탭 4개", page.locator("#bookTabs button").count() == 4)
-    r.check("가계부 이름 4개 표시", all(n in page.inner_text("#bookTabs") for n in BOOK_NAMES), page.inner_text("#bookTabs").replace("\n", "|"))
-    tab_fit = page.evaluate("""() => Array.from(document.querySelectorAll('#bookTabs button')).map(b => {
-        const s = b.querySelector('.ellipsis');
-        return { text: b.textContent.trim(), clipped: b.scrollWidth > b.clientWidth + 1 || (s && s.scrollWidth > s.clientWidth + 1), w: b.clientWidth };
-    })""")
-    r.check("가계부 4개 탭 글자 잘림 없음", all(not t["clipped"] for t in tab_fit), str(tab_fit))
+    # --- 1. 상단 슬림 헤더: 가계부 드롭다운 + 검색 ---
+    opts = page.eval_on_selector_all("#bookSelect option", "els => els.map(e => e.textContent.trim())")
+    r.check("상단 헤더 — 가계부 드롭다운 4개(소은가게부·고정지출·은호·소이)", opts == list(BOOK_NAMES), str(opts))
+    r.check("가계부 드롭다운 기본 선택 = 소은가게부", page.input_value("#bookSelect") == BOOK_SOEUN)
+    hdr = page.evaluate("""() => { const h = document.querySelector('.app-header').getBoundingClientRect(); const s = document.querySelector('#bookSelect').getBoundingClientRect(); const b = document.querySelector('#headerSearchBtn').getBoundingClientRect(); return {h: Math.round(h.height), selRight: Math.round(s.right), btnLeft: Math.round(b.left), btnRight: Math.round(b.right), vw: window.innerWidth}; }""")
+    r.check("슬림 헤더 1줄(높이 60px 미만) + 좌측 드롭다운·우측 검색", hdr["h"] < 60 and hdr["btnLeft"] > hdr["selRight"] and hdr["btnRight"] <= hdr["vw"], str(hdr))
+
+    # --- 2. 연월 바 (1줄): < 26년 12월 > · 12월 1일 - 12월 31일 ---
+    today_js = page.evaluate("() => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return {y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate(), ymd: d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()), dim: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()}; }")
+    mn = page.inner_text(".mn-label").strip()
+    expect_mn = f"{str(today_js['y'])[-2:]}년 {today_js['m']}월"
+    period_txt = page.inner_text("#periodNote").strip()
+    expect_period = f"{today_js['m']}월 1일 - {today_js['m']}월 {today_js['dim']}일"
+    r.check("연월 바 좌측 = 26년 12월 형식", mn == expect_mn, f"{mn!r} vs {expect_mn!r}")
+    r.check("연월 바 우측 = 월 시작일~말일(12월 1일 - 12월 31일)", period_txt == expect_period, f"{period_txt!r} vs {expect_period!r}")
+    r.check("연월 바 라벨 잘림 없음", page.evaluate("() => { const e = document.querySelector('.mn-label'); return e.scrollWidth <= e.clientWidth + 1; }"))
+    page.click('.month-bar [data-action="month-prev"]')
+    page.wait_for_timeout(150)
+    r.check("연월 바 이전 달 이동", page.inner_text(".mn-label").strip() != mn)
+    page.click(".mn-label")
+    page.wait_for_timeout(150)
+    r.check("연월 라벨 탭 → 오늘로 복귀", page.inner_text(".mn-label").strip() == mn)
+
+    # --- 3. 서브 탭 바 (1줄, 밑줄 활성) + TODO/메모 ---
+    sub_texts = page.eval_on_selector_all(".subtab-btn", "els => els.map(e => e.textContent.trim())")
+    r.check("상단 서브 탭 5개: 달력·일일·자산·카드·예산", sub_texts == ["달력", "일일", "자산", "카드", "예산"], str(sub_texts))
+    r.check("서브 탭 활성 = 달력 + 밑줄(border-bottom) 표시", "active" in (page.get_attribute('.subtab-btn[data-view="calendar"]', "class") or "") and page.evaluate("() => { const e = document.querySelector('.subtab-btn.active'); const cs = getComputedStyle(e); return cs.borderBottomWidth === '2px' && cs.borderBottomStyle === 'solid'; }"))
+    sub_fit = page.evaluate("""() => Array.from(document.querySelectorAll('.subtab-btn')).map(b => b.scrollWidth <= b.clientWidth + 1)""")
+    r.check("서브 탭 글자 잘림 없음", all(sub_fit), str(sub_fit))
+    r.check("서브 탭 우측 작은 버튼 TODO · 메모", page.inner_text(".subtab-tools").split() == ["TODO", "메모"], page.inner_text(".subtab-tools").replace("\n", "|"))
+
+    # --- 4. 월 요약 1줄 바 + 표기옵션 ---
+    sums = page.eval_on_selector_all(".summary-line .sum-item", "els => els.map(e => ({k: e.dataset.sum, t: e.textContent.replace(/\\s+/g, ' ').trim(), cls: e.className}))")
+    r.check("월 요약 1줄 바 기본 3항목(수입·지출·합계) + ₩ 표기", [s["k"] for s in sums] == ["income", "expense", "total"] and all("₩" in s["t"] for s in sums), str(sums))
+    r.check("요약 색상 구분(수입 파랑·지출 빨강/주황·합계 검정)", page.evaluate("""() => { const inc = getComputedStyle(document.querySelector('.sum-item.sum-income')).color; const exp = getComputedStyle(document.querySelector('.sum-item.sum-expense')).color; const tot = getComputedStyle(document.querySelector('.sum-item.sum-total')).color; return inc !== exp && inc !== tot && exp !== tot; }"""))
+    r.check("표기옵션 버튼 위치(요약 바 우측)", page.evaluate("() => { const a = document.querySelector('.sum-items').getBoundingClientRect(); const b = document.querySelector('.opt-btn').getBoundingClientRect(); return b.left >= a.right - 1; }"))
+    # 가계부 전환 (드롭다운)
+    sum_before = page.inner_text(".sum-items")
+    select_book(page, BOOK_SOI)
+    sum_soi = page.inner_text(".sum-items")
+    r.check("가계부 드롭다운 전환(소이) → 요약 변경", sum_before != sum_soi and page.input_value("#bookSelect") == BOOK_SOI)
+    select_book(page, BOOK_EUNHO)
+    sum_eunho = page.inner_text(".sum-items")
+    r.check("소이 ↔ 은호 요약 서로 다름", sum_soi != sum_eunho)
+    select_book(page, BOOK_FIXED)
+    sum_fixed_before = page.inner_text(".sum-items")
+    r.check("고정지출 가계부 전환", page.input_value("#bookSelect") == BOOK_FIXED and "₩" in sum_fixed_before)
+    # 표기옵션: 순수 지출 표시 + 저축/종신보험 제외
+    page.click(".opt-btn")
+    page.wait_for_timeout(150)
+    opt_keys = page.eval_on_selector_all('#modalRoot [data-action="summary-opt"]', "els => els.map(e => e.dataset.opt)")
+    r.check("표기옵션 시트 — 순수 지출·저축/종신보험 제외·수입/지출/합계 토글", set(opt_keys) == {"income", "expense", "total", "pure", "excludeSavings"}, str(opt_keys))
+    page.click('#modalRoot [data-action="summary-opt"][data-opt="pure"]')
+    page.wait_for_timeout(150)
+    r.check("표기옵션 — 순수 지출 항목 표시", page.locator('.sum-item[data-sum="pure"]').count() == 1 and "순수 지출" in page.inner_text(".sum-items").replace("\n", " "))
+    page.click('#modalRoot [data-action="summary-opt"][data-opt="excludeSavings"]')
+    page.wait_for_timeout(150)
+    sum_fixed_excl = page.inner_text(".sum-items")
+    r.check("저축/종신보험 제외 → 지출·합계가 순수 지출 기준으로 변경", sum_fixed_excl != sum_fixed_before and "지출·순수" in sum_fixed_excl.replace("\n", " "))
+    page.click('#modalRoot [data-action="summary-opt"][data-opt="excludeSavings"]')
+    page.wait_for_timeout(120)
+    page.click('#modalRoot [data-action="summary-opt"][data-opt="pure"]')
+    page.wait_for_timeout(120)
+    page.click('#modalRoot .modal-head .modal-close')
+    page.wait_for_timeout(150)
+    r.check("표기옵션 닫기 후 기본 3항목으로 복귀", page.locator(".summary-line .sum-item").count() == 3 and page.locator('#modalRoot .modal').count() == 0)
+    select_book(page, BOOK_SOEUN)
+
+    if mobile:
+        # --- 6. 하단 5칸 내비게이션 ---
+        bn_texts = page.eval_on_selector_all(".bottom-nav .bn-item", "els => els.map(e => e.textContent.trim())")
+        r.check("하단 5칸 내비 — 홈·통계·태그보고서·더보기 + 중앙 원형 +", bn_texts == ["🏠홈", "📊통계", "🏷️태그보고서", "☰더보기"] and page.is_visible(".bn-plus") and "＋" in page.inner_text(".bn-plus"), str(bn_texts))
+        bn_fit = page.evaluate("""() => Array.from(document.querySelectorAll('.bottom-nav .bn-lbl')).map(b => b.scrollWidth <= b.clientWidth + 1)""")
+        r.check("하단 탭 라벨 잘림 없음", all(bn_fit), str(bn_fit))
+        bn_style = page.evaluate("""() => { const n = document.querySelector('.bottom-nav'); const p = document.querySelector('.bn-plus'); const cs = getComputedStyle(n); const nr = n.getBoundingClientRect(), pr = p.getBoundingClientRect(); return {pos: cs.position, plusRadius: getComputedStyle(p).borderRadius, protrude: Math.round(nr.top - pr.top), w: Math.round(nr.width), bottom: Math.round(nr.bottom)}; }""")
+        r.check("하단 내비 고정 + 중앙 + 돌출 원형 버튼", bn_style["pos"] == "fixed" and bn_style["protrude"] > 5 and bn_style["w"] == 390 and bn_style["bottom"] == height and ("%" in bn_style["plusRadius"] or bn_style["plusRadius"] == "27px"), str(bn_style))
+        # --- 5. 달력 + 선택 날짜 내역 한 화면 ---
+        lm = layout_metrics(page)
+        ok_order = (lm["header"] and lm["month"] and lm["subtabs"] and lm["summary"] and lm["cal"] and lm["day"] and lm["bnav"])
+        r.check("모바일 390: 헤더→연월→서브탭→요약→달력→선택날짜 내역→하단탭 순서 배치", bool(ok_order) and lm["header"]["y"] < lm["month"]["y"] < lm["subtabs"]["y"] < lm["summary"]["y"] < lm["cal"]["y"] < lm["day"]["y"] < lm["bnav"]["y"], str(lm))
+        r.check("모바일 390: 달력 바로 아래 선택 날짜 내역(구분선 cal-sep) + 한 화면에 수용", lm["day"]["bottom"] <= lm["bnav"]["y"] and lm["cal"]["bottom"] <= lm["day"]["y"] and page.is_visible(".cal-sep") and lm["overflow"] <= 0, f"dayBottom={lm['day']['bottom']} bnavY={lm['bnav']['y']} overflow={lm['overflow']}")
+    else:
+        r.check("데스크탑 1280: 하단 내비 숨김 + 사이드바 표시", (not page.is_visible(".bottom-nav")) and page.is_visible("#sidebar"))
+        r.check("데스크탑 1280: 헤더·연월·서브탭·요약·달력·내역·사이드 패널 표시", all([page.is_visible(".app-header"), page.is_visible(".month-bar"), page.is_visible(".subtab-bar"), page.is_visible(".summary-line"), page.is_visible(".cal-card"), page.is_visible("#dayPanel"), page.is_visible(".cal-side")]))
+        r.check("데스크탑 1280 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
     r.check("첫 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
-    # 가계부 전환 (4개 모두)
-    before = page.eval_on_selector_all(".kpi .k-value", "els => els.map(e => e.textContent.trim())")
-    page.click(f'#bookTabs button[data-book="{BOOK_SOI}"]')
-    page.wait_for_timeout(150)
-    after_soi = page.eval_on_selector_all(".kpi .k-value", "els => els.map(e => e.textContent.trim())")
-    r.check("가계부 전환(소이) 시 요약 변경 + 활성 표시", before != after_soi and "active" in (page.get_attribute(f'#bookTabs button[data-book="{BOOK_SOI}"]', "class") or ""))
-    page.click(f'#bookTabs button[data-book="{BOOK_EUNHO}"]')
-    page.wait_for_timeout(120)
-    after_eunho = page.eval_on_selector_all(".kpi .k-value", "els => els.map(e => e.textContent.trim())")
-    r.check("소이 ↔ 은호 요약 서로 다름", after_soi != after_eunho)
-    page.click(f'#bookTabs button[data-book="{BOOK_FIXED}"]')
-    page.wait_for_timeout(150)
-    after_fixed = page.eval_on_selector_all(".kpi .k-value", "els => els.map(e => e.textContent.trim())")
-    r.check("고정지출 — 저축·종신보험 제외 순수 지출 분리", after_fixed[1] != after_fixed[3], f"지출={after_fixed[1]} 순수={after_fixed[3]}")
-    if width >= 1024:
-        r.check("데스크탑 사이드 가계부 전환 탭 4개", page.locator("#sidebar .side-books button").count() == 4)
-        page.click(f'#sidebar .side-books button[data-book="{BOOK_SOI}"]')
-        page.wait_for_timeout(150)
-        r.check("사이드 탭으로 소이 가계부 전환", "active" in (page.get_attribute(f'#bookTabs button[data-book="{BOOK_SOI}"]', "class") or ""))
-    page.click(f'#bookTabs button[data-book="{BOOK_SOEUN}"]')
-    page.wait_for_timeout(150)
-
-    # 월 이동
-    ml0 = page.inner_text(".summary-head .mlabel")
-    page.click('.summary-head [data-action="month-prev"]')
-    page.wait_for_timeout(150)
-    r.check("월 이동(이전 달)", ml0 != page.inner_text(".summary-head .mlabel"))
-    page.click('.summary-head [data-action="month-today"]')
-    page.wait_for_timeout(150)
-    r.check("오늘 버튼으로 복귀", page.inner_text(".summary-head .mlabel") == ml0)
+    # --- 검색 아이콘 → 검색 뷰 ---
+    page.click("#headerSearchBtn")
+    page.wait_for_timeout(200)
+    r.check("헤더 검색(🔍) 아이콘 → 거래 검색 뷰 오픈", "거래 검색" in page.inner_text("#viewRoot") and "active" in (page.get_attribute("#headerSearchBtn", "class") or "") and r.overflow(page) <= 0)
+    if mobile:
+        page.click('.bn-item[data-view="calendar"]')
+    else:
+        page.click('.sidebar [data-view="calendar"]')
+    page.wait_for_timeout(200)
 
     # --- 모든 화면 탐색 ---
-    if width >= 1024:
+    if not mobile:
         for v in VIEWS_DESKTOP:
             page.click(f'.sidebar [data-action="nav"][data-view="{v}"]')
-            page.wait_for_timeout(220)
+            page.wait_for_timeout(180)
             txt = page.inner_text("#viewRoot")
-            ov = r.overflow(page)
-            r.check(f"화면 {v} 렌더링 · 넘침 0", len(txt) > 60 and ov <= 0, f"len={len(txt)} overflow={ov}")
+            r.check(f"화면 {v} 렌더링 · 넘침 0", len(txt) > 40 and r.overflow(page) <= 0, f"len={len(txt)} overflow={r.overflow(page)}")
+        page.click('.sidebar [data-view="calendar"]')
+        page.wait_for_timeout(150)
+        page.click('.subtab-btn[data-view="daily"]')
+        page.wait_for_timeout(180)
+        r.check("데스크탑 서브 탭(일일) 전환 동작", "일일" in page.inner_text(".subtab-bar") and page.locator('.subtab-btn.active[data-view="daily"]').count() == 1 and r.overflow(page) <= 0)
+        page.click('.sidebar [data-view="calendar"]')
+        page.wait_for_timeout(150)
     else:
-        for v in BOTTOM_VIEWS:
-            page.click(f'.bottom-nav [data-view="{v}"]')
-            page.wait_for_timeout(220)
+        for v in ["daily", "assets", "cards", "budgets", "calendar"]:
+            page.click(f'.subtab-btn[data-view="{v}"]')
+            page.wait_for_timeout(180)
             txt = page.inner_text("#viewRoot")
-            r.check(f"하단탭 {v} 렌더링 · 넘침 0", len(txt) > 60 and r.overflow(page) <= 0, f"len={len(txt)} overflow={r.overflow(page)}")
-        for v in MENU_VIEWS:
-            page.click('.bottom-nav [data-action="open-menu"]')
-            page.wait_for_timeout(120)
-            page.click(f'.modal [data-action="nav"][data-view="{v}"]')
-            page.wait_for_timeout(220)
+            r.check(f"서브 탭 {v} 렌더링 · 넘침 0", len(txt) > 40 and r.overflow(page) <= 0 and "active" in (page.get_attribute(f'.subtab-btn[data-view="{v}"]', "class") or ""), f"len={len(txt)} overflow={r.overflow(page)}")
+        for v, needle in [("stats", "통계"), ("tags", "태그 리포트"), ("settings", "더보기")]:
+            page.click(f'.bn-item[data-view="{v}"]')
+            page.wait_for_timeout(200)
             txt = page.inner_text("#viewRoot")
-            r.check(f"메뉴시트 {v} 렌더링 · 넘침 0", len(txt) > 60 and r.overflow(page) <= 0, f"len={len(txt)} overflow={r.overflow(page)}")
+            r.check(f"하단 탭 {v} 렌더링 · 넘침 0", needle in txt and r.overflow(page) <= 0, f"len={len(txt)} overflow={r.overflow(page)}")
+            r.check(f"하단 탭 {v} — 서브탭/요약 숨김", (not page.is_visible(".subtab-bar")) and (not page.is_visible(".summary-line")))
+        page.click('.bn-item[data-view="calendar"]')
+        page.wait_for_timeout(200)
+        r.check("하단 탭 홈 → 달력 홈 복귀", page.locator('.subtab-btn.active[data-view="calendar"]').count() == 1 and page.is_visible(".summary-line"))
 
-    # --- 달력: 날짜 선택 → 한 번 더 클릭 = 빠른 입력 모달 ---
-    page.locator('.sidebar [data-action="nav"][data-view="calendar"]' if width >= 1024 else '.bottom-nav [data-view="calendar"]').first.click()
-    page.wait_for_timeout(200)
+    # --- 달력: 날짜 선택 → 달력 바로 아래 내역 즉시 표시 (탭 전환 없음) ---
+    page.click(".mn-label")
+    page.wait_for_timeout(150)
+    today = today_js["ymd"]
+    r.check("달력 기본 선택일 = 오늘 + 오늘 강조 배경", page.locator(f'.cal-cell.sel[data-date="{today}"]').count() == 1 and page.locator(f'.cal-cell.today[data-date="{today}"]').count() == 1 and page.evaluate("""() => { const t = document.querySelector('.cal-cell.today'); const o = document.querySelector('.cal-cell:not(.today):not(.sel)'); return t && o && getComputedStyle(t).backgroundColor !== getComputedStyle(o).backgroundColor; }"""))
+    r.check("달력 요일 색: 일 파랑 · 토 빨강", page.evaluate("""() => { const sun = getComputedStyle(document.querySelector('.cal-dow.sun')).color; const sat = getComputedStyle(document.querySelector('.cal-dow.sat')).color; const satDay = getComputedStyle(document.querySelector('.cal-cell[data-dow="6"] .cal-day')).color; const sunDay = getComputedStyle(document.querySelector('.cal-cell[data-dow="0"] .cal-day')).color; return sun !== sat && sun === sunDay && sat === satDay; }"""))
+    r.check("달력 이전/다음 달 날짜 연하게(out) 표시", page.locator(".cal-cell.out").count() > 0 and page.evaluate("() => parseFloat(getComputedStyle(document.querySelector('.cal-cell.out')).opacity) < 0.8"))
+    page.click('.cal-cell[data-date="2026-12-05"]')
+    page.wait_for_timeout(180)
+    r.check("날짜 선택 → 탭 전환 없이 달력 유지 + 선택 테두리 하이라이트", page.locator('.cal-cell.sel[data-date="2026-12-05"]').count() == 1 and page.locator('.subtab-btn.active[data-view="calendar"]').count() == 1 and page.evaluate("() => { const e = document.querySelector('.cal-cell.sel'); const cs = getComputedStyle(e); return parseFloat(cs.borderTopWidth) >= 1; }"))
+    r.check("날짜 선택 → 달력 바로 아래 내역 즉시 표시(12월 5일)", "12월 5일" in page.inner_text("#dayPanel") and "중고거래" in page.inner_text("#dayPanel"))
+    # 행 구조: 원형 아이콘 · 분류 실선 배지 · 태그 점선 배지 · 금액/등록자
+    row_info = page.evaluate("""() => { const r = document.querySelector('#dayPanel .tx-item'); if (!r) return null; const ic = r.querySelector('.tx-icon'); const cat = r.querySelector('.badge.cat-solid'); const tag = r.querySelector('.badge.tag-dash'); const amt = r.querySelector('.tx-amount'); const reg = r.querySelector('.tx-registrant'); return {radius: ic ? getComputedStyle(ic).borderRadius : '', catBorder: cat ? getComputedStyle(cat).borderStyle : '', tagBorder: tag ? getComputedStyle(tag).borderStyle : '', reg: reg ? reg.textContent.trim() : '', hasAmt: !!amt, title: r.querySelector('.tx-title') ? r.querySelector('.tx-title').textContent.trim() : '', bg: tag ? getComputedStyle(tag).borderTopColor : ''}; }""")
+    r.check("거래 행 컴팩트 카드 — 원형 카테고리 아이콘·내용·분류(실선)·태그(점선)·금액·등록자", bool(row_info) and row_info["radius"] == "50%" and row_info["catBorder"] == "solid" and row_info["tagBorder"] == "dashed" and row_info["hasAmt"] and len(row_info["reg"]) > 0, str(row_info))
+    # 행 탭 → 기존 거래 수정 모달
+    page.locator("#dayPanel .tx-item").first.click()
+    page.wait_for_timeout(150)
+    r.check("거래 행 탭 → 거래 수정 모달(날짜 2026-12-05)", page.is_visible('form[data-form="tx"]') and page.input_value('form[data-form="tx"] input[name="dateInput"]') == "2026-12-05" and page.locator('.modal [data-action="tx-delete"]').count() == 1)
+    page.click(".modal .modal-close")
+    page.wait_for_timeout(120)
+    # 내역 없는 날짜
+    empty_date = page.evaluate("""() => { const sel = document.querySelector('.cal-cell.sel')?.dataset.date; const c = Array.from(document.querySelectorAll('.cal-cell:not(.out)')).find(x => x.dataset.income === '0' && x.dataset.expense === '0' && x.dataset.date !== sel); return c ? c.dataset.date : null; }""")
+    if empty_date:
+        page.click(f'.cal-cell[data-date="{empty_date}"]')
+        page.wait_for_timeout(160)
+        dp = page.inner_text("#dayPanel")
+        r.check("내역 없는 날짜 → '내역이 없습니다 · +로 추가' 한 줄 안내 + 간편 추가 버튼", "내역이 없습니다 · +로 추가" in dp and page.locator('#dayPanel [data-action="tx-add-date"]').count() >= 1)
+    # 날짜 선택 후 중앙 + → 선택 날짜가 기본값
     page.click('.cal-cell[data-date="2026-12-05"]')
     page.wait_for_timeout(150)
-    r.check("달력 날짜 선택", " sel" in " " + (page.get_attribute('.cal-cell[data-date="2026-12-05"]', "class") or ""))
-    page.click('.cal-cell[data-date="2026-12-05"]')
-    page.wait_for_timeout(150)
-    r.check("날짜 한 번 더 클릭 → 신규 내역 모달(날짜 미리 채움)", page.is_visible('form[data-form="tx"]') and page.input_value('form[data-form="tx"] input[name="dateInput"]') == "2026-12-05")
-    book_opts = page.eval_on_selector_all('form[data-form="tx"] select[name="bookId"] option', "els => els.map(e => e.textContent.trim())")
-    r.check("거래 입력 가계부 선택 4개", book_opts == list(BOOK_NAMES), str(book_opts))
-    page.click('.modal .modal-close')
-    page.wait_for_timeout(100)
-    r.check("모달 닫기", page.locator("#modalRoot .modal").count() == 0)
-    if width >= 1024:
-        r.check("데스크탑 우측 주간 합계 패널", "주간 합계" in page.inner_text("#viewRoot"))
+    if page.locator("#dayPanel .tx-item").count() == 0:
+        page.click('.cal-cell[data-date="2026-12-05"]')
+        page.wait_for_timeout(120)
+
+    # --- 풀스크린 + 신규 내역 입력 (모바일 390 상세 / 데스크탑 기본) ---
+    open_entry(page, desktop=not mobile)
+    entry_ok = page.is_visible("#txEntry") and page.input_value('#txEntryForm input[name="dateInput"]') == "2026-12-05" and page.inner_text("#entryDateLbl") == "2026/12/05"
+    r.check("중앙 + 버튼 → 신규 내역 입력 화면(선택 날짜 2026-12-05 기본값)", entry_ok)
+    if mobile:
+        box = page.evaluate("""() => { const m = document.querySelector('#txEntry').getBoundingClientRect(); return {x: Math.round(m.x), y: Math.round(m.y), w: Math.round(m.width), h: Math.round(m.height), vw: window.innerWidth, vh: window.innerHeight, overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+        r.check("모바일 390 풀스크린 입력 화면(화면 전체 덮음) + 가로 넘침 0", box["x"] == 0 and box["y"] == 0 and box["w"] == 390 and box["h"] >= 840 and box["overflow"] <= 0, str(box))
+        # 날짜 화살표 하루씩 이동
+        page.click('[data-action="entry-date-prev"]'); page.wait_for_timeout(90)
+        prev_ok = page.inner_text("#entryDateLbl") == "2026/12/04"
+        page.click('[data-action="entry-date-next"]'); page.wait_for_timeout(90)
+        page.click('[data-action="entry-date-next"]'); page.wait_for_timeout(90)
+        next_ok = page.inner_text("#entryDateLbl") == "2026/12/06"
+        page.click('[data-action="entry-date-prev"]'); page.wait_for_timeout(90)
+        r.check("입력 화면 날짜 화살표 ‹ › 하루씩 이동", prev_ok and next_ok and page.inner_text("#entryDateLbl") == "2026/12/05")
+        # 종류 전환: 지출 → 수입 → 이체 → 지출
+        r.check("입력 화면 기본 종류 = 지출 + 할부/즐겨찾기 노출", page.inner_text("#entryKindLbl") == "지출" and page.is_visible("#entryInstBtn") and page.is_visible("#entryFavBox"))
+        page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(90)
+        page.click('#entryKindMenu [data-action="entry-kind"][data-kind="income"]'); page.wait_for_timeout(120)
+        r.check("지출 ⌄ 추가 → 수입 전환 시 할부·즐겨찾기 숨김", page.inner_text("#entryKindLbl") == "수입" and (not page.is_visible("#entryInstBtn")) and (not page.is_visible("#entryFavBox")))
+        page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(90)
+        page.click('#entryKindMenu [data-action="entry-kind"][data-kind="transfer"]'); page.wait_for_timeout(120)
+        r.check("이체 전환 시 분류 숨김 + 이체 도착 계좌 노출", page.inner_text("#entryKindLbl") == "이체" and (not page.is_visible(".entry-field-category")) and page.is_visible(".entry-field-transfer"))
+        page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(90)
+        page.click('#entryKindMenu [data-action="entry-kind"][data-kind="expense"]'); page.wait_for_timeout(120)
+        r.check("지출로 복귀 — 할부·즐겨찾기 카드 다시 노출", page.inner_text("#entryKindLbl") == "지출" and page.is_visible("#entryInstBtn") and page.is_visible("#entryFavBox"))
+        # 할부 개월 선택
+        page.click("#entryInstBtn"); page.wait_for_timeout(100)
+        inst_opts = page.locator("#entryInstPop [data-action='entry-inst']").count()
+        page.click('#entryInstPop [data-action="entry-inst"][data-months="3"]'); page.wait_for_timeout(100)
+        r.check("할부 탭 → 개월 선택(일시불+2~12개월) → '할부 3개월' 반영", inst_opts == 12 and page.inner_text("#entryInstBtn") == "할부 3개월" and page.input_value('#txEntryForm input[name="installmentLabel"]') == "할부 3개월")
+        # 즐겨 찾는 태그 칩 (분류 + 최근 태그 동적 생성)
+        fav_info = page.evaluate("""() => { const box = document.querySelector('#entryFavBox'); const chips = Array.from(box.querySelectorAll('.fav-chip')); return {n: chips.length, cats: box.querySelectorAll('[data-action="fav-cat"]').length, tags: box.querySelectorAll('[data-action="fav-tag"]').length, kinds: Array.from(new Set(Array.from(box.querySelectorAll('.fav-kind')).map(e => e.textContent.trim())))}; }""")
+        r.check("즐겨 찾는 태그 카드 박스 — 분류·태그 칩 그리드 동적 생성", fav_info["n"] >= 4 and fav_info["cats"] >= 1 and fav_info["tags"] >= 1 and set(fav_info["kinds"]) == {"분류", "태그"}, str(fav_info))
+        first_cat = page.locator('#entryFavBox [data-action="fav-cat"]').first
+        cat_id = first_cat.get_attribute("data-id")
+        first_cat.click(); page.wait_for_timeout(90)
+        r.check("즐겨 찾는 분류 칩 탭 → 분류 즉시 선택 + 활성 표시", page.input_value('#txEntryForm select[name="categoryId"]') == cat_id and "active" in (first_cat.get_attribute("class") or ""))
+        first_tag = page.locator('#entryFavBox [data-action="fav-tag"]').first
+        tag_val = first_tag.get_attribute("data-tag")
+        first_tag.click(); page.wait_for_timeout(90)
+        r.check("즐겨 찾는 태그 칩 탭 → 태그 즉시 추가 + 활성 표시", tag_val in page.input_value('#txEntryForm input[name="tags"]') and "active" in (first_tag.get_attribute("class") or ""))
+        # 커스텀 계산기 키패드
+        keys = page.eval_on_selector_all(".calc-key", "els => els.map(e => e.dataset.key)")
+        r.check("커스텀 계산기 키패드 4×5 배열(1 2 3 ÷ ⌫ / … / . 0 00 + OK)", keys == CALC_KEYS, str(keys))
+        r.check("키패드 미니 바 — 미리보기 + 키보드 전환 버튼", page.is_visible("#entryPreview") and page.inner_text("#entryKbToggle") == "키보드 전환")
+        page.click("#entryKbToggle"); page.wait_for_timeout(120)
+        os_mode = page.inner_text("#entryKbToggle") == "키배열" and (not page.is_visible(".calc-grid")) and page.is_visible(".entry-amount-native") and page.is_visible("#entryKbToggle")
+        page.click("#entryKbToggle"); page.wait_for_timeout(120)
+        r.check("키보드 전환 → OS 숫자 입력 전환, 키배열로 복귀", os_mode and page.inner_text("#entryKbToggle") == "키보드 전환" and page.is_visible(".calc-grid") and (not page.is_visible(".entry-amount-native")))
+        # 내용/태그/메모 포커스 시 키패드 숨김 → 금액 탭 시 복귀
+        hides = []
+        for field in ["merchant", "tags", "memo"]:
+            page.click(f'#txEntryForm [name="{field}"]')
+            page.wait_for_timeout(110)
+            hides.append(not page.is_visible("#entryKeypad"))
+            page.click(".entry-amount-display")
+            page.wait_for_timeout(110)
+            hides.append(page.is_visible("#entryKeypad"))
+        r.check("내용·태그·메모 입력칸 포커스 → 키패드 숨김, 금액칸 탭 → 키패드 복귀", all(hides), str(hides))
+        page.fill('#txEntryForm input[name="merchant"]', "QA계산기식당")
+        page.click(".entry-amount-display"); page.wait_for_timeout(100)
+        calc_keys(page, ["1", "2", "0", "0", "0", "+", "3", "5", "0", "0", "="])
+        r.check("계산기 사칙연산 = (12000+3500=15500)", page.inner_text("#entryAmountText").strip() == "15,500" and "15,500" in page.inner_text("#entryPreview") and page.input_value('#txEntryForm input[name="amount"]') == "15500")
+        page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(150)
+        r.check("OK → 금액 확정 + 저장 버튼 강조(내용 입력 중이므로 즉시 저장 안 함)", page.is_visible("#txEntry") and "emphasis" in (page.get_attribute("#entrySaveBtn", "class") or "") and "15,500" in page.inner_text("#entrySaveBtn"))
+        page.click("#entrySaveBtn"); page.wait_for_timeout(300)
+        r.check("저장 → 입력 화면 닫힘 + 내역 추가 토스트", page.locator("#txEntry").count() == 0 and "내역을 추가했습니다" in page.inner_text("#toastRoot"))
+        r.check("저장된 내역이 선택 날짜(12월 5일) 내역에 즉시 표시", "QA계산기식당" in page.inner_text("#dayPanel") and "15,500원" in page.inner_text("#dayPanel"))
+        stored = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.merchant === 'QA계산기식당'); return t ? {date: t.date, amount: t.amount, kind: t.kind, categoryId: t.categoryId, tags: t.tags, installmentLabel: t.installmentLabel} : null; }""")
+        r.check("저장 데이터 — 날짜·금액·분류·태그·할부 반영", bool(stored) and stored["date"] == "2026-12-05" and stored["amount"] == 15500 and stored["kind"] == "expense" and stored["categoryId"] == cat_id and tag_val in stored["tags"] and stored["installmentLabel"] == "할부 3개월", str(stored))
+        # 자투리: C/⌫ + 내용 없이 OK = 즉시 저장
+        page.click("#navQuickAdd"); page.wait_for_timeout(200)
+        calc_keys(page, ["5", "0", "0", "0"])
+        page.click('.calc-key[data-key="C"]'); page.wait_for_timeout(60)
+        cleared = page.inner_text("#entryAmountText").strip() == "금액을 입력하세요"
+        calc_keys(page, ["1", "0", "0", "0", "⌫"])
+        r.check("계산기 C(초기화)·⌫(삭제) 동작", cleared and page.inner_text("#entryAmountText").strip() == "100")
+        page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(300)
+        r.check("내용 입력 없이 OK → 계산 확정과 함께 즉시 저장", page.locator("#txEntry").count() == 0 and "내역을 추가했습니다" in page.inner_text("#toastRoot"))
+    else:
+        # 데스크탑: 입력 화면 기본 동작 확인 후 닫기
+        r.check("데스크탑 입력 화면 — 중앙 모달 + 커스텀 키패드 표시 + 넘침 0", page.is_visible("#entryKeypad") and page.locator(".calc-key").count() == 20 and r.overflow(page) <= 0)
+        page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(90)
+        page.click('#entryKindMenu [data-action="entry-kind"][data-kind="income"]'); page.wait_for_timeout(100)
+        r.check("데스크탑 입력 화면 — 종류 전환(수입) 동작", page.inner_text("#entryKindLbl") == "수입" and not page.is_visible("#entryInstBtn"))
+        close_entry(page)
+    r.check("입력 화면 닫힘 후 달력 유지", page.locator("#txEntry").count() == 0 and page.locator(".subtab-btn.active[data-view='calendar']").count() == 1)
 
     # --- 내역 추가/수정/삭제 (데모) ---
-    today = page.evaluate("() => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }")
-    page.click('[data-action="quick-tx"]')
+    page.click(".mn-label")
     page.wait_for_timeout(150)
-    page.fill('form[data-form="tx"] input[name="dateInput"]', today)
-    page.fill('form[data-form="tx"] input[name="amount"]', "12345")
-    page.select_option('form[data-form="tx"] select[name="categoryId"]', label="🍚 외식")
-    page.fill('form[data-form="tx"] input[name="merchant"]', "QA테스트식당")
-    page.fill('form[data-form="tx"] input[name="tags"]', "qa, 테스트")
-    page.click('form[data-form="tx"] button[type="submit"]')
-    page.wait_for_timeout(200)
-    r.check("신규 내역 저장(모달 닫힘 + 토스트)", page.locator("#modalRoot .modal").count() == 0 and "내역을 추가했습니다" in page.inner_text("#toastRoot"))
-    if width >= 1024:
-        page.click('.sidebar [data-view="daily"]')
-    else:
-        page.click('.bottom-nav [data-view="daily"]')
-    page.wait_for_timeout(200)
+    today = today_js["ymd"]
+    open_entry(page, desktop=not mobile)
+    page.wait_for_timeout(120)
+    page.select_option('#txEntryForm select[name="categoryId"]', label="🍚 외식")
+    page.fill('#txEntryForm input[name="merchant"]', "QA테스트식당")
+    page.fill('#txEntryForm input[name="tags"]', "qa, 테스트")
+    page.click(".entry-amount-display")
+    page.wait_for_timeout(100)
+    calc_keys(page, ["1", "2", "3", "4", "5"])
+    page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+    page.click("#entrySaveBtn")
+    page.wait_for_timeout(250)
+    r.check("신규 내역 저장(입력 화면 닫힘 + 토스트)", page.locator("#txEntry").count() == 0 and "내역을 추가했습니다" in page.inner_text("#toastRoot"))
+    go_view(page, "daily", width)
+    page.wait_for_timeout(120)
     daily_txt = page.inner_text("#viewRoot")
     r.check("일일 내역에 추가한 거래 표시", "QA테스트식당" in daily_txt and "12,345원" in daily_txt)
-    row = page.locator('.tx-item', has_text="QA테스트식당").first
-    row.locator('[data-action="tx-edit"]').click()
+    row = page.locator("#viewRoot .tx-item", has_text="QA테스트식당").first
+    row.click()
     page.wait_for_timeout(150)
     page.fill('form[data-form="tx"] input[name="amount"]', "22345")
     page.click('form[data-form="tx"] button[type="submit"]')
     page.wait_for_timeout(200)
     r.check("내역 수정 반영", "22,345원" in page.inner_text("#viewRoot") and "내역을 수정했습니다" in page.inner_text("#toastRoot"))
-    row = page.locator('.tx-item', has_text="QA테스트식당").first
-    row.locator('[data-action="tx-delete"]').click()
+    row = page.locator("#viewRoot .tx-item", has_text="QA테스트식당").first
+    row.click()
+    page.wait_for_timeout(150)
+    page.click('.modal [data-action="tx-delete"]')
     page.wait_for_timeout(120)
     page.click('[data-action="confirm-ok"]')
     page.wait_for_timeout(200)
     r.check("내역 삭제 완료", "QA테스트식당" not in page.inner_text("#viewRoot"))
 
+    # --- TODO/메모 시트 ---
+    go_view(page, "calendar", width)
+    page.click('.subtab-tools [data-action="quick-todo"]')
+    page.wait_for_timeout(150)
+    r.check("TODO 버튼 → TODO 시트(목록 + 추가)", page.is_visible("#todoSheet") and "할 일" in page.inner_text("#todoSheet") and page.locator('#todoSheet [data-action="todo-add"]').count() == 1)
+    page.click("#todoSheet [data-action='todo-add']")
+    page.wait_for_timeout(120)
+    r.check("TODO 시트에서 할 일 추가 폼 오픈", page.is_visible('form[data-form="todo"]'))
+    page.click(".modal .modal-close")
+    page.wait_for_timeout(100)
+    page.click('.subtab-tools [data-action="quick-memo"]')
+    page.wait_for_timeout(150)
+    r.check("메모 버튼 → 메모 시트(목록 + 추가)", page.is_visible("#memoSheet") and "메모" in page.inner_text("#memoSheet") and page.locator('#memoSheet [data-action="memo-add"]').count() == 1)
+    page.click(".modal .modal-close")
+    page.wait_for_timeout(100)
+
     # --- 카드: 실적 + 즉시결제 정산판 ---
-    if width >= 1024:
-        page.click('.sidebar [data-view="cards"]')
-    else:
-        page.click('.bottom-nav [data-view="cards"]')
-    page.wait_for_timeout(220)
+    go_view(page, "cards", width)
     cards_txt = page.inner_text("#viewRoot")
     r.check("카드 화면 — 실적 + 즉시결제 정산판", "카드 실적" in cards_txt and "즉시결제 정산판" in cards_txt and "은호네이버" in cards_txt and "은호에너지" in cards_txt and "은호롯데" in cards_txt)
-    settle_btns = page.locator('[data-action="settle"]')
+    settle_btns = page.locator('#viewRoot [data-action="settle"]')
     n_settle = settle_btns.count()
     r.check("정산판에 미정산 건 존재", n_settle > 0, f"n={n_settle}")
     if n_settle > 0:
         settle_btns.first.click()
         page.wait_for_timeout(200)
-        r.check("정산 완료 처리(정산 취소 버튼 등장)", page.locator('[data-action="unsettle"]').count() > 0)
-        page.locator('[data-action="unsettle"]').first.click()
+        r.check("정산 완료 처리(정산 취소 버튼 등장)", page.locator('#viewRoot [data-action="unsettle"]').count() > 0)
+        page.locator('#viewRoot [data-action="unsettle"]').first.click()
         page.wait_for_timeout(200)
-        r.check("정산 취소(원복)", page.locator('[data-action="settle"]').count() == n_settle)
+        r.check("정산 취소(원복)", page.locator('#viewRoot [data-action="settle"]').count() == n_settle)
     r.check("카드 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # --- 예산 ---
-    if width < 1024:
-        page.click('.bottom-nav [data-action="open-menu"]')
-        page.wait_for_timeout(120)
-        page.click('.modal [data-view="budgets"]')
-    else:
-        page.click('.sidebar [data-view="budgets"]')
-    page.wait_for_timeout(200)
+    go_view(page, "budgets", width)
     r.check("예산 화면 — 예산 대비 지출률", "%" in page.inner_text("#viewRoot") and "예산" in page.inner_text("#viewRoot"))
-    page.click('[data-action="budget-add"]')
+    page.click('#viewRoot [data-action="budget-add"]')
     page.wait_for_timeout(150)
     budget_books = page.eval_on_selector_all('form[data-form="budget"] select[name="bookId"] option', "els => els.map(e => e.textContent.trim())")
     r.check("예산 입력 가계부 선택 4개", budget_books == list(BOOK_NAMES), str(budget_books))
-    page.click('.modal .modal-close')
+    page.click(".modal .modal-close")
     page.wait_for_timeout(100)
     r.check("예산 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # --- 통계 토글 ---
-    if width >= 1024:
-        page.click('.sidebar [data-view="stats"]')
-    else:
-        page.click('.bottom-nav [data-view="stats"]')
-    page.wait_for_timeout(200)
+    go_view(page, "stats", width)
     center0 = page.inner_text(".donut-center")
-    page.click('[data-action="stats-toggle"][data-val="exclude"]')
+    page.click('#viewRoot [data-action="stats-toggle"][data-val="exclude"]')
     page.wait_for_timeout(180)
     r.check("통계 저축·종신보험 포함/제외 토글 동작", center0 != page.inner_text(".donut-center"))
-    page.click('[data-action="stats-toggle"][data-val="include"]')
+    page.click('#viewRoot [data-action="stats-toggle"][data-val="include"]')
     page.wait_for_timeout(150)
 
-    # --- 설정 ---
-    if width >= 1024:
-        page.click('.sidebar [data-view="settings"]')
-    else:
-        page.click('.bottom-nav [data-action="open-menu"]'); page.wait_for_timeout(120); page.click('.modal [data-view="settings"]')
-    page.wait_for_timeout(200)
+    # --- 더보기(설정) ---
+    go_view(page, "settings", width)
+    r.check("더보기 — 로그아웃/동기화 상태 카드", page.is_visible(".more-status") and page.locator('#viewRoot .more-status [data-action="logout"]').count() == 1)
     for tab, needle in [("general", "기준정보"), ("master", "분류 관리"), ("recurring", "고정 금액"), ("sms", "문자 인식 규칙"), ("excel", "Excel 백업")]:
         page.click(f'[data-action="settings-tab"][data-tab="{tab}"]')
         page.wait_for_timeout(180)
-        r.check(f"설정 탭 {tab}", needle in page.inner_text("#viewRoot"))
-        r.check(f"설정 {tab} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+        r.check(f"더보기 탭 {tab}", needle in page.inner_text("#viewRoot"))
+        r.check(f"더보기 {tab} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
     page.click('[data-action="settings-tab"][data-tab="general"]')
     page.wait_for_timeout(150)
     gen_txt = page.inner_text("#viewRoot")
-    r.check("데모 모드 기준정보 — 모드 표시 + 데모 초기화 버튼", "데모 모드" in gen_txt and page.locator('[data-action="reset-demo"]').count() == 1)
-    page.fill('#setName', 'QA가계부')
+    r.check("데모 모드 기준정보 — 모드 표시 + 데모 초기화 버튼", "데모 모드" in gen_txt and page.locator('#viewRoot [data-action="reset-demo"]').count() == 1)
+    page.fill("#setName", "QA가계부")
     page.click('form[data-form="settings-general"] button[type="submit"]')
     page.wait_for_timeout(200)
-    r.check("기준정보 저장 → 상단 이름 반영", "QA가계부" in page.inner_text(".topbar-brand"))
-    page.fill('#setName', '우리 가계부'); page.click('form[data-form="settings-general"] button[type="submit"]'); page.wait_for_timeout(150)
-    page.click('[data-action="settings-tab"][data-tab="master"]'); page.wait_for_timeout(150)
+    r.check("기준정보 저장 → 문서 제목/사이드 브랜드에 반영", "QA가계부" in page.title() and ("QA가계부" in page.inner_text("#sidebar") if not mobile else True), page.title())
+    page.fill("#setName", "우리 가계부")
+    page.click('form[data-form="settings-general"] button[type="submit"]')
+    page.wait_for_timeout(150)
+    page.click('[data-action="settings-tab"][data-tab="master"]')
+    page.wait_for_timeout(150)
     for mt in ["tags", "assets", "cards", "categories"]:
-        page.click(f'[data-action="master-tab"][data-tab="{mt}"]'); page.wait_for_timeout(150)
+        page.click(f'[data-action="master-tab"][data-tab="{mt}"]')
+        page.wait_for_timeout(150)
         r.check(f"관리 하위탭 {mt}", len(page.inner_text("#viewRoot")) > 40 and r.overflow(page) <= 0)
 
     # 문자 규칙 테스터
-    page.click('[data-action="settings-tab"][data-tab="sms"]'); page.wait_for_timeout(180)
-    page.click('[data-action="sms-test"]'); page.wait_for_timeout(150)
+    page.click('[data-action="settings-tab"][data-tab="sms"]')
+    page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="sms-test"]')
+    page.wait_for_timeout(150)
     r.check("문자 테스터 — 신한 스타벅스 인식 + 카페 스타벅스 치환", "인식 성공" in page.inner_text("#smsTestResult") and "카페 스타벅스" in page.inner_text("#smsTestResult"))
-    page.click('[data-action="sms-fill"][data-sample="exclude"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="sms-fill"][data-sample="exclude"]')
+    page.wait_for_timeout(150)
     r.check("문자 테스터 — 정수기 제외 규칙", "제외 규칙" in page.inner_text("#smsTestResult"))
-    page.click('[data-action="sms-fill"][data-sample="naver"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="sms-fill"][data-sample="naver"]')
+    page.wait_for_timeout(150)
     naver_txt = page.inner_text("#smsTestResult")
     r.check("문자 테스터 — 네이버페이 → 은호네이버 즉시결제", "은호네이버" in naver_txt and "미정산" in naver_txt)
-    page.click('[data-action="sms-fill"][data-sample="lotte"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="sms-fill"][data-sample="lotte"]')
+    page.wait_for_timeout(150)
     r.check("문자 테스터 — 롯데 즉시결제 카드 매칭", "은호롯데" in page.inner_text("#smsTestResult"))
-    page.click('[data-action="sms-fill"][data-sample="hyundai"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="sms-fill"][data-sample="hyundai"]')
+    page.wait_for_timeout(150)
     hyundai_txt = page.inner_text("#smsTestResult")
     r.check("문자 테스터 — 현대 네이버 → 은호네이버 즉시결제 정확 매칭", "인식 성공" in hyundai_txt and "현대 네이버" in hyundai_txt and "은호네이버" in hyundai_txt and "미정산" in hyundai_txt and "100,000원" in hyundai_txt and "가맹점명" in hyundai_txt)
-    page.click('[data-action="sms-fill"][data-sample="hyundai-check"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="sms-fill"][data-sample="hyundai-check"]')
+    page.wait_for_timeout(150)
     hyundai_check_txt = page.inner_text("#smsTestResult")
     r.check("문자 테스터 — 현대 체크 → 은호현대 매칭", "인식 성공" in hyundai_check_txt and "은호현대" in hyundai_check_txt and "10,000원" in hyundai_check_txt)
 
     # --- Excel 백업 내보내기 ---
-    page.click('[data-action="settings-tab"][data-tab="excel"]'); page.wait_for_timeout(180)
+    page.click('[data-action="settings-tab"][data-tab="excel"]')
+    page.wait_for_timeout(180)
     with page.expect_download(timeout=15000) as dl_info:
-        page.click('[data-action="excel-export"]')
+        page.click('#viewRoot [data-action="excel-export"]')
     dl = dl_info.value
     out_file = Path(tempfile.gettempdir()) / dl.suggested_filename
     dl.save_as(str(out_file))
@@ -584,7 +840,8 @@ def run_demo_viewport(browser, name, width, height):
     # --- Excel 복원/가져오기 (데모) ---
     fixture = FIXTURE_DIR / f"sample_import_{width}.xlsx"
     make_import_fixture(fixture)
-    page.click('[data-action="excel-import-open"]'); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="excel-import-open"]')
+    page.wait_for_timeout(200)
     imp_books = page.eval_on_selector_all("#impDefaultBook option", "els => els.map(e => e.textContent.trim())")
     r.check("Excel 가져오기 대상 가계부 4개", imp_books == list(BOOK_NAMES), str(imp_books))
     page.set_input_files("#importFile", str(fixture))
@@ -598,18 +855,23 @@ def run_demo_viewport(browser, name, width, height):
     after_cnt = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length")
     r.check("일괄 반영 → 거래 +2건", after_cnt - before_cnt == 2, f"{before_cnt} → {after_cnt}")
     r.check("가져오기 이력 카드 표시", "sample_import" in page.inner_text("#viewRoot") and "되돌리기" in page.inner_text("#viewRoot"))
-    page.click('[data-action="excel-import-open"]'); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="excel-import-open"]')
+    page.wait_for_timeout(200)
     page.set_input_files("#importFile", str(fixture))
     page.wait_for_selector("#impPreviewArea .preview-table", timeout=10000)
     preview2 = page.inner_text("#impPreviewArea")
     r.check("같은 파일 재업로드 → 신규 0 · 중복 3 · 오류 1", "신규 0" in preview2 and "중복 3" in preview2 and "오류 1" in preview2, preview2[:120])
-    page.click('.modal .modal-close'); page.wait_for_timeout(150)
-    page.click('[data-action="import-rollback"]'); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(250)
+    page.click(".modal .modal-close")
+    page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="import-rollback"]')
+    page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]')
+    page.wait_for_timeout(250)
     r.check("가져오기 되돌리기 → 거래 -2건", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length") == before_cnt)
 
     # 실제 함쓰가계부 20컬럼 픽스처
-    page.click('[data-action="excel-import-open"]'); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="excel-import-open"]')
+    page.wait_for_timeout(200)
     page.set_input_files("#importFile", str(HANSSEU_FIXTURE))
     page.wait_for_selector("#impPreviewArea .preview-table", timeout=10000)
     hs_txt = page.inner_text("#impPreviewArea")
@@ -618,7 +880,8 @@ def run_demo_viewport(browser, name, width, height):
     r.check("함쓰가계부 — YYYYMMDD·태그(쉼표 전용)·출금/입금자산·할부·보조통화·등록자 파싱",
             "2024-03-05" in hs_txt and "#점심/간단" in hs_txt and "할부 3/6개월" in hs_txt and "외화 USD" in hs_txt and "1350.5" in hs_txt and "은호 계좌 → 생활비 통장" in hs_txt and "등록자 소이" in hs_txt, hs_txt[:300])
     before_hs = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length")
-    page.click('[data-action="import-apply"]'); page.wait_for_timeout(300)
+    page.click('[data-action="import-apply"]')
+    page.wait_for_timeout(300)
     after_hs = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length")
     r.check("함쓰가계부 일괄 반영 → 거래 +4건", after_hs - before_hs == 4, f"{before_hs} → {after_hs}")
     hs_obj = json.loads(page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const byM = m => s.transactions.find(t => t.merchant === m); const g = s.transactions.find(t => t.merchant === '테스트김밥집'); const c = s.transactions.find(t => t.merchant === '테스트카페'); const tr = s.transactions.find(t => t.merchant === '생활비 이체'); const inc = s.transactions.find(t => t.merchant === '급여 (소이)'); return JSON.stringify({ g, c, tr, inc }); }"""))
@@ -627,22 +890,28 @@ def run_demo_viewport(browser, name, width, height):
     r.check("함쓰가계부 — 카드 행(은호네이버·즉시결제·할부·USD)", bool(c) and c.get("cardId") == "cd_3" and c.get("instant") is True and c.get("settlementStatus") == "unsettled" and c.get("installmentLabel") == "할부 3/6개월" and c.get("subCurrency") == "USD" and c.get("subAmount") == 4.07 and c.get("subRate") == 1350.5, str(c)[:200])
     r.check("함쓰가계부 — 이체 행(toAssetId)", bool(tr) and tr.get("kind") == "transfer" and tr.get("assetId") == "as_2" and tr.get("toAssetId") == "as_3")
     r.check("함쓰가계부 — 수입 행(입금자산)", bool(inc) and inc.get("kind") == "income" and inc.get("assetId") == "as_1" and inc.get("amount") == 3200000)
-    page.click('[data-action="import-rollback"]'); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(250)
+    page.click('#viewRoot [data-action="import-rollback"]')
+    page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]')
+    page.wait_for_timeout(250)
     r.check("함쓰가계부 되돌리기 → 거래 -4건", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length") == before_hs)
 
+    # 등록자명 표시: 함쓰 등록자 '소이' 저장 행은 '이소이'로 매핑되는지 (데이터 기준) — UI는 가계부별 등록자명 표시
     # 새로고침 세션 유지 & 로그아웃
-    page.reload(wait_until="load"); page.wait_for_timeout(300)
+    page.reload(wait_until="load")
+    page.wait_for_timeout(300)
     r.check("새로고침 시 데모 세션 유지(앱 바로 진입)", page.is_visible("#appRoot") and page.is_hidden("#loginRoot"))
-    page.evaluate("() => { document.querySelector('.sidebar [data-action=\"logout\"]').click(); }")
+    go_view(page, "settings", width)
+    page.click('#viewRoot .more-status [data-action="logout"]')
     page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(200)
-    r.check("로그아웃 → 로그인 화면", page.is_visible("#loginRoot") and page.is_hidden("#appRoot"))
+    page.click('[data-action="confirm-ok"]')
+    page.wait_for_timeout(200)
+    r.check("더보기 로그아웃 → 로그인 화면", page.is_visible("#loginRoot") and page.is_hidden("#appRoot"))
 
     # 스크린샷
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
-    page.click('[data-action="login-tab"][data-tab="demo"]')
-    page.click('[data-action="enter-demo"]'); page.wait_for_timeout(300)
+    enter_demo(page)
+    page.wait_for_timeout(200)
     page.screenshot(path=str(SHOT_DIR / f"{name}_calendar.png"))
     ctx.close()
     return r
@@ -698,32 +967,36 @@ def run_supabase_mock(browser):
     r.check("세션에 access/refresh 토큰 저장(이메일 포함)", sess.get("mode") == "supabase" and sess.get("accessToken") == "AT-1" and sess.get("refreshToken") == "RT-1" and sess.get("email") == "soi@example.test")
 
     # DB 데이터 표시
-    r.check("DB에서 불러온 가게부 이름·4개 탭 표시", page.inner_text(".topbar-brand").strip().endswith("우리 가계부(DB)") and page.locator("#bookTabs button").count() == 4)
-    page.click(f'#bookTabs button[data-book="{BOOK_SOI}"]')
-    page.wait_for_timeout(200)
-    kpi_soi = page.eval_on_selector_all(".kpi .k-value", "els => els.map(e => e.textContent.trim())")
-    r.check("소이 가계부 DB 거래 반영(지출 23,000원 = 스타벅스 15,000 + 김밥천국 8,000)", any("23,000원" in k for k in kpi_soi), str(kpi_soi))
+    opts = page.eval_on_selector_all("#bookSelect option", "els => els.map(e => e.textContent.trim())")
+    r.check("DB에서 불러온 가게부 이름·4개 드롭다운", "우리 가계부(DB)" in page.title() and opts == list(BOOK_NAMES) and "우리 가계부(DB)" in page.inner_text("#sidebar"), page.title())
+    select_book(page, BOOK_SOI)
+    sum_soi_exp = page.inner_text('.sum-item[data-sum="expense"]')
+    r.check("소이 가계부 DB 거래 반영(지출 ₩ 23,000 = 스타벅스 15,000 + 김밥천국 8,000)", "23,000" in sum_soi_exp and "₩" in sum_soi_exp, sum_soi_exp.replace("\n", " "))
     r.check("DB에서 불러온 오늘 내역 표시", "스타벅스" in page.inner_text("#viewRoot") and "김밥천국" in page.inner_text("#viewRoot"))
+    r.check("DB 거래 등록자명 표시(구성원 created_by → 이소이)", "이소이" in page.inner_text("#dayPanel"), page.inner_text("#dayPanel")[:160].replace("\n", " | "))
     side_txt = page.inner_text("#sidebar")
     r.check("사이드바 — Supabase 연동 중 표시 + 구성원", "Supabase 연동" in side_txt and "soi@example.test" in side_txt)
-    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(200)
+    page.click('.sidebar [data-view="settings"]')
+    page.wait_for_timeout(200)
     gen = page.inner_text("#viewRoot")
-    r.check("기준정보 — 실 DB 모드/구성원(소이·은호)/데모 초기화 없음", "Supabase 실시간 동기화" in gen and "소이 · 은호" in gen and page.locator('[data-action="reset-demo"]').count() == 0)
+    r.check("기준정보 — 실 DB 모드/구성원(소이·은호)/데모 초기화 없음", "Supabase 실시간 동기화" in gen and "소이 · 은호" in gen and page.locator('#viewRoot [data-action="reset-demo"]').count() == 0)
 
-    # --- 실제 CRUD: INSERT ---
-    page.click(f'#bookTabs button[data-book="{BOOK_SOI}"]')
-    page.wait_for_timeout(150)
-    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+    # --- 실제 CRUD: INSERT (풀스크린 + 입력 화면) ---
+    select_book(page, BOOK_SOI)
+    page.click('.sidebar [data-view="calendar"]')
+    page.wait_for_timeout(200)
     today = today_iso()
-    page.click('[data-action="quick-tx"]'); page.wait_for_timeout(150)
-    tx_book_opts = page.eval_on_selector_all('form[data-form="tx"] select[name="bookId"] option', "els => els.map(e => e.textContent.trim())")
+    open_entry(page, desktop=True)
+    r.check("+ 입력 화면 — DB 거래 추가 시 선택 날짜(오늘) 기본값 + 즐겨찾기에 DB 분류 노출", page.input_value('#txEntryForm input[name="dateInput"]') == today and "외식" in page.inner_text("#entryFavBox"))
+    tx_book_opts = page.eval_on_selector_all('#txEntryForm select[name="bookId"] option', "els => els.map(e => e.textContent.trim())")
     r.check("거래 입력 가계부 선택 4개(DB)", tx_book_opts == list(BOOK_NAMES), str(tx_book_opts))
-    page.fill('form[data-form="tx"] input[name="dateInput"]', today)
-    page.fill('form[data-form="tx"] input[name="amount"]', "12345")
-    page.select_option('form[data-form="tx"] select[name="categoryId"]', label="🍚 외식")
-    page.fill('form[data-form="tx"] input[name="merchant"]', "DB신규식당")
-    page.fill('form[data-form="tx"] input[name="tags"]', "qa, db")
-    page.click('form[data-form="tx"] button[type="submit"]')
+    page.select_option('#txEntryForm select[name="categoryId"]', label="🍚 외식")
+    page.fill('#txEntryForm input[name="merchant"]', "DB신규식당")
+    page.fill('#txEntryForm input[name="tags"]', "qa, db")
+    page.click(".entry-amount-display"); page.wait_for_timeout(100)
+    calc_keys(page, ["1", "2", "3", "4", "5"])
+    page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+    page.click("#entrySaveBtn")
     page.wait_for_timeout(700)
     posts = mock.rest("ledger_transactions", "POST")
     r.check("신규 내역 → ledger_transactions upsert POST 1회", len(posts) == 1, f"n={len(posts)}")
@@ -733,45 +1006,47 @@ def run_supabase_mock(browser):
     r.check("INSERT 요청 헤더: Bearer 토큰 + merge-duplicates + apikey", p0["headers"].get("authorization") == "Bearer AT-1" and "merge-duplicates" in p0["headers"].get("prefer", "") and p0["headers"].get("apikey") == SUPA_KEY)
     r.check("INSERT 후 UI 토스트·mock DB 반영", "내역을 추가했습니다" in page.inner_text("#toastRoot") and any(t.get("merchant") == "DB신규식당" for t in mock.rows["ledger_transactions"]))
     new_tx_id = row0.get("id")
-    r.check("새 내역이 달력 선택 날짜 목록에 표시", "DB신규식당" in page.inner_text("#viewRoot"))
+    r.check("새 내역이 달력 선택 날짜 목록에 표시", "DB신규식당" in page.inner_text("#dayPanel"))
 
     # --- UPDATE ---
-    row = page.locator('.tx-item', has_text="DB신규식당").first
-    row.locator('[data-action="tx-edit"]').click(); page.wait_for_timeout(150)
+    row = page.locator("#dayPanel .tx-item", has_text="DB신규식당").first
+    row.click(); page.wait_for_timeout(150)
     page.fill('form[data-form="tx"] input[name="amount"]', "22345")
     page.click('form[data-form="tx"] button[type="submit"]'); page.wait_for_timeout(700)
     posts = mock.rest("ledger_transactions", "POST")
     row1 = posts[-1]["body"][0]
     r.check("수정 → 같은 id로 upsert(금액 22,345) + mock DB 갱신", row1.get("id") == new_tx_id and row1.get("amount") == 22345 and any(t.get("id") == new_tx_id and t.get("amount") == 22345 for t in mock.rows["ledger_transactions"]))
-    r.check("수정 후 UI 반영", "22,345원" in page.inner_text("#viewRoot") and "내역을 수정했습니다" in page.inner_text("#toastRoot"))
+    r.check("수정 후 UI 반영", "22,345원" in page.inner_text("#dayPanel") and "내역을 수정했습니다" in page.inner_text("#toastRoot"))
 
-    # --- DELETE ---
-    row = page.locator('.tx-item', has_text="DB신규식당").first
-    row.locator('[data-action="tx-delete"]').click(); page.wait_for_timeout(120)
+    # --- DELETE (수정 모달의 삭제 버튼) ---
+    row = page.locator("#dayPanel .tx-item", has_text="DB신규식당").first
+    row.click(); page.wait_for_timeout(150)
+    page.click('.modal [data-action="tx-delete"]'); page.wait_for_timeout(120)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(700)
     dels = mock.rest("ledger_transactions", "DELETE")
     r.check("삭제 → DELETE ledger_transactions?id=in.(<id>)", len(dels) == 1 and new_tx_id in dels[0]["url"] and dels[0]["headers"].get("authorization") == "Bearer AT-1", str(dels[-1]["url"]) if dels else "none")
-    r.check("삭제 후 mock DB·UI에서 제거", not any(t.get("id") == new_tx_id for t in mock.rows["ledger_transactions"]) and "DB신규식당" not in page.inner_text("#viewRoot"))
+    r.check("삭제 후 mock DB·UI에서 제거", not any(t.get("id") == new_tx_id for t in mock.rows["ledger_transactions"]) and "DB신규식당" not in page.inner_text("#dayPanel"))
 
     # --- INSERT todo + settings update ---
-    page.click('[data-action="quick-todo"]'); page.wait_for_timeout(150)
+    open_todo_form(page)
     page.fill('form[data-form="todo"] input[name="title"]', "DB할일")
     page.click('form[data-form="todo"] button[type="submit"]'); page.wait_for_timeout(600)
     todo_posts = mock.rest("ledger_todos", "POST")
     todo_row = todo_posts[-1]["body"][0] if todo_posts else {}
     r.check("TODO 추가 → ledger_todos upsert(uuid id)", bool(UUID_RE.match(todo_row.get("id", ""))) and todo_row.get("title") == "DB할일" and todo_row.get("is_done") is False)
     page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(150)
-    page.fill('#setName', 'DB가계부2')
+    page.fill("#setName", "DB가계부2")
     page.click('form[data-form="settings-general"] button[type="submit"]'); page.wait_for_timeout(600)
     set_posts = mock.rest("ledger_settings", "POST")
     set_row = set_posts[-1]["body"][0] if set_posts else {}
     r.check("기준정보 저장 → ledger_settings upsert(id=1, household_name)", set_row.get("id") == 1 and set_row.get("household_name") == "DB가계부2", str(set_row))
-    r.check("기준정보 저장 후 상단 이름 반영", "DB가계부2" in page.inner_text(".topbar-brand"))
+    r.check("기준정보 저장 후 문서 제목/사이드 브랜드 반영", "DB가계부2" in page.title() and "DB가계부2" in page.inner_text("#sidebar"), page.title())
 
     # --- 토큰 자동 갱신: 401 응답 시 refresh 1회 후 원래 요청 재시도 ---
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
     n_ref_before = len(mock.auth_requests("refresh_token"))
     mock.next_rest_401 = True
-    page.click('[data-action="quick-todo"]'); page.wait_for_timeout(150)
+    open_todo_form(page)
     page.fill('form[data-form="todo"] input[name="title"]', "토큰갱신테스트")
     page.click('form[data-form="todo"] button[type="submit"]'); page.wait_for_timeout(900)
     refs = mock.auth_requests("refresh_token")
@@ -786,38 +1061,37 @@ def run_supabase_mock(browser):
     page.reload(wait_until="load")
     page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
     page.wait_for_timeout(500)
-    r.check("만료 임박 세션 → 부팅 시 자동 refresh 후 데이터 로드(AT-3)", len(mock.auth_requests("refresh_token")) == n_ref_before + 1 and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1')||'{}').accessToken") == "AT-3" and page.locator("#bookTabs button").count() == 4)
-    r.check("재로딩 후 UI 상태(가계부 탭 4개·DB 이름) 유지", "DB가계부2" in page.inner_text(".topbar-brand"))
+    r.check("만료 임박 세션 → 부팅 시 자동 refresh 후 데이터 로드(AT-3)", len(mock.auth_requests("refresh_token")) == n_ref_before + 1 and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1')||'{}').accessToken") == "AT-3" and page.locator("#bookSelect option").count() == 4)
+    r.check("재로딩 후 UI 상태(가계부 4개 드롭다운·DB 이름) 유지", "DB가계부2" in page.title() and page.locator("#bookSelect option").count() == 4)
 
     # --- 부부 실시간 동기화: focus 즉시 ---
-    page.click(f'#bookTabs button[data-book="{BOOK_SOI}"]'); page.wait_for_timeout(200)
+    select_book(page, BOOK_SOI)
     mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=54321, merchant="파트너추가", category_id=mock.cat_food, asset_id=mock.asset_soi, tags=["동기화"])
     n_get_before = len(mock.rest("ledger_transactions", "GET"))
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
     page.wait_for_timeout(700)
-    r.check("focus 이벤트 → 즉시 최신 DB 재조회 + 새 내역 반영", len(mock.rest("ledger_transactions", "GET")) > n_get_before and "파트너추가" in page.inner_text("#viewRoot"))
+    r.check("focus 이벤트 → 즉시 최신 DB 재조회 + 새 내역 반영", len(mock.rest("ledger_transactions", "GET")) > n_get_before and "파트너추가" in page.inner_text("#dayPanel"))
 
     # --- visibilitychange 즉시 ---
     mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=1111, merchant="탭복귀반영", category_id=mock.cat_food, asset_id=mock.asset_soi)
     n_get_before = len(mock.rest("ledger_transactions", "GET"))
     page.evaluate("() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); document.dispatchEvent(new Event('visibilitychange')); }")
     page.wait_for_timeout(700)
-    r.check("visibilitychange(visible) → 즉시 최신 DB 재조회 + 반영", len(mock.rest("ledger_transactions", "GET")) > n_get_before and "탭복귀반영" in page.inner_text("#viewRoot"))
+    r.check("visibilitychange(visible) → 즉시 최신 DB 재조회 + 반영", len(mock.rest("ledger_transactions", "GET")) > n_get_before and "탭복귀반영" in page.inner_text("#dayPanel"))
 
     # --- 모달·폼 입력 중 덮어쓰기 보류 후 닫힘 시 반영 ---
-    page.click('[data-action="quick-tx"]'); page.wait_for_timeout(150)
+    open_entry(page, desktop=True)
     mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=7777, merchant="모달중변경", category_id=mock.cat_food, asset_id=mock.asset_soi)
     n_get_before = len(mock.rest("ledger_transactions", "GET"))
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
     page.wait_for_timeout(600)
-    deferred = len(mock.rest("ledger_transactions", "GET")) == n_get_before and page.is_visible('form[data-form="tx"]') and "모달중변경" not in page.inner_text("#viewRoot")
+    deferred = len(mock.rest("ledger_transactions", "GET")) == n_get_before and page.is_visible("#txEntry") and "모달중변경" not in page.inner_text("#viewRoot")
     r.check("모달 입력 중에는 focus 동기화 보류(덮어쓰지 않음)", deferred, f"gets={len(mock.rest('ledger_transactions','GET')) - n_get_before}")
-    page.click('.modal .modal-close')
+    close_entry(page)
     page.wait_for_timeout(900)
-    r.check("모달 닫힌 뒤 보류했던 동기화 반영", "모달중변경" in page.inner_text("#viewRoot"))
+    r.check("모달 닫힌 뒤 보류했던 동기화 반영", "모달중변경" in page.inner_text("#dayPanel"))
 
     # --- 동기화 후 현재 탭·가계부·선택 날짜·검색어 상태 유지 ---
-    # 달력 선택 날짜를 오늘에서 2026-12-05로 바꾸고 → 검색 탭에서 검색어·가계부 소이 유지 확인
     page.click('.cal-cell[data-date="2026-12-05"]'); page.wait_for_timeout(150)
     page.click('.sidebar [data-view="search"]'); page.wait_for_timeout(200)
     page.fill('input[data-search="q"]', "유지검색어")
@@ -827,21 +1101,16 @@ def run_supabase_mock(browser):
     page.wait_for_timeout(700)
     state_ok = (page.input_value('input[data-search="q"]') == "유지검색어"
                 and page.locator('.sidebar [data-view="search"].active').count() == 1
-                and "active" in (page.get_attribute(f'#bookTabs button[data-book="{BOOK_SOI}"]', "class") or ""))
+                and page.input_value("#bookSelect") == BOOK_SOI)
     r.check("동기화 후 현재 탭(검색)·가계부(소이)·검색어 유지", state_ok)
     page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
-    r.check("동기화 후 선택 날짜(2026-12-05) 유지 + 새 내역 반영", " sel" in " " + (page.get_attribute('.cal-cell[data-date="2026-12-05"]', "class") or "") and "상태유지대상" in page.inner_text("#viewRoot"))
-    # 다시 소이 가계부·오늘로 복귀
-    page.click('.cal-cell[data-date="2026-12-05"]')  # already selected → opens modal; close
-    page.wait_for_timeout(150)
-    if page.locator('.modal').count():
-        page.click('.modal .modal-close')
-    page.click('.summary-head [data-action="month-today"]'); page.wait_for_timeout(200)
+    r.check("동기화 후 선택 날짜(2026-12-05) 유지 + 새 내역 반영", page.locator('.cal-cell.sel[data-date="2026-12-05"]').count() == 1 and "상태유지대상" in page.inner_text("#dayPanel"))
+    page.click(".mn-label"); page.wait_for_timeout(200)
 
     # --- 10초 백그라운드 폴링 ---
     mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=2222, merchant="폴링확인", category_id=mock.cat_food, asset_id=mock.asset_soi)
     try:
-        page.wait_for_function("() => document.querySelector('#viewRoot') && document.querySelector('#viewRoot').innerText.includes('폴링확인')", timeout=14000)
+        page.wait_for_function("() => document.querySelector('#dayPanel') && document.querySelector('#dayPanel').innerText.includes('폴링확인')", timeout=14000)
         polled = True
     except Exception:
         polled = False
@@ -852,7 +1121,7 @@ def run_supabase_mock(browser):
     page.click('[data-action="settings-tab"][data-tab="excel"]'); page.wait_for_timeout(150)
     fixture_b = FIXTURE_DIR / "sample_import_db.xlsx"
     make_import_fixture(fixture_b, tag="DB")
-    page.click('[data-action="excel-import-open"]'); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="excel-import-open"]'); page.wait_for_timeout(200)
     imp_books = page.eval_on_selector_all("#impDefaultBook option", "els => els.map(e => e.textContent.trim())")
     r.check("Excel 가져오기 대상 가계부 선택 4개(DB)", imp_books == list(BOOK_NAMES), str(imp_books))
     page.select_option("#impDefaultBook", value=BOOK_SOI)
@@ -883,17 +1152,17 @@ def run_supabase_mock(browser):
     r.check("가져오기 이력 카드 표시", "sample_import_db" in page.inner_text("#viewRoot") and "되돌리기" in page.inner_text("#viewRoot"))
 
     # 같은 파일 재업로드 → DB의 ingest_hash 로 중복 검사(신규 0)
-    page.click('[data-action="excel-import-open"]'); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="excel-import-open"]'); page.wait_for_timeout(200)
     page.select_option("#impDefaultBook", value=BOOK_SOI)
     page.set_input_files("#importFile", str(fixture_b))
     page.wait_for_selector("#impPreviewArea .preview-table", timeout=10000)
     prev2 = page.inner_text("#impPreviewArea")
     r.check("DB 재업로드 → 신규 0 · 중복 3 · 오류 1 (ingest_hash 중복 검사)", "신규 0" in prev2 and "중복 3" in prev2 and "오류 1" in prev2, prev2[:140])
-    page.click('.modal .modal-close'); page.wait_for_timeout(150)
+    page.click(".modal .modal-close"); page.wait_for_timeout(150)
 
     # 되돌리기 → import_batch_id 기준 삭제
     req_mark = len(mock.requests)
-    page.click('[data-action="import-rollback"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="import-rollback"]'); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]')
     page.wait_for_function("() => document.querySelector('#toastRoot') && document.querySelector('#toastRoot').innerText.includes('되돌렸습니다')", timeout=10000)
     page.wait_for_timeout(300)
@@ -906,7 +1175,7 @@ def run_supabase_mock(browser):
 
     # 함쓰가계부 20컬럼 → DB 가져오기 (확장 컬럼 포함 payload)
     req_mark = len(mock.requests)
-    page.click('[data-action="excel-import-open"]'); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="excel-import-open"]'); page.wait_for_timeout(200)
     page.select_option("#impDefaultBook", value=BOOK_SOI)
     page.set_input_files("#importFile", str(HANSSEU_FIXTURE))
     page.wait_for_selector("#impPreviewArea .preview-table", timeout=10000)
@@ -921,13 +1190,14 @@ def run_supabase_mock(browser):
     r.check("DB 함쓰가계부 거래 payload — 확장 컬럼(할부·보조통화·등록자) 포함", len(hs_rows) == 4 and bool(hs_card) and hs_card[0].get("installment_label") == "할부 3/6개월" and hs_card[0].get("sub_currency") == "USD" and hs_card[0].get("sub_rate") == 1350.5 and hs_card[0].get("sub_amount") == 4.07 and hs_card[0].get("registrant") == "은호" and hs_card[0].get("is_instant_settlement") is True, str({k: (hs_card[0].get(k) if hs_card else None) for k in ("installment_label", "sub_currency", "sub_rate", "sub_amount", "registrant", "is_instant_settlement")}) + f" rows={len(hs_rows)}")
     r.check("DB 함쓰가계부 20컬럼 tags 배열 보존", bool(hs_card) and hs_card[0].get("tags") == ["#카페/데이트"])
     # 정리(되돌리기)
-    page.click('[data-action="import-rollback"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="import-rollback"]'); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
 
     # --- 갱신 실패 → 로그아웃 및 로그인 화면 복귀 ---
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(180)
     mock.refresh_fails = True
     mock.next_rest_401 = True
-    page.click('[data-action="quick-todo"]'); page.wait_for_timeout(150)
+    open_todo_form(page)
     page.fill('form[data-form="todo"] input[name="title"]', "세션만료테스트")
     page.click('form[data-form="todo"] button[type="submit"]')
     page.wait_for_selector("#loginRoot:not([hidden])", timeout=10000)
@@ -981,8 +1251,8 @@ def run_ios_ptr(browser):
     page.wait_for_timeout(400)
     cdp = ctx.new_cdp_session(page)
 
-    r.check("iOS UA: Supabase 세션으로 진입 + 4개 탭", page.locator("#bookTabs button").count() == 4)
-    page.click(f'#bookTabs button[data-book="{BOOK_SOI}"]'); page.wait_for_timeout(200)
+    r.check("iOS UA: Supabase 세션으로 진입 + 4개 탭", page.locator("#bookSelect option").count() == 4)
+    select_book(page, BOOK_SOI)
     r.check("PTR 전 스크롤 최상단(scrollY=0)", page.evaluate("() => window.scrollY") == 0)
 
     # 당겨서 새로고침 동작
@@ -995,17 +1265,17 @@ def run_ios_ptr(browser):
     page.wait_for_function("() => document.querySelector('#toastRoot') && /새로고침|불러왔/.test(document.querySelector('#toastRoot').innerText)", timeout=8000)
     page.wait_for_timeout(300)
     r.check("놓으면 Supabase 최신 데이터 즉시 재조회", len(mock.rest("ledger_transactions", "GET")) > n_get)
-    r.check("PTR 후 새 내역 반영 + 가계부/선택 날짜 유지", "당겨서반영" in page.inner_text("#viewRoot") and "active" in (page.get_attribute(f'#bookTabs button[data-book="{BOOK_SOI}"]', "class") or ""))
+    r.check("PTR 후 새 내역 반영 + 가계부/선택 날짜 유지", "당겨서반영" in page.inner_text("#dayPanel") and page.input_value("#bookSelect") == BOOK_SOI and page.locator(f'.cal-cell.sel[data-date="{today}"]').count() == 1)
     r.check("PTR 인디케이터 원복", page.evaluate("() => document.querySelector('#ptrIndicator').style.height") in ("0px", ""))
 
     # 모달 열려 있으면 차단
-    page.click('[data-action="quick-tx"]'); page.wait_for_timeout(180)
+    page.click("#navQuickAdd"); page.wait_for_timeout(180)
     mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=3333, merchant="모달PTR차단", category_id=mock.cat_food, asset_id=mock.asset_soi)
     n_get = len(mock.rest("ledger_transactions", "GET"))
     simulate_pull(page, cdp)
     page.wait_for_timeout(500)
-    r.check("모달(드로어) 열림 중에는 PTR 차단", len(mock.rest("ledger_transactions", "GET")) == n_get and page.is_visible('form[data-form="tx"]'))
-    page.click('.modal .modal-close')
+    r.check("모달(드로어) 열림 중에는 PTR 차단", len(mock.rest("ledger_transactions", "GET")) == n_get and page.is_visible("#txEntry"))
+    close_entry(page)
     page.wait_for_timeout(600)
 
     # 스크롤이 최상단이 아니면 차단
@@ -1028,18 +1298,16 @@ def run_ios_ptr(browser):
     r2 = Runner("ios-ptr-demo/")
     r2.attach(page2, "ios-ptr-demo")
     page2.goto(URL, wait_until="load"); page2.wait_for_timeout(250)
-    page2.click('[data-action="login-tab"][data-tab="demo"]')
-    page2.click('[data-action="enter-demo"]'); page2.wait_for_timeout(300)
-    page2.click(f'#bookTabs button[data-book="{BOOK_SOI}"]'); page2.wait_for_timeout(150)
-    page2.click('.bottom-nav [data-action="open-menu"]'); page2.wait_for_timeout(120)
-    page2.click('.modal [data-view="search"]'); page2.wait_for_timeout(200)
+    enter_demo(page2)
+    select_book(page2, BOOK_SOI)
+    page2.click("#headerSearchBtn"); page2.wait_for_timeout(200)
     page2.fill('input[data-search="q"]', "데모검색")
     page2.evaluate("() => window.scrollTo(0, 0)")
     cdp2 = ctx2.new_cdp_session(page2)
     mid2 = simulate_pull(page2, cdp2)
     page2.wait_for_timeout(400)
     r2.check("데모 모드 PTR: 인디케이터 표시 + 새로고침 토스트", ("놓으면 새로고침" in mid2 or "당겨서 새로고침" in mid2) and ("새로고침" in page2.inner_text("#toastRoot") or "불러왔" in page2.inner_text("#toastRoot")), f"mid={mid2!r} toast={page2.inner_text('#toastRoot')!r}")
-    r2.check("데모 모드 PTR 후 탭(검색)·가계부(소이)·검색어 유지", page2.input_value('input[data-search="q"]') == "데모검색" and "active" in (page2.get_attribute(f'#bookTabs button[data-book="{BOOK_SOI}"]', "class") or ""))
+    r2.check("데모 모드 PTR 후 탭(검색)·가계부(소이)·검색어 유지", page2.input_value('input[data-search="q"]') == "데모검색" and page2.input_value("#bookSelect") == BOOK_SOI and "거래 검색" in page2.inner_text("#viewRoot"))
     ctx2.close()
 
     # --- Android(비 iOS)에서는 PTR 미동작 ---
