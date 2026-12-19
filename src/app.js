@@ -1,0 +1,4474 @@
+/* =============================================================================
+ * 부부 전용 가계부 — 단일 HTML 앱 (데모 localStorage 모드 + Supabase 실제 DB 연동)
+ * -----------------------------------------------------------------------------
+ * - 데모 모드: 모든 데이터를 localStorage 에 저장 (Supabase DB에는 아무것도 쓰지 않음)
+ * - Supabase 모드: Auth 이메일+비밀번호 로그인 후 ledger_* 테이블을 REST 로 읽고 쓰며,
+ *   탭 복귀/포커스 즉시 동기화 + 10초 폴링, 토큰 자동 갱신, Excel 가져오기/되돌리기까지
+ *   실제 DB에 반영한다.
+ * - 외부 차트 라이브러리 없이 SVG/CSS 로 차트를 그린다. Excel 입출력은 인라인 SheetJS 사용.
+ * ============================================================================= */
+(function () {
+  'use strict';
+
+  // ===========================================================================
+  // 0. 상수 · 유틸
+  // ===========================================================================
+  var LS_STORE = 'couple-ledger-demo-v1';
+  var LS_SESSION = 'couple-ledger-session-v1';
+  var LS_SUPA = 'couple-ledger-supabase-config-v1';
+
+  // 기본 연결값(공개 publishable key — service_role 키가 아니다)
+  var DEFAULT_SUPA_URL = 'https://tyhbefdpywddqjhoaxvp.supabase.co';
+  var DEFAULT_SUPA_KEY = 'sb_publishable_r0eIAKRqeGNgs0kIL_cRmA_JPadt15_';
+
+  var BOOK_SOEUN = '11111111-1111-4111-8111-111111111101';
+  var BOOK_FIXED = '11111111-1111-4111-8111-111111111102';
+  var BOOK_EUNHO = '11111111-1111-4111-8111-111111111103';
+  var BOOK_SOI   = '11111111-1111-4111-8111-111111111104';
+
+  var PARENT_EMOJI = {
+    '수입': '💰', '식비': '🍚', '생활': '🧻', '주거': '🏠', '교통': '🚗', '육아': '🍼',
+    '의료·건강': '💊', '문화·여가': '🎬', '의류·미용': '👕', '경조사': '💌', '보험': '🛡️',
+    '저축': '🏦', '세금·공과': '🧾', '기타': '📌', '미분류': '📎'
+  };
+  var PALETTE = ['#0f766e', '#2563eb', '#b45309', '#7c3aed', '#d63c53', '#0891b2', '#db2777', '#65a30d', '#9333ea', '#ea580c', '#475569', '#0d9488', '#be185d', '#4d7c0f'];
+  var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  var ASSET_TYPE_LABEL = { bank_account: '은행 계좌', cash: '현금', savings: '저축', investment: '투자', card_settlement: '카드 정산', other: '기타' };
+  var CARD_TYPE_LABEL = { credit: '신용카드', debit: '체크카드', prepaid: '선불카드', instant: '즉시결제' };
+  var ISSUERS = ['신한', '삼성', '현대', 'KB국민', '롯데', 'NH농협', '하나', '우리', '네이버페이', '기타'];
+  var KIND_LABEL = { expense: '지출', income: '수입', transfer: '이체' };
+  var SETTLE_LABEL = { none: '해당 없음', unsettled: '미정산', settled: '정산 완료' };
+  var SOURCE_LABEL = { manual: '수동', sms: '문자', excel_import: '엑셀', recurring: '고정' };
+
+  function byId(id) { return document.getElementById(id); }
+  // RFC4122 v4 UUID (Supabase uuid PK 용). crypto.randomUUID 가 없는 환경도 지원.
+  function uuidv4() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (e) { /* fall through */ }
+    var bytes = new Array(16);
+    var c = window.crypto || window.msCrypto;
+    if (c && c.getRandomValues) { var arr = new Uint8Array(16); c.getRandomValues(arr); for (var j = 0; j < 16; j++) bytes[j] = arr[j]; }
+    else { for (var k = 0; k < 16; k++) bytes[k] = Math.floor(Math.random() * 256); }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    var hex = bytes.map(function (b) { return (b + 0x100).toString(16).slice(1); }).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+  function uid() { return uuidv4(); }
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+  function round1(v) { return Math.round(v * 10) / 10; }
+  function trimZero(s) { return String(s).replace(/\.0$/, ''); }
+
+  function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function parseYMD(s) { var p = String(s).split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); }
+  function addDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+  function todayYMD() { return ymd(new Date()); }
+  function monthKeyOf(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1); }
+  function monthLabel(mk) { var p = String(mk).split('-'); return p[0] + '년 ' + Number(p[1]) + '월'; }
+  function addMonths(mk, delta) { var p = String(mk).split('-').map(Number); return monthKeyOf(new Date(p[0], p[1] - 1 + delta, 1)); }
+  function daysInMonth(mk) { var p = String(mk).split('-').map(Number); return new Date(p[0], p[1], 0).getDate(); }
+  function weekdayLabel(dateStr) { return WEEKDAYS[parseYMD(dateStr).getDay()]; }
+  function dateLabelKo(dateStr) { var d = parseYMD(dateStr); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WEEKDAYS[d.getDay()] + ')'; }
+
+  function fmtNum(n) { return Math.round(Number(n) || 0).toLocaleString('ko-KR'); }
+  function fmtWon(n) { var v = Math.round(Number(n) || 0); return (v < 0 ? '-' : '') + Math.abs(v).toLocaleString('ko-KR') + '원'; }
+  function fmtShort(n) {
+    var a = Math.abs(Number(n) || 0);
+    var sign = n < 0 ? '-' : '';
+    if (a >= 100000000) return sign + trimZero((a / 100000000).toFixed(1)) + '억';
+    if (a >= 10000) return sign + trimZero((a / 10000).toFixed(1)) + '만';
+    if (a >= 1000) return sign + trimZero((a / 1000).toFixed(1)) + '천';
+    return sign + fmtNum(a);
+  }
+  function splitTags(s) {
+    var out = [];
+    String(s || '').split(/[,\s#]+/).forEach(function (x) {
+      var t = x.trim();
+      if (t && out.indexOf(t) < 0) out.push(t);
+    });
+    return out;
+  }
+  function normKey(s) {
+    return String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, '').replace(/[·・,\-_/()\[\]]/g, '');
+  }
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function deepCopy(o) { return JSON.parse(JSON.stringify(o)); }
+  function isMobileLayout() { return window.innerWidth < 1024; }
+
+  // ===========================================================================
+  // 1. 데모 데이터 (현재 달 · 전월 · 전전월 기준으로 결정적 생성)
+  // ===========================================================================
+  function buildDemoStore() {
+    var rnd = mulberry32(20261219);
+
+    var books = [
+      { id: BOOK_SOEUN, name: '소은가게부', color: '#0f766e', sortOrder: 1, isDefault: true, description: '부부 공용 생활비 가계부' },
+      { id: BOOK_FIXED, name: '고정지출', color: '#b45309', sortOrder: 2, isDefault: false, description: '매월 반복되는 고정비/보험/저축' },
+      { id: BOOK_EUNHO, name: '은호', color: '#4338ca', sortOrder: 3, isDefault: false, description: '은호 개인 가계부' },
+      { id: BOOK_SOI, name: '소이', color: '#be185d', sortOrder: 4, isDefault: false, description: '소이 개인 가계부' }
+    ];
+
+    var seedCats = [
+      ['수입', '급여', 'income', false, 10], ['수입', '상여금', 'income', false, 11], ['수입', '부수입', 'income', false, 12], ['수입', '금융수익', 'income', false, 13], ['수입', '기타수입', 'income', false, 14],
+      ['식비', '마트·장보기', 'expense', false, 20], ['식비', '외식', 'expense', false, 21], ['식비', '배달·간편식', 'expense', false, 22], ['식비', '카페·간식', 'expense', false, 23],
+      ['생활', '통신비', 'expense', false, 30], ['생활', '공과금', 'expense', false, 31], ['생활', '생필품', 'expense', false, 32], ['생활', '정수기·렌탈', 'expense', false, 33], ['생활', '구독서비스', 'expense', false, 34],
+      ['주거', '월세', 'expense', false, 40], ['주거', '관리비', 'expense', false, 41], ['주거', '수리·인테리어', 'expense', false, 42],
+      ['교통', '주유', 'expense', false, 50], ['교통', '대중교통', 'expense', false, 51], ['교통', '택시', 'expense', false, 52], ['교통', '자동차유지', 'expense', false, 53],
+      ['육아', '기저귀·분유', 'expense', false, 60], ['육아', '아동용품', 'expense', false, 61], ['육아', '병원·접종', 'expense', false, 62], ['육아', '교육·놀이', 'expense', false, 63],
+      ['의료·건강', '병원', 'expense', false, 70], ['의료·건강', '약국', 'expense', false, 71], ['의료·건강', '건강기능식품', 'expense', false, 72],
+      ['문화·여가', '구독·OTT', 'expense', false, 80], ['문화·여가', '여행', 'expense', false, 81], ['문화·여가', '취미', 'expense', false, 82],
+      ['의류·미용', '의류', 'expense', false, 90], ['의류·미용', '미용', 'expense', false, 91],
+      ['경조사', '축의·조의', 'expense', false, 100], ['경조사', '선물', 'expense', false, 101],
+      ['보험', '종신보험', 'expense', true, 110], ['보험', '실손·건강보험', 'expense', false, 111], ['보험', '자동차보험', 'expense', false, 112],
+      ['저축', '적금', 'expense', true, 120], ['저축', '청약', 'expense', true, 121], ['저축', '연금저축', 'expense', true, 122],
+      ['세금·공과', '세금', 'expense', false, 130], ['세금·공과', '벌금·과태료', 'expense', false, 131],
+      ['기타', '기타지출', 'expense', false, 140]
+    ];
+    var categories = [];
+    var catIndex = {};
+    seedCats.forEach(function (row, i) {
+      var c = { id: 'cat_' + (i + 1), bookId: null, parent: row[0], name: row[1], kind: row[2], savings: !!row[3], sortOrder: row[4], active: true };
+      categories.push(c);
+      catIndex[c.parent + '/' + c.name] = c;
+    });
+
+    var assets = [
+      { id: 'as_1', name: '소이 계좌', type: 'bank_account', institution: '신한은행', accountMasked: '110-***-4821', initialBalance: 2650000, memo: '소이 급여 입금 계좌' },
+      { id: 'as_2', name: '은호 계좌', type: 'bank_account', institution: '국민은행', accountMasked: '012-***-9034', initialBalance: 3920000, memo: '은호 급여 입금 계좌' },
+      { id: 'as_3', name: '생활비 통장', type: 'bank_account', institution: '카카오뱅크', accountMasked: '3333-**-****', initialBalance: 1180000, memo: '생활비 전용' },
+      { id: 'as_4', name: '비상금 적금', type: 'savings', institution: '신한은행', accountMasked: '230-***-1180', initialBalance: 5000000, memo: '6개월치 목표' },
+      { id: 'as_5', name: '청약 통장', type: 'savings', institution: '국민은행', accountMasked: '004-***-7712', initialBalance: 2400000, memo: '주택청약' }
+    ];
+
+    var cards = [
+      { id: 'cd_1', name: '소이신한', issuer: '신한', type: 'credit', last4: '4821', defaultBookId: BOOK_SOEUN, monthlyTarget: 400000, perfStartDay: 1, paymentDay: 14, instant: false, settlementAssetId: null, settlementDay: null, color: '#2563eb', memo: '생활비 메인 카드' },
+      { id: 'cd_2', name: '은호현대', issuer: '현대', type: 'credit', last4: '9034', defaultBookId: BOOK_EUNHO, monthlyTarget: 500000, perfStartDay: 1, paymentDay: 12, instant: false, settlementAssetId: null, settlementDay: null, color: '#0f766e', memo: '은호 개인 카드' },
+      { id: 'cd_3', name: '은호네이버', issuer: '네이버페이', type: 'instant', last4: null, defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 25, color: '#03c75a', memo: '네이버페이 즉시결제' },
+      { id: 'cd_4', name: '은호에너지', issuer: '기타', type: 'instant', last4: null, defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 20, color: '#f59e0b', memo: '에너지 즉시결제' },
+      { id: 'cd_5', name: '은호롯데', issuer: '롯데', type: 'instant', last4: '7777', defaultBookId: BOOK_EUNHO, monthlyTarget: 300000, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 25, color: '#dc2626', memo: '롯데 즉시결제' }
+    ];
+
+    var today = new Date();
+    var todayS = ymd(today);
+    var mk0 = monthKeyOf(today);
+    var mk1 = addMonths(mk0, -1);
+    var mk2 = addMonths(mk0, -2);
+
+    var transactions = [];
+    var seq = 0;
+
+    function addTxn(o) {
+      seq += 1;
+      var c = o.catKey ? catIndex[o.catKey] : null;
+      transactions.push({
+        id: 'tx_' + seq,
+        bookId: o.bookId,
+        date: o.date,
+        time: o.time || null,
+        kind: o.kind,
+        amount: Math.round(o.amount),
+        categoryId: c ? c.id : null,
+        assetId: o.assetId || null,
+        toAssetId: o.toAssetId || null,
+        cardId: o.cardId || null,
+        merchant: o.merchant || '',
+        memo: o.memo || '',
+        tags: o.tags || [],
+        instant: !!o.instant,
+        settlementStatus: o.instant ? (o.settled ? 'settled' : 'unsettled') : 'none',
+        settledDate: o.instant && o.settled ? (o.settledDate || null) : null,
+        recurringRuleId: o.recurringRuleId || null,
+        source: o.source || 'manual',
+        ingestHash: null,
+        rawSms: null,
+        importBatchId: null,
+        createdAt: new Date().toISOString()
+      });
+    }
+
+    function monthDate(mk, day) {
+      var dd = Math.min(day, daysInMonth(mk));
+      var s = mk + '-' + pad2(dd);
+      if (s > todayS) return null;
+      return s;
+    }
+
+    var months = [mk2, mk1, mk0];
+
+    // --- 소은가게부 (생활비) ---
+    var householdItems = [
+      [2, '식비/마트·장보기', '이마트 장보기', 92000, 'card1', ['장보기'], '11:20'],
+      [4, '식비/외식', '김밥천국', 12000, 'asset3', ['점심'], '12:30'],
+      [4, '식비/카페·간식', '스타벅스', 5600, 'card1', ['카페'], '15:10'],
+      [6, '육아/기저귀·분유', '쿠팡 기저귀', 68400, 'card1', ['육아', '온라인'], '10:05'],
+      [6, '식비/배달·간편식', '배달의민족', 27500, 'card1', ['배달'], '19:40'],
+      [7, '교통/대중교통', '지하철·버스', 1550, 'asset3', [], '08:45'],
+      [8, '식비/마트·장보기', '컬리 장보기', 41800, 'card1', ['장보기', '온라인'], '21:15'],
+      [9, '생활/생필품', '다이소', 8000, 'asset3', [], '16:00'],
+      [10, '식비/카페·간식', '메가커피', 2500, 'asset3', ['카페'], '09:30'],
+      [11, '육아/아동용품', '육아용품점', 24900, 'card1', ['육아'], '14:20'],
+      [11, '식비/외식', '해장국', 9000, 'asset3', ['점심'], '12:10'],
+      [12, '교통/주유', 'GS칼텍스', 70000, 'card1', ['주유'], '18:05'],
+      [13, '식비/배달·간편식', '쿠팡이츠', 19800, 'card1', ['배달'], '20:05'],
+      [13, '의료·건강/약국', '약국', 6500, 'asset3', [], '10:40'],
+      [14, '문화·여가/취미', '키즈카페', 18000, 'card1', ['육아', '주말'], '15:30'],
+      [15, '식비/외식', '이자카야', 48000, 'card1', ['저녁'], '21:20'],
+      [16, '생활/생필품', '쿠팡 생필품', 23400, 'card1', ['온라인'], '11:00'],
+      [16, '육아/기저귀·분유', '분유', 32000, 'asset3', ['육아'], '17:10'],
+      [17, '교통/택시', '택시', 14200, 'card1', [], '22:40'],
+      [17, '식비/카페·간식', '스타벅스', 6100, 'card1', ['카페'], '14:00'],
+      [18, '의류·미용/미용', '미용실', 35000, 'card1', [], '13:30'],
+      [18, '식비/마트·장보기', '홈플러스', 52100, 'card1', ['장보기'], '18:20'],
+      [19, '식비/외식', '칼국수', 11000, 'asset3', ['점심'], '12:00'],
+      [20, '문화·여가/여행', '영화관', 28000, 'card1', ['주말'], '19:00'],
+      [21, '육아/병원·접종', '소아과', 8000, 'asset3', ['육아'], '10:30'],
+      [22, '식비/마트·장보기', '이마트 장보기', 76300, 'card1', ['장보기'], '11:10'],
+      [23, '식비/카페·간식', '스타벅스', 5900, 'card1', ['카페'], '15:20'],
+      [24, '식비/배달·간편식', '배달의민족', 23900, 'card1', ['배달'], '19:50'],
+      [25, '식비/외식', '가족 외식', 62000, 'card1', ['가족'], '18:40'],
+      [26, '생활/생필품', '다이소', 5500, 'asset3', [], '16:30'],
+      [27, '교통/주유', 'GS칼텍스', 65000, 'card1', ['주유'], '18:15'],
+      [28, '경조사/축의·조의', '축의금', 100000, 'asset3', ['경조사'], '12:00']
+    ];
+
+    months.forEach(function (mk) {
+      var salaryDate = monthDate(mk, 10);
+      if (salaryDate) addTxn({ bookId: BOOK_SOEUN, date: salaryDate, time: '09:00', kind: 'income', amount: 3200000, catKey: '수입/급여', assetId: 'as_1', merchant: '급여 (소이)', tags: ['급여'] });
+      var eunhoSalaryDate = monthDate(mk, 25);
+      if (eunhoSalaryDate) addTxn({ bookId: BOOK_SOEUN, date: eunhoSalaryDate, time: '09:00', kind: 'income', amount: 4100000, catKey: '수입/급여', assetId: 'as_2', merchant: '급여 (은호)', tags: ['급여'] });
+      var sideDate = monthDate(mk, 5);
+      if (sideDate) addTxn({ bookId: BOOK_SOEUN, date: sideDate, time: '13:00', kind: 'income', amount: Math.round((30000 + rnd() * 30000) / 1000) * 1000, catKey: '수입/부수입', assetId: 'as_3', merchant: '중고거래', tags: ['중고'] });
+
+      householdItems.forEach(function (it) {
+        var ds = monthDate(mk, it[0]);
+        if (!ds) return;
+        var base = it[3];
+        var jitter = base >= 20000 ? Math.round(base * (0.88 + rnd() * 0.24) / 100) * 100 : base;
+        addTxn({
+          bookId: BOOK_SOEUN, date: ds, time: it[6], kind: 'expense', amount: jitter, catKey: it[1],
+          cardId: it[4] === 'card1' ? 'cd_1' : null,
+          assetId: it[4] === 'asset3' ? 'as_3' : null,
+          merchant: it[2], tags: it[5]
+        });
+      });
+    });
+
+    // --- 고정지출 ---
+    var recurringDefs = [
+      { id: 'rec_1', name: '월세', day: 1, amount: 600000, catKey: '주거/월세', assetId: 'as_2', autoPost: false, tags: ['고정'] },
+      { id: 'rec_2', name: '관리비', day: 1, amount: 180000, catKey: '주거/관리비', assetId: 'as_3', autoPost: false, tags: ['고정'], jitter: true },
+      { id: 'rec_3', name: '적금 자동이체', day: 3, amount: 500000, catKey: '저축/적금', assetId: 'as_2', autoPost: true, tags: ['저축'] },
+      { id: 'rec_4', name: '청약 자동이체', day: 3, amount: 100000, catKey: '저축/청약', assetId: 'as_2', autoPost: true, tags: ['저축'] },
+      { id: 'rec_5', name: '종신보험', day: 5, amount: 85000, catKey: '보험/종신보험', assetId: 'as_2', autoPost: true, tags: ['보험'] },
+      { id: 'rec_6', name: '실손의료비보험', day: 8, amount: 48000, catKey: '보험/실손·건강보험', assetId: 'as_2', autoPost: false, tags: ['보험'] },
+      { id: 'rec_7', name: '통신비', day: 10, amount: 55000, catKey: '생활/통신비', assetId: 'as_3', autoPost: false, tags: ['고정'] },
+      { id: 'rec_8', name: '정수기 렌탈', day: 12, amount: 39900, catKey: '생활/정수기·렌탈', assetId: 'as_3', autoPost: false, tags: ['고정'] },
+      { id: 'rec_9', name: '넷플릭스', day: 15, amount: 17000, catKey: '문화·여가/구독·OTT', cardId: 'cd_1', autoPost: false, tags: ['구독'] },
+      { id: 'rec_10', name: '자동차보험', day: 20, amount: 62000, catKey: '보험/자동차보험', assetId: 'as_2', autoPost: false, tags: ['보험'] },
+      { id: 'rec_11', name: '클라우드 구독', day: 25, amount: 11000, catKey: '생활/구독서비스', cardId: 'cd_1', autoPost: false, tags: ['구독'] }
+    ];
+
+    months.forEach(function (mk) {
+      recurringDefs.forEach(function (r) {
+        var ds = monthDate(mk, r.day);
+        if (!ds) return;
+        var amt = r.jitter ? Math.round(r.amount * (0.9 + rnd() * 0.2) / 100) * 100 : r.amount;
+        addTxn({
+          bookId: BOOK_FIXED, date: ds, time: '08:00', kind: 'expense', amount: amt, catKey: r.catKey,
+          assetId: r.assetId || null, cardId: r.cardId || null, merchant: r.name, tags: r.tags,
+          recurringRuleId: r.id, source: 'recurring'
+        });
+      });
+    });
+
+    var recurring = recurringDefs.map(function (r) {
+      var c = catIndex[r.catKey];
+      return {
+        id: r.id, bookId: BOOK_FIXED, name: r.name, kind: 'expense', amount: r.amount, categoryId: c.id,
+        assetId: r.assetId || null, cardId: r.cardId || null, dayOfMonth: r.day, intervalMonths: 1,
+        startMonth: mk2 + '-01', endMonth: null, autoPost: !!r.autoPost, tags: r.tags || [], memo: '',
+        active: true
+      };
+    });
+
+    // --- 은호 개인 ---
+    var eunhoItems = [
+      [2, '식비/카페·간식', '메가커피', 2000, 'cd3', ['카페'], '09:10'],
+      [3, '생활/생필품', 'GS25', 4500, 'cd3', ['편의점'], '22:15'],
+      [5, '생활/공과금', '에너지 요금', 34500, 'cd4', [], '10:00'],
+      [6, '식비/외식', '김밥천국', 9000, 'cd3', ['점심'], '12:20'],
+      [7, '교통/대중교통', '지하철·버스', 1500, 'cd3', [], '08:30'],
+      [8, '식비/카페·간식', '스타벅스', 6100, 'cd3', ['카페'], '14:40'],
+      [9, '문화·여가/취미', '스팀 게임', 22000, 'cd2', ['취미'], '21:00'],
+      [10, '식비/배달·간편식', '배달의민족', 21000, 'cd5', ['배달'], '19:30'],
+      [11, '교통/택시', '택시', 11300, 'cd3', [], '23:05'],
+      [12, '식비/카페·간식', '스타벅스', 5600, 'cd3', ['카페'], '15:00'],
+      [13, '교통/주유', 'GS칼텍스', 60000, 'cd2', ['주유'], '18:10'],
+      [14, '교통/주유', 'LPG 충전', 41000, 'cd4', ['주유'], '17:40'],
+      [15, '식비/외식', '돈까스', 13000, 'cd3', ['점심'], '12:15'],
+      [16, '생활/생필품', '다이소', 6000, 'cd3', [], '16:20'],
+      [17, '식비/배달·간편식', '쿠팡이츠', 18900, 'cd5', ['배달'], '20:10'],
+      [18, '생활/생필품', '쿠팡', 39900, 'cd5', ['온라인'], '11:30'],
+      [19, '의료·건강/약국', '약국', 4500, 'cd2', [], '10:10'],
+      [20, '식비/카페·간식', '메가커피', 2500, 'cd3', ['카페'], '09:20'],
+      [21, '문화·여가/취미', '취미용품', 29000, 'cd2', ['취미'], '15:30'],
+      [22, '식비/외식', '분식', 8500, 'cd3', ['점심'], '12:30'],
+      [23, '교통/대중교통', '지하철·버스', 1550, 'cd3', [], '08:40'],
+      [24, '식비/배달·간편식', '배달의민족', 24500, 'cd5', ['배달'], '19:45'],
+      [25, '생활/생필품', 'GS25', 5300, 'cd3', ['편의점'], '21:30'],
+      [26, '문화·여가/취미', '영화 예매', 15000, 'cd2', ['주말'], '20:00'],
+      [27, '식비/카페·간식', '스타벅스', 6100, 'cd3', ['카페'], '14:20']
+    ];
+
+    months.forEach(function (mk) {
+      var sideDate = monthDate(mk, 15);
+      if (sideDate) addTxn({ bookId: BOOK_EUNHO, date: sideDate, time: '11:00', kind: 'income', amount: 250000, catKey: '수입/부수입', assetId: 'as_2', merchant: '부수입', tags: ['부수입'] });
+      var settled = mk !== mk0;
+      eunhoItems.forEach(function (it) {
+        var ds = monthDate(mk, it[0]);
+        if (!ds) return;
+        var cardId = it[4] === 'cd2' ? 'cd_2' : it[4] === 'cd3' ? 'cd_3' : it[4] === 'cd4' ? 'cd_4' : 'cd_5';
+        var card = cards.filter(function (c) { return c.id === cardId; })[0];
+        var instant = !!card.instant;
+        addTxn({
+          bookId: BOOK_EUNHO, date: ds, time: it[6], kind: 'expense', amount: it[3], catKey: it[1], cardId: cardId,
+          merchant: it[2], tags: it[5], instant: instant, settled: instant && settled, settledDate: instant && settled ? (mk + '-25') : null
+        });
+      });
+    });
+
+    // --- 소이 개인 ---
+    var soiItems = [
+      [2, '식비/카페·간식', '메가커피', 2800, 'asset1', ['카페'], '09:20'],
+      [3, '육아/기저귀·분유', '분유 보충', 32000, 'card1', ['육아'], '11:10'],
+      [5, '식비/외식', '김밥천국', 9500, 'asset1', ['점심'], '12:25'],
+      [6, '의료·건강/병원', '산부인과', 12000, 'card1', ['건강'], '10:40'],
+      [7, '교통/대중교통', '지하철·버스', 1500, 'asset1', [], '08:50'],
+      [8, '식비/카페·간식', '스타벅스', 6100, 'card1', ['카페'], '14:35'],
+      [9, '의류·미용/미용', '미용실', 30000, 'card1', [], '13:00'],
+      [10, '식비/마트·장보기', '컬리 장보기', 38600, 'card1', ['장보기', '온라인'], '20:40'],
+      [11, '육아/아동용품', '육아용품점', 18900, 'card1', ['육아'], '15:15'],
+      [12, '생활/생필품', '다이소', 7000, 'asset1', [], '16:05'],
+      [13, '문화·여가/취미', '키즈카페', 16000, 'card1', ['육아'], '14:50'],
+      [14, '식비/배달·간편식', '배달의민족', 21500, 'card1', ['배달'], '19:25'],
+      [15, '식비/외식', '파스타집', 32000, 'card1', ['저녁'], '19:40'],
+      [16, '의료·건강/약국', '약국', 5800, 'asset1', [], '11:30'],
+      [17, '식비/카페·간식', '스타벅스', 5600, 'card1', ['카페'], '15:00'],
+      [18, '생활/생필품', '쿠팡 생필품', 19800, 'card1', ['온라인'], '10:20'],
+      [19, '교통/택시', '택시', 13200, 'card1', [], '21:50'],
+      [20, '육아/병원·접종', '소아과', 8000, 'asset1', ['육아'], '10:15'],
+      [21, '식비/마트·장보기', '이마트 장보기', 58200, 'card1', ['장보기'], '11:00'],
+      [22, '문화·여가/구독·OTT', '구독 서비스', 9900, 'card1', ['구독'], '09:05'],
+      [23, '식비/카페·간식', '메가커피', 2500, 'asset1', ['카페'], '09:35'],
+      [24, '경조사/선물', '선물 구입', 25000, 'card1', ['경조사'], '16:40'],
+      [25, '식비/배달·간편식', '쿠팡이츠', 17900, 'card1', ['배달'], '19:55'],
+      [26, '생활/생필품', 'GS25', 4800, 'asset1', ['편의점'], '21:20'],
+      [27, '식비/카페·간식', '스타벅스', 5900, 'card1', ['카페'], '14:10']
+    ];
+    months.forEach(function (mk) {
+      var sideDate = monthDate(mk, 20);
+      if (sideDate) addTxn({ bookId: BOOK_SOI, date: sideDate, time: '10:00', kind: 'income', amount: 150000, catKey: '수입/부수입', assetId: 'as_1', merchant: '부수입', tags: ['부수입'] });
+      soiItems.forEach(function (it) {
+        var ds = monthDate(mk, it[0]);
+        if (!ds) return;
+        addTxn({
+          bookId: BOOK_SOI, date: ds, time: it[6], kind: 'expense', amount: it[3], catKey: it[1],
+          cardId: it[4] === 'card1' ? 'cd_1' : null,
+          assetId: it[4] === 'asset1' ? 'as_1' : null,
+          merchant: it[2], tags: it[5]
+        });
+      });
+    });
+
+    // --- 예산 ---
+    var budgets = [];
+    var bSeq = 0;
+    function addBudget(bookId, month, catKey, amount) {
+      bSeq += 1;
+      budgets.push({ id: 'bud_' + bSeq, bookId: bookId, categoryId: catKey ? catIndex[catKey].id : null, month: month, amount: amount });
+    }
+    [mk1, mk0].forEach(function (mk) {
+      addBudget(BOOK_SOEUN, mk, null, 1850000);
+      addBudget(BOOK_SOEUN, mk, '식비/마트·장보기', 300000);
+      addBudget(BOOK_SOEUN, mk, '식비/외식', 180000);
+      addBudget(BOOK_SOEUN, mk, '식비/배달·간편식', 120000);
+      addBudget(BOOK_SOEUN, mk, '식비/카페·간식', 60000);
+      addBudget(BOOK_SOEUN, mk, '생활/생필품', 80000);
+      addBudget(BOOK_SOEUN, mk, '육아/기저귀·분유', 250000);
+      addBudget(BOOK_SOEUN, mk, '육아/아동용품', 100000);
+      addBudget(BOOK_SOEUN, mk, '교통/주유', 180000);
+      addBudget(BOOK_SOEUN, mk, '문화·여가/취미', 80000);
+      addBudget(BOOK_SOEUN, mk, '의류·미용/미용', 60000);
+      addBudget(BOOK_SOEUN, mk, '경조사/축의·조의', 120000);
+
+      addBudget(BOOK_FIXED, mk, null, 1950000);
+      addBudget(BOOK_FIXED, mk, '주거/월세', 600000);
+      addBudget(BOOK_FIXED, mk, '주거/관리비', 220000);
+      addBudget(BOOK_FIXED, mk, '저축/적금', 500000);
+      addBudget(BOOK_FIXED, mk, '저축/청약', 100000);
+      addBudget(BOOK_FIXED, mk, '보험/종신보험', 85000);
+      addBudget(BOOK_FIXED, mk, '보험/실손·건강보험', 48000);
+      addBudget(BOOK_FIXED, mk, '생활/통신비', 60000);
+      addBudget(BOOK_FIXED, mk, '생활/정수기·렌탈', 40000);
+      addBudget(BOOK_FIXED, mk, '문화·여가/구독·OTT', 20000);
+
+      addBudget(BOOK_EUNHO, mk, null, 760000);
+      addBudget(BOOK_EUNHO, mk, '식비/카페·간식', 60000);
+      addBudget(BOOK_EUNHO, mk, '식비/배달·간편식', 100000);
+      addBudget(BOOK_EUNHO, mk, '교통/주유', 150000);
+      addBudget(BOOK_EUNHO, mk, '생활/생필품', 100000);
+      addBudget(BOOK_EUNHO, mk, '문화·여가/취미', 90000);
+
+      addBudget(BOOK_SOI, mk, null, 650000);
+      addBudget(BOOK_SOI, mk, '식비/카페·간식', 60000);
+      addBudget(BOOK_SOI, mk, '식비/마트·장보기', 150000);
+      addBudget(BOOK_SOI, mk, '육아/기저귀·분유', 200000);
+      addBudget(BOOK_SOI, mk, '육아/아동용품', 80000);
+      addBudget(BOOK_SOI, mk, '의류·미용/미용', 50000);
+    });
+
+    // --- TODO / 메모 ---
+    var todos = [
+      { id: 'todo_1', title: '아기 예방접종 예약 확인', dueDate: ymd(addDays(today, 3)), priority: 1, done: false, bookId: BOOK_SOEUN, tags: ['육아'], memo: '소아과 전화', createdAt: new Date().toISOString() },
+      { id: 'todo_2', title: '자동차 보험 갱신 견적 비교', dueDate: ymd(addDays(today, 10)), priority: 2, done: false, bookId: BOOK_FIXED, tags: ['보험'], memo: '', createdAt: new Date().toISOString() },
+      { id: 'todo_3', title: '은호네이버 즉시결제 정산 확인', dueDate: ymd(addDays(today, 6)), priority: 2, done: false, bookId: BOOK_EUNHO, tags: ['카드'], memo: '25일 정산', createdAt: new Date().toISOString() },
+      { id: 'todo_4', title: '12월 카드 실적 계산', dueDate: ymd(addDays(today, -2)), priority: 3, done: true, doneAt: new Date().toISOString(), bookId: BOOK_SOEUN, tags: ['카드'], memo: '', createdAt: new Date().toISOString() }
+    ];
+    var memos = [
+      { id: 'memo_1', title: '생활비 규칙', body: '식비는 주 1회 마트 장보기로 몰아서. 배달은 주 2회까지.', pinned: true, bookId: BOOK_SOEUN, tags: ['규칙'], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      { id: 'memo_2', title: '비상금 통장', body: '비상금 적금은 손대지 않기. 목표는 6개월치 생활비.', pinned: false, bookId: BOOK_SOEUN, tags: ['저축'], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      { id: 'memo_3', title: '함쓰 이관 메모', body: '1999.01.01 - 9999.12.31 전체 기간 Excel 내려받아 설정 → Excel 백업에서 가져오기.', pinned: false, bookId: BOOK_FIXED, tags: ['이관'], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+    ];
+
+    // --- 문자 규칙 ---
+    var smsRules = [
+      { id: 'sms_1', name: '정수기 렌탈 문자 제외', ruleType: 'exclude', matchMode: 'contains', pattern: '정수기', replacement: '', targetField: 'raw', priority: 10, active: true, note: '정수기 렌탈 결제 문자는 자동 반영하지 않음' },
+      { id: 'sms_2', name: '스타벅스 표기 통일', ruleType: 'replace', matchMode: 'contains', pattern: '스타벅스', replacement: '카페 스타벅스', targetField: 'raw', priority: 20, active: true, note: '가맹점 앞에 카테고리 힌트를 붙임' },
+      { id: 'sms_3', name: 'GS25 표기 통일', ruleType: 'replace', matchMode: 'regex', pattern: 'GS\\d{2}', replacement: '편의점 GS25', targetField: 'raw', priority: 30, active: true, note: '정규식 치환 예시' },
+      { id: 'sms_4', name: '쿠팡 가맹점 표기', ruleType: 'replace', matchMode: 'contains', pattern: '쿠팡', replacement: '온라인쇼핑 쿠팡', targetField: 'merchant', priority: 40, active: true, note: '파싱 후 가맹점에만 적용' },
+      { id: 'sms_5', name: '주차 알림 제외 (예시)', ruleType: 'exclude', matchMode: 'contains', pattern: '주차', replacement: '', targetField: 'raw', priority: 50, active: false, note: '꺼 둔 규칙 예시' }
+    ];
+
+    return {
+      version: 1,
+      settings: { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' },
+      books: books, categories: categories, assets: assets, cards: cards, transactions: transactions,
+      budgets: budgets, recurring: recurring, smsRules: smsRules, todos: todos, memos: memos,
+      importBatches: []
+    };
+  }
+
+  // ===========================================================================
+  // 2. 상태 · 저장소 · 세션
+  // ===========================================================================
+  var store = null;
+  var pendingConfirm = null;
+  var importPreview = null;
+
+  var ui = {
+    screen: 'login',
+    loginTab: 'supabase',
+    view: 'calendar',
+    settingsTab: 'general',
+    masterTab: 'categories',
+    bookId: BOOK_SOEUN,
+    month: monthKeyOf(new Date()),
+    selectedDate: todayYMD(),
+    dailyDate: todayYMD(),
+    search: { from: '', to: '', q: '', category: '', tag: '', min: '', max: '', scope: 'book' },
+    statsIncludeSavings: true,
+    tagPeriod: 'month',
+    cardBoardFilter: 'all'
+  };
+
+  function loadStore() {
+    try {
+      var raw = localStorage.getItem(LS_STORE);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.transactions && parsed.books && parsed.categories) return parsed;
+      }
+    } catch (e) { /* ignore */ }
+    var fresh = buildDemoStore();
+    try { localStorage.setItem(LS_STORE, JSON.stringify(fresh)); } catch (e) { /* ignore */ }
+    return fresh;
+  }
+  function persist() {
+    if (isSupabaseSession()) { return scheduleSupabaseSync(); }
+    try { localStorage.setItem(LS_STORE, JSON.stringify(store)); } catch (e) { /* ignore */ }
+    return Promise.resolve();
+  }
+  function loadSession() {
+    try { return JSON.parse(localStorage.getItem(LS_SESSION) || 'null'); } catch (e) { return null; }
+  }
+  function saveSession(s) { try { localStorage.setItem(LS_SESSION, JSON.stringify(s)); } catch (e) { /* ignore */ } }
+  function clearSession() { try { localStorage.removeItem(LS_SESSION); } catch (e) { /* ignore */ } }
+  function loadSupaCfg() { try { return JSON.parse(localStorage.getItem(LS_SUPA) || '{}'); } catch (e) { return {}; } }
+  function saveSupaCfg(c) { try { localStorage.setItem(LS_SUPA, JSON.stringify(c)); } catch (e) { /* ignore */ } }
+
+  var session = null;
+
+  // ===========================================================================
+  // 2-B. Supabase REST 연동 — ledger_* 12종 CRUD · 토큰 자동 갱신 · 동기화
+  // ===========================================================================
+  var SYNC_STATE = { inFlight: false, dirty: false, pending: false, refreshing: false, timer: null, lastSyncAt: 0, loginNotice: '', listenersBound: false };
+  var lastSynced = null;          // 마지막으로 DB와 일치한다고 확인된 스냅샷
+  var txExtraColsEnabled = true;  // 확장 컬럼(할부·보조통화·등록자) 지원 여부 (없으면 자동 감지해 제외)
+
+  function supaCfg() {
+    var c = loadSupaCfg();
+    return {
+      url: String(c.projectUrl || DEFAULT_SUPA_URL).replace(/\/+$/, ''),
+      key: String(c.publishableKey || c.anonKey || DEFAULT_SUPA_KEY)
+    };
+  }
+  function isSupabaseSession() { return !!(session && session.mode === 'supabase' && session.accessToken); }
+  function numOrNull(v) { return (v === '' || v == null || !isFinite(Number(v))) ? null : Number(v); }
+  function txtOrNull(v) { var s = v == null ? '' : String(v); return s === '' ? null : s; }
+  function arrOf(v) { return Array.isArray(v) ? v : []; }
+
+  var TABLE_DEFS = [
+    { key: 'books', table: 'ledger_books', order: 'sort_order.asc',
+      toDb: function (b) { return { id: b.id, name: b.name, description: txtOrNull(b.description), color: b.color || '#0f766e', sort_order: Number(b.sortOrder) || 0, is_default: !!b.isDefault, is_active: b.active !== false }; },
+      fromDb: function (r) { return { id: r.id, name: r.name, description: r.description || '', color: r.color || '#0f766e', sortOrder: Number(r.sort_order) || 0, isDefault: !!r.is_default, active: r.is_active !== false }; } },
+    { key: 'categories', table: 'ledger_categories', order: 'sort_order.asc',
+      toDb: function (c) { return { id: c.id, book_id: c.bookId || null, parent_name: c.parent || '기타', name: c.name, kind: c.kind || 'expense', is_savings_or_insurance: !!c.savings, sort_order: Number(c.sortOrder) || 0, is_active: c.active !== false }; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id || null, parent: r.parent_name || '기타', name: r.name, kind: r.kind || 'expense', savings: !!r.is_savings_or_insurance, sortOrder: Number(r.sort_order) || 0, active: r.is_active !== false }; } },
+    { key: 'assets', table: 'ledger_assets', order: 'sort_order.asc',
+      toDb: function (a) { return { id: a.id, name: a.name, asset_type: a.type || 'bank_account', institution: txtOrNull(a.institution), account_masked: txtOrNull(a.accountMasked), initial_balance: Number(a.initialBalance) || 0, currency: 'KRW', is_active: a.active !== false, sort_order: Number(a.sortOrder) || 0, memo: txtOrNull(a.memo) }; },
+      fromDb: function (r) { return { id: r.id, name: r.name, type: r.asset_type || 'bank_account', institution: r.institution || '', accountMasked: r.account_masked || '', initialBalance: Number(r.initial_balance) || 0, sortOrder: Number(r.sort_order) || 0, memo: r.memo || '' }; } },
+    { key: 'cards', table: 'ledger_cards', order: 'sort_order.asc',
+      toDb: function (c) { return { id: c.id, name: c.name, issuer: txtOrNull(c.issuer), card_type: c.type || 'credit', last4: c.last4 || null, default_book_id: c.defaultBookId || null, monthly_target_amount: Number(c.monthlyTarget) || 0, performance_start_day: Number(c.perfStartDay) || 1, payment_day: numOrNull(c.paymentDay), is_instant_settlement: !!(c.instant || c.is_instant_settlement), settlement_asset_id: c.settlementAssetId || null, settlement_day: numOrNull(c.settlementDay), color: c.color || '#334155', memo: txtOrNull(c.memo), sort_order: Number(c.sortOrder) || 0, is_active: c.active !== false }; },
+      fromDb: function (r) { return { id: r.id, name: r.name, issuer: r.issuer || '기타', type: r.card_type || 'credit', last4: r.last4 || null, defaultBookId: r.default_book_id || null, monthlyTarget: Number(r.monthly_target_amount) || 0, perfStartDay: Number(r.performance_start_day) || 1, paymentDay: r.payment_day == null ? null : Number(r.payment_day), instant: !!r.is_instant_settlement, settlementAssetId: r.settlement_asset_id || null, settlementDay: r.settlement_day == null ? null : Number(r.settlement_day), color: r.color || '#334155', memo: r.memo || '', sortOrder: Number(r.sort_order) || 0, active: r.is_active !== false }; } },
+    { key: 'recurring', table: 'ledger_recurring_rules', order: 'day_of_month.asc',
+      toDb: function (r) { return { id: r.id, book_id: r.bookId || BOOK_FIXED, name: r.name, kind: r.kind || 'expense', amount: Number(r.amount) || 0, category_id: r.categoryId || null, asset_id: r.assetId || null, to_asset_id: r.toAssetId || null, card_id: r.cardId || null, day_of_month: Number(r.dayOfMonth) || 1, interval_months: Number(r.intervalMonths) || 1, start_month: String(r.startMonth || (monthKeyOf(new Date()) + '-01')).slice(0, 8) + '01', end_month: r.endMonth || null, auto_post: !!r.autoPost, tags: arrOf(r.tags), memo: txtOrNull(r.memo), is_active: r.active !== false }; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id, name: r.name, kind: r.kind || 'expense', amount: Number(r.amount) || 0, categoryId: r.category_id || null, assetId: r.asset_id || null, toAssetId: r.to_asset_id || null, cardId: r.card_id || null, dayOfMonth: Number(r.day_of_month) || 1, intervalMonths: Number(r.interval_months) || 1, startMonth: r.start_month ? String(r.start_month).slice(0, 10) : null, endMonth: r.end_month ? String(r.end_month).slice(0, 10) : null, autoPost: !!r.auto_post, tags: arrOf(r.tags), memo: r.memo || '', active: r.is_active !== false }; } },
+    { key: 'importBatches', table: 'ledger_import_batches', order: 'created_at.desc',
+      toDb: function (b) { var src = ['couple_ledger_backup', 'hansseu_excel', 'other'].indexOf(b.source) >= 0 ? b.source : 'other'; return { id: b.id, file_name: b.fileName || 'import.xlsx', source: src, row_count: Number(b.rowCount) || 0, inserted_count: Number(b.inserted) || 0, skipped_count: Number(b.skipped) || 0, error_count: Number(b.errorCount) || 0, status: b.status || 'completed', options: { created: b.created || {} }, created_at: b.at || new Date().toISOString() }; },
+      fromDb: function (r) { return { id: r.id, fileName: r.file_name, source: r.source, at: r.created_at ? new Date(r.created_at).toISOString() : null, rowCount: Number(r.row_count) || 0, inserted: Number(r.inserted_count) || 0, skipped: Number(r.skipped_count) || 0, created: (r.options && r.options.created) || null }; } },
+    { key: 'budgets', table: 'ledger_budgets', order: 'budget_month.asc',
+      toDb: function (b) { return { id: b.id, book_id: b.bookId || null, category_id: b.categoryId || null, budget_month: String(b.month || monthKeyOf(new Date())).slice(0, 7) + '-01', amount: Number(b.amount) || 0 }; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id || null, categoryId: r.category_id || null, month: String(r.budget_month || '').slice(0, 7), amount: Number(r.amount) || 0 }; } },
+    { key: 'smsRules', table: 'ledger_sms_rules', order: 'priority.asc',
+      toDb: function (r) { return { id: r.id, name: r.name || '', rule_type: r.ruleType === 'replace' ? 'replace' : 'exclude', match_mode: r.matchMode || 'contains', pattern: r.pattern, replacement: r.replacement == null ? '' : String(r.replacement), target_field: r.targetField || 'raw', priority: Number(r.priority) || 100, is_active: r.active !== false, note: txtOrNull(r.note) }; },
+      fromDb: function (r) { return { id: r.id, name: r.name || '', ruleType: r.rule_type, matchMode: r.match_mode || 'contains', pattern: r.pattern, replacement: r.replacement || '', targetField: r.target_field || 'raw', priority: Number(r.priority) || 100, active: r.is_active !== false, note: r.note || '' }; } },
+    { key: 'todos', table: 'ledger_todos', order: 'created_at.asc',
+      toDb: function (t) { return { id: t.id, book_id: t.bookId || null, title: t.title, due_date: t.dueDate || null, priority: Number(t.priority) || 2, is_done: !!t.done, done_at: t.doneAt || null, tags: arrOf(t.tags), memo: txtOrNull(t.memo), created_at: t.createdAt || new Date().toISOString() }; },
+      fromDb: function (r) { return { id: r.id, title: r.title, dueDate: r.due_date || null, priority: Number(r.priority) || 2, done: !!r.is_done, doneAt: r.done_at || null, bookId: r.book_id || null, tags: arrOf(r.tags), memo: r.memo || '', createdAt: r.created_at ? new Date(r.created_at).toISOString() : null }; } },
+    { key: 'memos', table: 'ledger_memos', order: 'created_at.asc',
+      toDb: function (m) { return { id: m.id, book_id: m.bookId || null, title: txtOrNull(m.title), body: m.body || '', is_pinned: !!m.pinned, tags: arrOf(m.tags), created_at: m.createdAt || new Date().toISOString() }; },
+      fromDb: function (r) { return { id: r.id, title: r.title || '', body: r.body || '', pinned: !!r.is_pinned, bookId: r.book_id || null, tags: arrOf(r.tags), createdAt: r.created_at ? new Date(r.created_at).toISOString() : null, updatedAt: r.updated_at }; } },
+    { key: 'transactions', table: 'ledger_transactions', order: 'txn_date.asc,txn_time.asc,created_at.asc',
+      toDb: function (t) { var row = { id: t.id, book_id: t.bookId, txn_date: t.date, txn_time: t.time || null, kind: t.kind, amount: Number(t.amount) || 0, category_id: t.categoryId || null, asset_id: t.assetId || null, to_asset_id: t.toAssetId || null, card_id: t.cardId || null, merchant: txtOrNull(t.merchant), memo: txtOrNull(t.memo), tags: arrOf(t.tags), is_instant_settlement: !!t.instant, settlement_status: t.settlementStatus || 'none', settled_date: t.settledDate || null, recurring_rule_id: t.recurringRuleId || null, source: t.source || 'manual', ingest_hash: t.ingestHash || null, raw_sms: t.rawSms || null, import_batch_id: t.importBatchId || null, created_at: t.createdAt || new Date().toISOString() }; if (txExtraColsEnabled) { row.installment_label = t.installmentLabel || null; row.sub_currency = t.subCurrency || null; row.sub_rate = t.subRate == null ? null : t.subRate; row.sub_amount = t.subAmount == null ? null : t.subAmount; row.registrant = t.registrant || null; } return row; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id, date: r.txn_date, time: r.txn_time ? String(r.txn_time).slice(0, 5) : null, kind: r.kind, amount: Number(r.amount) || 0, categoryId: r.category_id || null, assetId: r.asset_id || null, toAssetId: r.to_asset_id || null, cardId: r.card_id || null, merchant: r.merchant || '', memo: r.memo || '', tags: arrOf(r.tags), instant: !!r.is_instant_settlement, settlementStatus: r.settlement_status || 'none', settledDate: r.settled_date || null, recurringRuleId: r.recurring_rule_id || null, source: r.source || 'manual', ingestHash: r.ingest_hash || null, rawSms: r.raw_sms || null, importBatchId: r.import_batch_id || null, createdAt: r.created_at ? new Date(r.created_at).toISOString() : null, installmentLabel: r.installment_label || null, subCurrency: r.sub_currency || null, subRate: r.sub_rate == null ? null : Number(r.sub_rate), subAmount: r.sub_amount == null ? null : Number(r.sub_amount), registrant: r.registrant || null }; } }
+  ];
+  var TABLE_BY_KEY = {};
+  TABLE_DEFS.forEach(function (d) { TABLE_BY_KEY[d.key] = d; });
+  var WRITE_ORDER = ['books', 'categories', 'assets', 'cards', 'recurring', 'importBatches', 'budgets', 'smsRules', 'todos', 'memos', 'transactions'];
+  var DELETE_ORDER = ['transactions', 'budgets', 'todos', 'memos', 'smsRules', 'importBatches', 'recurring', 'cards', 'assets', 'categories', 'books'];
+
+  var SETTINGS_DEF = {
+    toDb: function (s) { return { id: 1, household_name: (s.householdName || '우리 가계부').slice(0, 60), month_start_day: Math.min(28, Math.max(1, Number(s.monthStartDay) || 1)), week_start_dow: Math.min(6, Math.max(0, Number(s.weekStartDow) || 0)), currency: /^[A-Z]{3}$/.test(String(s.currency || '')) ? s.currency : 'KRW' }; },
+    fromDb: function (r) { return { householdName: r.household_name || '우리 가계부', monthStartDay: Number(r.month_start_day) || 1, weekStartDow: Number(r.week_start_dow) || 0, currency: r.currency || 'KRW' }; }
+  };
+
+  function snapshotStore(st) {
+    st = st || store || {};
+    var snap = { settings: SETTINGS_DEF.toDb(st.settings || {}) };
+    TABLE_DEFS.forEach(function (def) {
+      var map = {};
+      (st[def.key] || []).forEach(function (it) { if (it && it.id) map[it.id] = def.toDb(it); });
+      snap[def.key] = map;
+    });
+    return snap;
+  }
+
+  function saveTokensFromAuth(data, fallbackEmail) {
+    session = {
+      mode: 'supabase',
+      email: (data.user && data.user.email) || fallbackEmail || (session && session.email) || '',
+      userId: (data.user && data.user.id) || (session && session.userId) || null,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || (session && session.refreshToken) || null,
+      expiresAt: data.expires_at || (Math.floor(Date.now() / 1000) + (Number(data.expires_in) || 3600)),
+      obtainedAt: new Date().toISOString()
+    };
+    saveSession(session);
+  }
+
+  var refreshPromise = null;
+  function refreshSupabaseSession() {
+    if (refreshPromise) return refreshPromise; // 동시 요청 시 갱신 1회만 수행
+    refreshPromise = doRefreshSupabaseSession().then(function (s) { refreshPromise = null; return s; }, function (e) { refreshPromise = null; throw e; });
+    return refreshPromise;
+  }
+  async function doRefreshSupabaseSession() {
+    if (!session || !session.refreshToken) { var e1 = new Error('no refresh token'); e1.auth = true; throw e1; }
+    var cfg = supaCfg();
+    var res = await fetch(cfg.url + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apikey': cfg.key },
+      body: JSON.stringify({ refresh_token: session.refreshToken })
+    });
+    if (!res.ok) { var e2 = new Error('refresh failed (HTTP ' + res.status + ')'); e2.auth = true; throw e2; }
+    var data = await res.json().catch(function () { return null; });
+    if (!data || !data.access_token) { var e3 = new Error('refresh returned no token'); e3.auth = true; throw e3; }
+    saveTokensFromAuth(data, session.email);
+    syncTokensToBackupSession();
+    return session;
+  }
+  function syncTokensToBackupSession() {
+    if (session && session.mode === 'supabase') saveSession(session);
+  }
+
+  function handleAuthExpired(msg) {
+    clearSession();
+    session = null;
+    lastSynced = null;
+    SYNC_STATE.pending = false;
+    SYNC_STATE.dirty = false;
+    stopSyncTimers();
+    try { closeModal(); } catch (e) { /* ignore */ }
+    ui.screen = 'login';
+    ui.loginTab = 'supabase';
+    SYNC_STATE.loginNotice = msg || '세션이 만료되었습니다. 다시 로그인해 주세요.';
+    renderLogin();
+  }
+
+  async function supaFetch(path, opts, retried) {
+    opts = opts || {};
+    if (isSupabaseSession() && session.expiresAt && (Math.floor(Date.now() / 1000) >= Number(session.expiresAt) - 30)) {
+      try { await refreshSupabaseSession(); } catch (e) { handleAuthExpired('세션이 만료되었습니다. 다시 로그인해 주세요.'); var ea = new Error('auth expired'); ea.auth = true; throw ea; }
+    }
+    var cfg = supaCfg();
+    var headers = {};
+    Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
+    headers['apikey'] = cfg.key;
+    headers['Authorization'] = 'Bearer ' + (isSupabaseSession() ? session.accessToken : cfg.key);
+    if (opts.body != null && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    var res = await fetch(cfg.url + path, { method: opts.method || 'GET', headers: headers, body: opts.body != null ? opts.body : undefined });
+    if (res.status === 401 && !retried && isSupabaseSession() && session.refreshToken) {
+      try { await refreshSupabaseSession(); } catch (e) { handleAuthExpired('세션이 만료되었습니다. 다시 로그인해 주세요.'); var e2 = new Error('auth expired'); e2.auth = true; throw e2; }
+      return supaFetch(path, opts, true);
+    }
+    if (res.status === 401 && isSupabaseSession()) {
+      handleAuthExpired('세션이 만료되었습니다. 다시 로그인해 주세요.');
+      var e3 = new Error('auth expired'); e3.auth = true; throw e3;
+    }
+    return res;
+  }
+
+  async function supaJson(res, what) {
+    if (!res.ok) {
+      var body = null;
+      try { body = await res.json(); } catch (e) { /* ignore */ }
+      var msg = (body && (body.message || body.msg || body.error_description || body.error)) || ('HTTP ' + res.status);
+      var err = new Error(msg);
+      err.status = res.status;
+      err.code = body && body.code;
+      err.body = body;
+      err.what = what || '';
+      throw err;
+    }
+    if (res.status === 204) return null;
+    var text = await res.text();
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (e) { return null; }
+  }
+
+  async function supaSelectAll(table, order) {
+    var out = [];
+    var page = 1000;
+    for (var offset = 0; offset < 100000; offset += page) {
+      var q = '/rest/v1/' + table + '?select=*' + (order ? '&order=' + order : '') + '&limit=' + page + '&offset=' + offset;
+      var res = await supaFetch(q);
+      var rows = await supaJson(res, table);
+      if (!Array.isArray(rows)) rows = rows ? [rows] : [];
+      out = out.concat(rows);
+      if (rows.length < page) break;
+    }
+    return out;
+  }
+
+  async function fetchStoreFromSupabase() {
+    var reqKeys = ['settings', 'books', 'categories', 'assets', 'cards', 'recurring', 'importBatches', 'budgets', 'smsRules', 'todos', 'memos', 'transactions', 'members'];
+    var reqs = {
+      settings: supaSelectAll('ledger_settings', 'id.asc'),
+      books: supaSelectAll('ledger_books', 'sort_order.asc'),
+      categories: supaSelectAll('ledger_categories', 'sort_order.asc'),
+      assets: supaSelectAll('ledger_assets', 'sort_order.asc'),
+      cards: supaSelectAll('ledger_cards', 'sort_order.asc'),
+      recurring: supaSelectAll('ledger_recurring_rules', 'day_of_month.asc'),
+      importBatches: supaSelectAll('ledger_import_batches', 'created_at.desc'),
+      budgets: supaSelectAll('ledger_budgets', 'budget_month.asc'),
+      smsRules: supaSelectAll('ledger_sms_rules', 'priority.asc'),
+      todos: supaSelectAll('ledger_todos', 'created_at.asc'),
+      memos: supaSelectAll('ledger_memos', 'created_at.asc'),
+      transactions: supaSelectAll('ledger_transactions', 'txn_date.asc,txn_time.asc,created_at.asc'),
+      members: supaSelectAll('ledger_members', 'created_at.asc')
+    };
+    var results = await Promise.all(reqKeys.map(function (k) { return reqs[k]; }));
+    var raw = {};
+    reqKeys.forEach(function (k, i) { raw[k] = results[i] || []; });
+    // 확장 컬럼(installment_label 등)이 실제 DB에 있는지 감지 (행이 있을 때 컬럼 키 존재 여부로 판단)
+    if (raw.transactions.length) {
+      txExtraColsEnabled = Object.prototype.hasOwnProperty.call(raw.transactions[0], 'installment_label');
+    }
+    var st = {
+      version: 1,
+      settings: raw.settings[0] ? SETTINGS_DEF.fromDb(raw.settings[0]) : { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' },
+      members: raw.members.map(function (r) { return { userId: r.user_id, displayName: r.display_name, role: r.role, isActive: r.is_active !== false }; }),
+      books: raw.books.map(TABLE_BY_KEY.books.fromDb),
+      categories: raw.categories.map(TABLE_BY_KEY.categories.fromDb),
+      assets: raw.assets.map(TABLE_BY_KEY.assets.fromDb),
+      cards: raw.cards.map(TABLE_BY_KEY.cards.fromDb),
+      recurring: raw.recurring.map(TABLE_BY_KEY.recurring.fromDb),
+      importBatches: raw.importBatches.map(TABLE_BY_KEY.importBatches.fromDb),
+      budgets: raw.budgets.map(TABLE_BY_KEY.budgets.fromDb),
+      smsRules: raw.smsRules.map(TABLE_BY_KEY.smsRules.fromDb),
+      todos: raw.todos.map(TABLE_BY_KEY.todos.fromDb),
+      memos: raw.memos.map(TABLE_BY_KEY.memos.fromDb),
+      transactions: raw.transactions.map(TABLE_BY_KEY.transactions.fromDb)
+    };
+    return st;
+  }
+
+  function sameMembers(a, b) { return JSON.stringify(a || []) === JSON.stringify(b || []); }
+
+  async function loadFromSupabase() {
+    var fresh = await fetchStoreFromSupabase();
+    var changed = false;
+    if (!store) { store = fresh; changed = true; }
+    else {
+      var changedRows = JSON.stringify(snapshotStore(store)) !== JSON.stringify(snapshotStore(fresh));
+      var changedMembers = !sameMembers(store.members, fresh.members);
+      if (changedRows || changedMembers) { store = fresh; changed = true; }
+    }
+    lastSynced = snapshotStore(store);
+    SYNC_STATE.lastSyncAt = Date.now();
+    return changed;
+  }
+
+  function friendlyDbError(e) {
+    var m = (e && e.message) || String(e);
+    if (/duplicate key|unique/i.test(m)) return '이미 같은 값이 있습니다 (' + m.slice(0, 100) + ')';
+    if (/row-level security|permission denied/i.test(m)) return '권한이 없습니다. ledger_members 등록을 확인해 주세요.';
+    if (/check constraint|violates/i.test(m)) return '데이터 제약 조건에 맞지 않습니다 (' + m.slice(0, 120) + ')';
+    if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return '네트워크 연결을 확인해 주세요.';
+    return m.slice(0, 140);
+  }
+
+  function diffSnapshots(base, target) {
+    var upserts = {}, deletes = {};
+    var settingsChanged = !base || JSON.stringify(base.settings) !== JSON.stringify(target.settings);
+    TABLE_DEFS.forEach(function (def) {
+      var b = (base && base[def.key]) || {};
+      var t = target[def.key] || {};
+      var up = [], del = [];
+      Object.keys(t).forEach(function (id) { if (JSON.stringify(b[id]) !== JSON.stringify(t[id])) up.push(t[id]); });
+      Object.keys(b).forEach(function (id) { if (!t[id]) del.push(id); });
+      upserts[def.key] = up; deletes[def.key] = del;
+    });
+    return { settingsChanged: settingsChanged, upserts: upserts, deletes: deletes };
+  }
+
+  async function supaUpsertRows(table, rows, chunkSize) {
+    chunkSize = chunkSize || 200;
+    for (var i = 0; i < rows.length; i += chunkSize) {
+      var chunk = rows.slice(i, i + chunkSize);
+      var res = await supaFetch('/rest/v1/' + table + '?on_conflict=id', {
+        method: 'POST',
+        headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(chunk)
+      });
+      if (!res.ok) {
+        var body = null; try { body = await res.json(); } catch (e) { /* ignore */ }
+        var err = new Error((body && (body.message || body.error || body.hint)) || ('HTTP ' + res.status));
+        err.status = res.status; err.code = body && body.code; err.body = body; err.table = table;
+        throw err;
+      }
+    }
+  }
+  async function supaDeleteIds(table, ids, chunkSize) {
+    chunkSize = chunkSize || 80;
+    for (var i = 0; i < ids.length; i += chunkSize) {
+      var chunk = ids.slice(i, i + chunkSize);
+      var res = await supaFetch('/rest/v1/' + table + '?id=in.(' + chunk.join(',') + ')', { method: 'DELETE' });
+      if (!res.ok) {
+        var body = null; try { body = await res.json(); } catch (e) { /* ignore */ }
+        var err = new Error((body && (body.message || body.error)) || ('HTTP ' + res.status));
+        err.status = res.status; err.code = body && body.code; err.table = table;
+        throw err;
+      }
+    }
+  }
+
+  async function pushDiffToSupabase() {
+    if (!isSupabaseSession()) return null;
+    var target = snapshotStore(store);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var d = diffSnapshots(lastSynced, target);
+      try {
+        if (d.settingsChanged) await supaUpsertRows('ledger_settings', [target.settings], 1);
+        for (var wi = 0; wi < WRITE_ORDER.length; wi++) {
+          var def = TABLE_BY_KEY[WRITE_ORDER[wi]];
+          var rows = d.upserts[def.key];
+          if (rows && rows.length) await supaUpsertRows(def.table, rows, def.key === 'transactions' ? 150 : 200);
+        }
+        for (var di = 0; di < DELETE_ORDER.length; di++) {
+          var ddef = TABLE_BY_KEY[DELETE_ORDER[di]];
+          var ids = d.deletes[ddef.key];
+          if (ids && ids.length) await supaDeleteIds(ddef.table, ids);
+        }
+        lastSynced = target;
+        SYNC_STATE.lastSyncAt = Date.now();
+        return d;
+      } catch (e) {
+        if (attempt === 0 && e && txExtraColsEnabled && /installment_label|sub_currency|sub_rate|sub_amount|registrant|column/i.test(e.message || '')) {
+          txExtraColsEnabled = false;
+          target = snapshotStore(store);
+          continue;
+        }
+        throw e;
+      }
+    }
+    return null;
+  }
+
+  var syncChain = Promise.resolve();
+  function scheduleSupabaseSync() {
+    if (!isSupabaseSession()) return syncChain;
+    if (SYNC_STATE.inFlight) { SYNC_STATE.dirty = true; return syncChain; }
+    SYNC_STATE.inFlight = true;
+    SYNC_STATE.dirty = false;
+    syncChain = syncChain.then(async function () {
+      try {
+        await pushDiffToSupabase();
+      } catch (e) {
+        if (e && e.auth) return;
+        console.error('Supabase sync failed:', e);
+        toast('DB 저장 오류: ' + friendlyDbError(e), 'err');
+        try {
+          await loadFromSupabase();
+          if (ui.screen === 'app' && !isEditingNow()) renderApp();
+        } catch (e2) { /* ignore */ }
+      } finally {
+        SYNC_STATE.inFlight = false;
+        if (SYNC_STATE.dirty) setTimeout(function () { scheduleSupabaseSync(); }, 0);
+        else if (SYNC_STATE.pending && !isEditingNow()) {
+          SYNC_STATE.pending = false;
+          setTimeout(function () { refreshFromSupabase({ reason: 'deferred' }); }, 60);
+        }
+      }
+    });
+    return syncChain;
+  }
+
+  function isModalOpen() { var r = byId('modalRoot'); return !!(r && r.innerHTML.trim() !== ''); }
+  function isEditingNow() {
+    if (isModalOpen()) return true;
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = String(el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select';
+  }
+
+  async function refreshFromSupabase(opts) {
+    opts = opts || {};
+    if (ui.screen !== 'app') return false;
+    if (!isSupabaseSession()) {
+      // 데모 모드: localStorage 데모 상태 재조회 (현재 탭·가계부·날짜·검색어는 ui 에 그대로 유지)
+      store = loadStore();
+      if (!isEditingNow() || opts.force) renderApp();
+      SYNC_STATE.lastSyncAt = Date.now();
+      return true;
+    }
+    if (SYNC_STATE.inFlight || SYNC_STATE.dirty) { SYNC_STATE.pending = true; return false; }
+    if (!opts.force && isEditingNow()) { SYNC_STATE.pending = true; return false; }
+    if (SYNC_STATE.refreshing) return false;
+    SYNC_STATE.refreshing = true;
+    try {
+      var changed = await loadFromSupabase();
+      if (changed) {
+        if (ui.bookId && !bookById(ui.bookId)) {
+          var def0 = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
+          ui.bookId = def0 ? def0.id : BOOK_SOEUN;
+        }
+        if (isEditingNow() && !opts.force) { SYNC_STATE.pending = true; }
+        else { renderApp(); }
+      }
+      return changed;
+    } catch (e) {
+      if (e && e.auth) return false;
+      console.error('Supabase refresh failed:', e);
+      if (!opts.silent) toast('동기화 오류: ' + friendlyDbError(e), 'err');
+      return false;
+    } finally {
+      SYNC_STATE.refreshing = false;
+    }
+  }
+
+  function flushPendingSync() {
+    if (!SYNC_STATE.pending) return;
+    if (isEditingNow()) return;
+    SYNC_STATE.pending = false;
+    setTimeout(function () { refreshFromSupabase({ reason: 'deferred' }); }, 60);
+  }
+
+  function stopSyncTimers() {
+    if (SYNC_STATE.timer) { clearInterval(SYNC_STATE.timer); SYNC_STATE.timer = null; }
+  }
+  var lastFocusSync = 0;
+  function triggerImmediateSync(force) {
+    if (ui.screen !== 'app' || !isSupabaseSession()) return;
+    if (document.visibilityState === 'hidden') return;
+    var now = Date.now();
+    if (!force && now - lastFocusSync < 400) return;
+    lastFocusSync = now;
+    refreshFromSupabase({ reason: force ? 'ptr' : 'focus', silent: true, force: !!force });
+  }
+  function startSyncTimers() {
+    stopSyncTimers();
+    if (!isSupabaseSession()) return;
+    SYNC_STATE.timer = setInterval(function () {
+      if (ui.screen !== 'app' || !isSupabaseSession()) return;
+      if (document.visibilityState === 'hidden') return;
+      refreshFromSupabase({ reason: 'poll', silent: true });
+    }, 10000);
+    if (!SYNC_STATE.listenersBound) {
+      SYNC_STATE.listenersBound = true;
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') triggerImmediateSync(false);
+      });
+      window.addEventListener('focus', function () { triggerImmediateSync(false); });
+      window.addEventListener('online', function () { triggerImmediateSync(false); });
+    }
+  }
+
+  // ---- iOS 전용 당겨서 새로고침(Pull-to-refresh) ---------------------------------
+  var PTR = { enabled: false, tracking: false, startY: 0, dist: 0, threshold: 72, loading: false };
+  function isIOSDevice() {
+    var ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    // iPadOS 13+ (MacIntel + 터치)
+    return navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1;
+  }
+  function ptrIndicator() { return byId('ptrIndicator'); }
+  function ptrSetHeight(px, text, cls) {
+    var el = ptrIndicator();
+    if (!el) return;
+    el.hidden = false;
+    el.style.height = Math.max(0, Math.round(px)) + 'px';
+    el.className = 'ptr-indicator' + (cls ? ' ' + cls : '');
+    var t = el.querySelector('.ptr-text');
+    if (t && text) t.textContent = text;
+  }
+  function ptrReset() {
+    var el = ptrIndicator();
+    if (!el) return;
+    el.style.height = '0px';
+    el.className = 'ptr-indicator';
+    setTimeout(function () { if (!PTR.loading && el.style.height === '0px') el.hidden = true; }, 200);
+  }
+  function ptrBlocked() {
+    if (ui.screen !== 'app') return true;
+    if (isModalOpen()) return true;
+    if (PTR.loading) return true;
+    var sc = window.scrollY || (document.scrollingElement && document.scrollingElement.scrollTop) || document.documentElement.scrollTop || 0;
+    return sc > 0;
+  }
+  function initPullToRefresh() {
+    if (!isIOSDevice()) return; // 안드로이드·PC 브라우저에서는 전혀 동작하지 않는다
+    PTR.enabled = true;
+    document.addEventListener('touchstart', function (ev) {
+      if (!PTR.enabled || ev.touches.length !== 1 || ptrBlocked()) { PTR.tracking = false; return; }
+      PTR.tracking = true; PTR.startY = ev.touches[0].clientY; PTR.dist = 0;
+    }, { passive: true });
+    document.addEventListener('touchmove', function (ev) {
+      if (!PTR.tracking) return;
+      if (ev.touches.length !== 1) { PTR.tracking = false; ptrReset(); return; }
+      if (ptrBlocked()) { PTR.tracking = false; ptrReset(); return; }
+      var dy = ev.touches[0].clientY - PTR.startY;
+      if (dy <= 0) { PTR.dist = 0; ptrReset(); return; }
+      if (ev.cancelable) ev.preventDefault();
+      PTR.dist = Math.min(140, dy * 0.55);
+      var ready = PTR.dist >= PTR.threshold;
+      ptrSetHeight(PTR.dist, ready ? '놓으면 새로고침' : '당겨서 새로고침', 'dragging' + (ready ? ' ready' : ''));
+    }, { passive: false });
+    function finish() {
+      if (!PTR.tracking) return;
+      PTR.tracking = false;
+      if (PTR.dist >= PTR.threshold) {
+        PTR.loading = true;
+        ptrSetHeight(PTR.threshold, '새로고침 중…', 'loading');
+        Promise.resolve(refreshFromSupabase({ reason: 'ptr', force: true, silent: true })).then(function (changed) {
+          PTR.loading = false;
+          ptrReset();
+          if (ui.screen === 'app') {
+            renderApp();
+            toast(changed ? '최신 데이터를 불러왔습니다' : '새로고침 완료', 'ok');
+          }
+        }, function () {
+          PTR.loading = false; ptrReset();
+        });
+      } else {
+        ptrReset();
+      }
+      PTR.dist = 0;
+    }
+    document.addEventListener('touchend', finish, { passive: true });
+    document.addEventListener('touchcancel', function () { PTR.tracking = false; PTR.dist = 0; if (!PTR.loading) ptrReset(); }, { passive: true });
+  }
+
+
+  // ===========================================================================
+  // 3. 조회 헬퍼
+  // ===========================================================================
+  function bookById(id) { return store.books.filter(function (b) { return b.id === id; })[0] || null; }
+  function catById(id) { return store.categories.filter(function (c) { return c.id === id; })[0] || null; }
+  function assetById(id) { return store.assets.filter(function (a) { return a.id === id; })[0] || null; }
+  function cardById(id) { return store.cards.filter(function (c) { return c.id === id; })[0] || null; }
+  function txnById(id) { return store.transactions.filter(function (t) { return t.id === id; })[0] || null; }
+
+  function bookName(id) { var b = bookById(id); return b ? b.name : '가계부'; }
+  function bookColor(id) { var b = bookById(id); return b ? b.color : '#0f766e'; }
+  function catLabel(id) { var c = catById(id); return c ? c.parent + ' · ' + c.name : '분류 없음'; }
+  function catEmoji(id) { var c = catById(id); return c ? (PARENT_EMOJI[c.parent] || '📌') : '📌'; }
+  function isSavingsTxn(t) { var c = catById(t.categoryId); return !!(c && c.savings); }
+  function txnTitle(t) { return t.merchant || (t.categoryId ? catLabel(t.categoryId) : (t.memo || KIND_LABEL[t.kind])); }
+
+  function rangeForStartDay(mk, startDay) {
+    var p = String(mk).split('-').map(Number);
+    var y = p[0], m = p[1];
+    var sd = Math.min(Math.max(Number(startDay) || 1, 1), 28);
+    if (sd === 1) return { from: mk + '-01', to: ymd(new Date(y, m, 0)) };
+    return { from: ymd(new Date(y, m - 1, sd)), to: ymd(new Date(y, m, sd - 1)) };
+  }
+  function periodRange(mk) { return rangeForStartDay(mk, store.settings.monthStartDay); }
+  function weekStartOf(dateStr) {
+    var d = parseYMD(dateStr);
+    var diff = (d.getDay() - (Number(store.settings.weekStartDow) || 0) + 7) % 7;
+    return ymd(addDays(d, -diff));
+  }
+  function txnsFor(bookId, from, to) {
+    return store.transactions.filter(function (t) {
+      return (bookId === 'all' || t.bookId === bookId) && t.date >= from && t.date <= to;
+    });
+  }
+  function summarize(txns) {
+    var income = 0, expense = 0, savings = 0;
+    txns.forEach(function (t) {
+      if (t.kind === 'income') income += t.amount;
+      else if (t.kind === 'expense') { expense += t.amount; if (isSavingsTxn(t)) savings += t.amount; }
+    });
+    return { income: income, expense: expense, total: income - expense, savings: savings, pureExpense: expense - savings };
+  }
+  function assetBalance(a) {
+    var b = a.initialBalance;
+    store.transactions.forEach(function (t) {
+      if (t.kind === 'income' && t.assetId === a.id) b += t.amount;
+      else if (t.kind === 'expense' && t.assetId === a.id) b -= t.amount;
+      else if (t.kind === 'transfer') {
+        if (t.assetId === a.id) b -= t.amount;
+        if (t.toAssetId === a.id) b += t.amount;
+      }
+    });
+    return b;
+  }
+  function cardPerfRange(card) {
+    var sd = Number(card.perfStartDay) || 1;
+    if (sd === (Number(store.settings.monthStartDay) || 1)) return periodRange(ui.month);
+    return rangeForStartDay(ui.month, sd);
+  }
+  function cardUsage(cardId, from, to) {
+    var sum = 0;
+    store.transactions.forEach(function (t) {
+      if (t.kind === 'expense' && t.cardId === cardId && t.date >= from && t.date <= to) sum += t.amount;
+    });
+    return sum;
+  }
+
+  // ===========================================================================
+  // 4. 토스트 · 모달
+  // ===========================================================================
+  function toast(msg, type) {
+    var root = byId('toastRoot');
+    if (!root) return;
+    var d = document.createElement('div');
+    d.className = 'toast' + (type ? ' ' + type : '');
+    d.textContent = msg;
+    root.appendChild(d);
+    setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 2800);
+  }
+  function openModal(html) {
+    byId('modalRoot').innerHTML = html;
+    document.documentElement.style.overflow = 'hidden';
+  }
+  function closeModal() {
+    byId('modalRoot').innerHTML = '';
+    document.documentElement.style.overflow = '';
+    pendingConfirm = null;
+    flushPendingSync();
+  }
+  function modalHead(title) {
+    return '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="modal-close" type="button" data-action="modal-close" aria-label="닫기">✕</button></div>';
+  }
+  function confirmDialog(title, messageHtml, okLabel, onOk, danger) {
+    pendingConfirm = onOk;
+    openModal(
+      '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
+        modalHead(title) +
+        '<p class="ink2 small" style="line-height:1.65">' + messageHtml + '</p>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button>' +
+        '<button type="button" class="btn ' + (danger ? 'danger' : 'primary') + '" data-action="confirm-ok">' + esc(okLabel || '확인') + '</button></div>' +
+      '</div></div>'
+    );
+  }
+  function showFormError(form, msg) {
+    var box = form.querySelector('.form-error');
+    if (box) { box.textContent = msg; box.classList.remove('hide'); }
+    else { toast(msg, 'err'); }
+  }
+  function optionsHtml(items, selected, placeholder) {
+    var h = placeholder != null ? '<option value="">' + esc(placeholder) + '</option>' : '';
+    items.forEach(function (it) {
+      var val = String(it[0]);
+      var sel = (selected != null && String(selected) === val) ? ' selected' : '';
+      h += '<option value="' + esc(val) + '"' + sel + '>' + esc(it[1]) + '</option>';
+    });
+    return h;
+  }
+
+  // ===========================================================================
+  // 5. 로그인 화면 (Supabase 실제 DB 로그인 + 분리된 데모 샌드박스)
+  // ===========================================================================
+  function renderLogin() {
+    var root = byId('loginRoot');
+    var cfg = loadSupaCfg();
+    var saved = loadSession();
+    var tab = ui.loginTab || 'supabase';
+    var body = '';
+    if (tab === 'demo') {
+      body =
+        '<ul class="login-list">' +
+          '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계/순수 지출 요약</span></li>' +
+          '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 태그 리포트</span></li>' +
+          '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
+          '<li><span>📱</span><span>모바일 390px / 데스크탑 1280px 반응형 PWA (단일 HTML 파일)</span></li>' +
+        '</ul>' +
+        '<button type="button" class="btn primary block" data-action="enter-demo">데모 모드로 시작하기</button>' +
+        '<p class="note mt12">데모 데이터는 이 브라우저의 localStorage 샌드박스에만 저장됩니다. 실제 Supabase DB와는 완전히 분리되어 있으며 아무것도 쓰지 않습니다.</p>';
+    } else {
+      var hasSavedTokens = !!(saved && saved.mode === 'supabase' && saved.email && saved.accessToken);
+      body =
+        (SYNC_STATE.loginNotice ? '<div class="alert warn mb12">' + esc(SYNC_STATE.loginNotice) + '</div>' : '') +
+        (hasSavedTokens
+          ? '<div class="alert ok mb12">이전 로그인 세션: <b>' + esc(saved.email) + '</b><div class="mt8"><button type="button" class="btn sm primary" data-action="continue-session">이 세션으로 계속</button> <button type="button" class="btn sm" data-action="logout">로그아웃</button></div></div>'
+          : '') +
+        '<form data-form="supabase-login" class="stack" autocomplete="off">' +
+          '<div class="field"><label for="suUrl">Supabase Project URL</label><input class="input" id="suUrl" name="projectUrl" type="url" placeholder="https://<project-ref>.supabase.co" value="' + esc(cfg.projectUrl || DEFAULT_SUPA_URL) + '" required></div>' +
+          '<div class="field"><label for="suKey">Publishable key (public)</label><input class="input" id="suKey" name="publishableKey" type="text" placeholder="sb_publishable_..." value="' + esc(cfg.publishableKey || cfg.anonKey || DEFAULT_SUPA_KEY) + '" required><span class="hint">공개 클라이언트 키(anon/publishable)만 입력합니다. service_role 키는 넣지 마세요.</span></div>' +
+          '<div class="form-grid two">' +
+            '<div class="field"><label for="suEmail">이메일</label><input class="input" id="suEmail" name="email" type="email" placeholder="you@example.com" autocomplete="username" required></div>' +
+            '<div class="field"><label for="suPw">비밀번호</label><input class="input" id="suPw" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required></div>' +
+          '</div>' +
+          '<div id="supaStatus" class="alert info hide"></div>' +
+          '<button type="submit" class="btn primary block">이메일 + 비밀번호로 로그인</button>' +
+          '<div class="row wrap" style="justify-content:center"><button type="button" class="btn sm" data-action="magic-link">매직링크 보내기</button></div>' +
+          '<p class="note" style="line-height:1.55">💡 평소에는 <b>이메일 + 비밀번호 로그인</b>을 사용하세요. 매직링크·이메일 인증은 Supabase 무료 플랜의 기본 메일 발송 한도 때문에 <b>email rate limit exceeded</b> 오류가 날 수 있습니다.</p>' +
+        '</form>' +
+        '<p class="note mt12">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, 탭 복귀·포커스 시 즉시 + 10초마다 자동 동기화됩니다.</p>';
+    }
+    root.innerHTML =
+      '<div class="login-wrap"><div class="login-card">' +
+        '<div class="login-brand">📒</div>' +
+        '<h1>우리 가계부</h1>' +
+        '<p class="login-sub">부부 전용 가계부 · Supabase 실시간 동기화<br>함쓰 가계부를 0원으로 대체하는 우리 집 가계부</p>' +
+        '<div class="seg login-tabs">' +
+          '<button type="button" class="' + (tab === 'supabase' ? 'active' : '') + '" data-action="login-tab" data-tab="supabase">Supabase 로그인</button>' +
+          '<button type="button" class="' + (tab === 'demo' ? 'active' : '') + '" data-action="login-tab" data-tab="demo">데모로 둘러보기</button>' +
+        '</div>' +
+        body +
+        '<p class="note mt12" style="text-align:center">저장소: <b>couple-household</b> · <span style="word-break:break-all">https://dmsgh5634-cell.github.io/couple-household/</span></p>' +
+      '</div></div>';
+    byId('appRoot').hidden = true;
+    root.hidden = false;
+    document.title = '우리 가계부 · 로그인';
+  }
+
+  function setSupaStatus(msg, type) {
+    var el = byId('supaStatus');
+    if (!el) return;
+    el.className = 'alert ' + (type || 'info');
+    el.textContent = msg;
+    el.classList.remove('hide');
+  }
+  function authErrorMessage(data, status) {
+    var raw = (data && (data.error_description || data.msg || data.message || data.error || data.code)) || ('HTTP ' + status);
+    var s = String(raw);
+    if (/rate limit|rate_limit|limit exceeded/i.test(s)) {
+      return '이메일 발송/요청 한도를 초과했습니다 (email rate limit exceeded). 잠시 후 이메일+비밀번호 로그인으로 시도해 주세요.';
+    }
+    if (/invalid login credentials|invalid_grant|invalid credentials/i.test(s)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+    if (/email not confirmed/i.test(s)) return '이메일 인증이 필요합니다. Supabase 대시보드에서 계정 이메일을 확인해 주세요.';
+    return s;
+  }
+
+  async function supabaseLogin(form) {
+    var fd = new FormData(form);
+    var url = String(fd.get('projectUrl') || '').trim().replace(/\/+$/, '');
+    var key = String(fd.get('publishableKey') || fd.get('anonKey') || '').trim();
+    var email = String(fd.get('email') || '').trim();
+    var password = String(fd.get('password') || '');
+    if (!/^https:\/\//i.test(url)) { setSupaStatus('Project URL 은 https:// 로 시작해야 합니다.', 'err'); return; }
+    if (!key || !email || !password) { setSupaStatus('URL · publishable key · 이메일 · 비밀번호를 모두 입력해 주세요.', 'err'); return; }
+    saveSupaCfg({ projectUrl: url, publishableKey: key });
+    setSupaStatus('로그인 중…', 'info');
+    try {
+      var res = await fetch(url + '/auth/v1/token?grant_type=password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': key, 'Authorization': 'Bearer ' + key },
+        body: JSON.stringify({ email: email, password: password })
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        setSupaStatus('로그인 실패: ' + authErrorMessage(data, res.status), 'err');
+        return;
+      }
+      SYNC_STATE.loginNotice = '';
+      saveTokensFromAuth(data, email);
+      setSupaStatus('로그인 성공 — Supabase 데이터를 불러오는 중…', 'ok');
+      try {
+        store = null;
+        await loadFromSupabase();
+      } catch (e) {
+        if (e && e.auth) { handleAuthExpired('로그인 세션이 만료되었습니다. 다시 로그인해 주세요.'); return; }
+        setSupaStatus('로그인은 됐지만 데이터를 불러오지 못했습니다: ' + friendlyDbError(e), 'err');
+        return;
+      }
+      enterApp();
+      startSyncTimers();
+    } catch (err) {
+      setSupaStatus('네트워크 오류: ' + (err && err.message ? err.message : err), 'err');
+    }
+  }
+
+  async function supabaseMagicLink() {
+    var urlEl = byId('suUrl'), keyEl = byId('suKey'), emailEl = byId('suEmail');
+    if (!urlEl || !keyEl || !emailEl) return;
+    var url = String(urlEl.value || '').trim().replace(/\/+$/, '');
+    var key = String(keyEl.value || '').trim();
+    var email = String(emailEl.value || '').trim();
+    if (!/^https:\/\//i.test(url) || !key || !email) { setSupaStatus('URL · publishable key · 이메일을 먼저 입력해 주세요.', 'err'); return; }
+    saveSupaCfg({ projectUrl: url, publishableKey: key });
+    setSupaStatus('매직링크 요청 중…', 'info');
+    try {
+      var res = await fetch(url + '/auth/v1/otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': key, 'Authorization': 'Bearer ' + key },
+        body: JSON.stringify({ email: email, create_user: false })
+      });
+      if (!res.ok) {
+        var d = await res.json().catch(function () { return {}; });
+        setSupaStatus('매직링크 실패: ' + authErrorMessage(d, res.status), 'err');
+        return;
+      }
+      setSupaStatus('매직링크를 보냈습니다. 메일함에서 링크를 눌러 주세요. (무료 플랜 메일 한도에 유의하세요)', 'ok');
+    } catch (err) {
+      setSupaStatus('네트워크 오류: ' + (err && err.message ? err.message : err), 'err');
+    }
+  }
+
+  function enterApp() {
+    session = loadSession() || session;
+    ui.screen = 'app';
+    byId('loginRoot').hidden = true;
+    byId('loginRoot').innerHTML = '';
+    byId('appRoot').hidden = false;
+    if (!store) store = isSupabaseSession() ? { version: 1, settings: { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' }, books: [], categories: [], assets: [], cards: [], transactions: [], budgets: [], recurring: [], smsRules: [], todos: [], memos: [], importBatches: [], members: [] } : loadStore();
+    var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
+    ui.bookId = b ? b.id : BOOK_SOEUN;
+    renderApp();
+  }
+
+  function enterDemo() {
+    saveSession({ mode: 'demo' });
+    session = { mode: 'demo' };
+    store = loadStore(); // 데모 샌드박스만 사용 (Supabase 데이터와 섮이지 않음)
+    ui.screen = 'app';
+    ui.loginTab = 'supabase';
+    byId('loginRoot').hidden = true;
+    byId('loginRoot').innerHTML = '';
+    byId('appRoot').hidden = false;
+    var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
+    ui.bookId = b ? b.id : BOOK_SOEUN;
+    renderApp();
+  }
+
+  function logoutToLogin() {
+    clearSession();
+    session = null;
+    store = null;
+    lastSynced = null;
+    stopSyncTimers();
+    closeModal();
+    ui.screen = 'login';
+    ui.loginTab = 'supabase';
+    SYNC_STATE.loginNotice = '';
+    renderLogin();
+  }
+
+  // ===========================================================================
+  // 6. 앱 셸 (사이드바 · 상단 · 하단 내비 · 요약)
+  // ===========================================================================
+  var NAV_GROUPS = [
+    { title: '기록', items: [['calendar', '📅', '달력'], ['daily', '📋', '일일 내역'], ['search', '🔎', '검색']] },
+    { title: '자산과 계획', items: [['assets', '🏦', '자산'], ['cards', '💳', '카드'], ['budgets', '🎯', '예산']] },
+    { title: '분석', items: [['stats', '📊', '통계'], ['tags', '🏷️', '태그 리포트']] },
+    { title: '관리', items: [['settings', '⚙️', '설정 · 관리']] }
+  ];
+
+  function renderSidebar() {
+    var h = '';
+    h += '<div class="side-brand"><div class="logo">📒</div><div><div class="name">' + esc(store.settings.householdName || '우리 가계부') + '</div><div class="sub">부부 전용 가계부</div></div></div>';
+    // 데스크탑 사이드 가계부 전환 탭
+    h += '<div class="side-books" role="tablist" aria-label="가계부 전환">';
+    store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (b) {
+      h += '<button type="button" class="side-item' + (b.id === ui.bookId ? ' active' : '') + '" style="--book-color:' + esc(b.color || '#0f766e') + '" data-action="set-book" data-book="' + esc(b.id) + '"><span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="grow ellipsis">' + esc(b.name) + '</span></button>';
+    });
+    h += '</div>';
+    NAV_GROUPS.forEach(function (g) {
+      h += '<div class="side-group"><div class="side-title">' + esc(g.title) + '</div>';
+      g.items.forEach(function (it) {
+        h += '<button type="button" class="side-item' + (ui.view === it[0] ? ' active' : '') + '" data-action="nav" data-view="' + it[0] + '"><span class="ic">' + it[1] + '</span><span>' + esc(it[2]) + '</span></button>';
+      });
+      h += '</div>';
+    });
+    h += '<div class="side-foot">' +
+      '<div class="side-mode">' + (isSupabaseSession() ? '🔐 Supabase 연동 중: ' + esc(session.email || '') + '<br>실시간 동기화 · ' + syncStatusLabel() : '🧪 데모 모드 · localStorage') + '</div>' +
+      '<button type="button" class="btn sm" data-action="logout">로그아웃</button>' +
+    '</div>';
+    byId('sidebar').innerHTML = h;
+  }
+
+  function syncStatusLabel() {
+    if (!SYNC_STATE.lastSyncAt) return '동기화 대기';
+    var d = new Date(SYNC_STATE.lastSyncAt);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + ' 동기화';
+  }
+
+  function renderTopbar() {
+    var h = '';
+    h += '<div class="topbar-brand"><span class="logo">📒</span><span class="name">' + esc(store.settings.householdName || '우리 가계부') + '</span></div>';
+    h += '<div class="top-actions">' +
+      '<button type="button" class="btn primary" data-action="quick-tx">＋ 신규 내역</button>' +
+      '<button type="button" class="btn" data-action="quick-todo">TODO</button>' +
+      '<button type="button" class="btn" data-action="quick-memo">메모</button>' +
+    '</div>';
+    var tabs = '';
+    store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (b) {
+      tabs += '<button type="button" class="' + (b.id === ui.bookId ? 'active' : '') + '" style="--book-color:' + esc(b.color || '#0f766e') + '" data-action="set-book" data-book="' + esc(b.id) + '"><span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="ellipsis">' + esc(b.name) + '</span></button>';
+    });
+    h += '<div class="book-tabs" id="bookTabs" role="tablist" aria-label="가계부 전환">' + tabs + '</div>';
+    byId('topbar').innerHTML = h;
+  }
+
+  function renderBottomNav() {
+    var items = [['calendar', '📅', '달력'], ['daily', '📋', '내역'], ['cards', '💳', '카드'], ['stats', '📊', '통계'], ['menu', '☰', '메뉴']];
+    var onMenu = ['search', 'assets', 'budgets', 'tags', 'settings'].indexOf(ui.view) >= 0;
+    var h = '';
+    items.forEach(function (it) {
+      var active = it[0] === 'menu' ? onMenu : ui.view === it[0];
+      if (it[0] === 'menu') {
+        h += '<button type="button" class="' + (active ? 'active' : '') + '" data-action="open-menu"><span class="ic">' + it[1] + '</span><span>' + it[2] + '</span></button>';
+      } else {
+        h += '<button type="button" class="' + (active ? 'active' : '') + '" data-action="nav" data-view="' + it[0] + '"><span class="ic">' + it[1] + '</span><span>' + it[2] + '</span></button>';
+      }
+    });
+    byId('bottomNav').innerHTML = h;
+  }
+
+  function renderSummary() {
+    var range = periodRange(ui.month);
+    var txns = txnsFor(ui.bookId, range.from, range.to);
+    var s = summarize(txns);
+    var book = bookById(ui.bookId);
+    var h = '';
+    h += '<div class="summary-head">' +
+      '<div class="month-nav">' +
+        '<button type="button" data-action="month-prev" aria-label="이전 달">‹</button>' +
+        '<span class="mlabel">' + esc(monthLabel(ui.month)) + '</span>' +
+        '<button type="button" data-action="month-next" aria-label="다음 달">›</button>' +
+        '<button type="button" class="btn xs" data-action="month-today">오늘</button>' +
+      '</div>' +
+      '<div class="period-note"><span class="dot" style="background:' + esc(book ? book.color : '#0f766e') + ';margin-right:4px"></span>' + esc(book ? book.name : '') + ' · ' + esc(range.from) + ' ~ ' + esc(range.to) + ' · 건수 ' + txns.length + '</div>' +
+    '</div>';
+    h += '<div class="kpi-grid">' +
+      '<div class="kpi income"><div class="k-label">💵 수입</div><div class="k-value num">' + fmtWon(s.income) + '</div><div class="k-sub">이체 제외</div></div>' +
+      '<div class="kpi expense"><div class="k-label">💸 지출</div><div class="k-value num">' + fmtWon(s.expense) + '</div><div class="k-sub">저축·종신보험 포함</div></div>' +
+      '<div class="kpi total"><div class="k-label">🧮 합계</div><div class="k-value num ' + (s.total < 0 ? 'neg' : 'pos') + '">' + fmtWon(s.total) + '</div><div class="k-sub">수입 − 지출</div></div>' +
+      '<div class="kpi pure"><div class="k-label">🌿 순수 지출</div><div class="k-value num">' + fmtWon(s.pureExpense) + '</div><div class="k-sub">저축·종신보험 ' + fmtShort(s.savings) + '원 제외</div></div>' +
+    '</div>';
+    byId('summaryBar').innerHTML = h;
+  }
+
+  function setMonth(mk) {
+    ui.month = mk;
+    if (ui.selectedDate.slice(0, 7) !== mk) {
+      ui.selectedDate = (mk === monthKeyOf(new Date())) ? todayYMD() : (mk + '-01');
+    }
+    ui.dailyDate = ui.selectedDate;
+    renderApp();
+  }
+
+  // ===========================================================================
+  // 7. 거래 아이템 렌더 (공용)
+  // ===========================================================================
+  function txItemHtml(t, opts) {
+    opts = opts || {};
+    var c = catById(t.categoryId);
+    var color = c ? (PALETTE[(c.sortOrder || 0) % PALETTE.length]) : '#8b918b';
+    var amountCls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'ink2';
+    var sign = t.kind === 'income' ? '+' : t.kind === 'expense' ? '−' : '';
+    var subParts = [];
+    if (opts.showDate) subParts.push(t.date + (t.time ? ' ' + t.time : ''));
+    else if (t.time) subParts.push(t.time);
+    subParts.push(c ? c.parent + ' · ' + c.name : '분류 없음');
+    var pay = t.cardId ? (cardById(t.cardId) ? cardById(t.cardId).name : '카드') : (t.assetId ? (assetById(t.assetId) ? assetById(t.assetId).name : '자산') : '');
+    if (t.kind === 'transfer' && t.toAssetId) pay += ' → ' + (assetById(t.toAssetId) ? assetById(t.toAssetId).name : '');
+    if (pay) subParts.push(pay);
+    if (t.merchant && c) subParts.unshift(t.merchant);
+    if (t.memo) subParts.push(t.memo);
+    if (opts.showBook) subParts.push(bookName(t.bookId));
+    var badges = '';
+    if (t.kind === 'transfer') badges += '<span class="badge blue">이체</span>';
+    if (t.instant) badges += '<span class="badge ' + (t.settlementStatus === 'settled' ? 'ok' : 'warn') + '">' + (t.settlementStatus === 'settled' ? '정산완료' : '즉시결제 미정산') + '</span>';
+    if (t.source === 'sms') badges += '<span class="badge accent">문자</span>';
+    if (t.source === 'excel_import') badges += '<span class="badge">엑셀</span>';
+    if (t.source === 'recurring') badges += '<span class="badge">고정</span>';
+    return '<div class="tx-item" data-txn-id="' + esc(t.id) + '">' +
+      '<div class="tx-icon" style="background:' + color + '1f;color:' + color + '">' + catEmoji(t.categoryId) + '</div>' +
+      '<div class="tx-main">' +
+        '<div class="tx-title">' + esc(txnTitle(t)) + (badges ? ' ' + badges : '') + '</div>' +
+        '<div class="tx-sub">' + esc(subParts.filter(Boolean).join(' · ')) + '</div>' +
+        (t.tags && t.tags.length ? '<div class="tx-sub mt4">' + t.tags.map(function (tg) { return '<span class="tag">#' + esc(tg) + '</span>'; }).join(' ') + '</div>' : '') +
+      '</div>' +
+      '<div class="tx-right">' +
+        '<div class="tx-amount ' + amountCls + '">' + sign + fmtWon(t.amount) + '</div>' +
+        '<div class="tx-actions">' +
+          '<button type="button" class="icon-btn" data-action="tx-edit" data-id="' + esc(t.id) + '" aria-label="수정" title="수정">✏️</button>' +
+          '<button type="button" class="icon-btn" data-action="tx-delete" data-id="' + esc(t.id) + '" aria-label="삭제" title="삭제">🗑️</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function dayStatsHtml(txns) {
+    var s = summarize(txns);
+    return '<div class="mini-stats">' +
+      '<div class="mini-stat"><div class="l">수입</div><div class="v inc">' + fmtWon(s.income) + '</div></div>' +
+      '<div class="mini-stat"><div class="l">지출</div><div class="v exp">' + fmtWon(s.expense) + '</div></div>' +
+      '<div class="mini-stat"><div class="l">합계</div><div class="v">' + fmtWon(s.total) + '</div></div>' +
+    '</div>';
+  }
+
+  // ===========================================================================
+  // 8. 뷰: 달력
+  // ===========================================================================
+  function viewCalendar() {
+    var mk = ui.month;
+    var first = parseYMD(mk + '-01');
+    var dowStart = Number(store.settings.weekStartDow) || 0;
+    var offset = (first.getDay() - dowStart + 7) % 7;
+    var gridStart = addDays(first, -offset);
+    var cells = [];
+    for (var i = 0; i < 42; i++) cells.push(ymd(addDays(gridStart, i)));
+    // 마지막 주가 전부 다음 달이면 잘라내기
+    while (cells.length > 35) {
+      var lastWeek = cells.slice(-7);
+      var anyInMonth = lastWeek.some(function (d) { return d.slice(0, 7) === mk; });
+      if (anyInMonth) break;
+      cells = cells.slice(0, -7);
+    }
+
+    var bookTxns = store.transactions.filter(function (t) { return t.bookId === ui.bookId; });
+    var byDate = {};
+    bookTxns.forEach(function (t) { (byDate[t.date] = byDate[t.date] || []).push(t); });
+
+    var dows = '';
+    for (var w = 0; w < 7; w++) {
+      var dw = (dowStart + w) % 7;
+      dows += '<div class="cal-dow' + (dw === 0 ? ' sun' : dw === 6 ? ' sat' : '') + '">' + WEEKDAYS[dw] + '</div>';
+    }
+
+    var grid = '';
+    cells.forEach(function (ds) {
+      var list = byDate[ds] || [];
+      var inc = 0, exp = 0;
+      list.forEach(function (t) { if (t.kind === 'income') inc += t.amount; else if (t.kind === 'expense') exp += t.amount; });
+      var cls = 'cal-cell';
+      if (ds.slice(0, 7) !== mk) cls += ' out';
+      if (ds === todayYMD()) cls += ' today';
+      if (ds === ui.selectedDate) cls += ' sel';
+      var dayNum = Number(ds.slice(8, 10));
+      var amts = '';
+      if (inc > 0) amts += '<span class="cal-amt inc">+' + fmtShort(inc) + '</span>';
+      if (exp > 0) amts += '<span class="cal-amt exp">−' + fmtShort(exp) + '</span>';
+      if (inc > 0 && exp > 0) amts += '<span class="cal-amt net">' + fmtShort(inc - exp) + '</span>';
+      grid += '<button type="button" class="' + cls + '" data-action="cal-day" data-date="' + ds + '" data-income="' + inc + '" data-expense="' + exp + '" title="' + ds + ' — 한 번 더 누르면 빠른 입력">' +
+        '<span class="cal-day">' + dayNum + '</span>' + amts + '</button>';
+    });
+
+    var selTxns = (byDate[ui.selectedDate] || []).slice().sort(byTimeAsc);
+    var selLabel = dateLabelKo(ui.selectedDate);
+
+    // 주간 합계 (선택 날짜가 속한 주)
+    var ws = weekStartOf(ui.selectedDate);
+    var weekDays = [];
+    for (var k = 0; k < 7; k++) weekDays.push(ymd(addDays(parseYMD(ws), k)));
+    var weekTxns = bookTxns.filter(function (t) { return t.date >= weekDays[0] && t.date <= weekDays[6]; });
+    var wsSum = summarize(weekTxns);
+    var weekRows = weekDays.map(function (ds) {
+      var list = byDate[ds] || [];
+      var inc = 0, exp = 0;
+      list.forEach(function (t) { if (t.kind === 'income') inc += t.amount; else if (t.kind === 'expense') exp += t.amount; });
+      var txt = [];
+      if (inc > 0) txt.push('+' + fmtShort(inc));
+      if (exp > 0) txt.push('−' + fmtShort(exp));
+      return '<li><button type="button" class="week-row' + (ds === ui.selectedDate ? ' sel' : '') + '" data-action="cal-day" data-date="' + ds + '">' +
+        '<span class="wd">' + Number(ds.slice(5, 7)) + '/' + Number(ds.slice(8, 10)) + ' (' + weekdayLabel(ds) + ')' + (ds === todayYMD() ? ' <span class="badge accent">오늘</span>' : '') + '</span>' +
+        '<span class="wa">' + (txt.length ? '<span class="inc">' + (inc > 0 ? '+' + fmtShort(inc) : '') + '</span> <span class="exp">' + (exp > 0 ? '−' + fmtShort(exp) : '') + '</span>' : '<span class="muted">—</span>') + '</span>' +
+      '</button></li>';
+    }).join('');
+
+    var h = '';
+    h += '<div class="cal-layout">';
+    h += '<div class="side-col" style="order:1">';
+    // 왼쪽: 달력 카드
+    h += '<div class="card">' +
+      '<div class="cal-head">' +
+        '<div class="row"><button type="button" class="btn sm" data-action="month-prev" aria-label="이전 달">‹ 이전</button><div class="title">' + esc(monthLabel(mk)) + '</div><button type="button" class="btn sm" data-action="month-next" aria-label="다음 달">다음 ›</button></div>' +
+        '<div class="row"><button type="button" class="btn sm" data-action="month-today">오늘</button><button type="button" class="btn sm primary" data-action="tx-add-date" data-date="' + esc(ui.selectedDate) + '">＋ ' + esc(selLabel.split(' ')[0] + ' ' + selLabel.split(' ')[1]) + ' 내역</button></div>' +
+      '</div>' +
+      '<div class="cal-grid">' + dows + grid + '</div>' +
+      '<div class="cal-legend"><span><span class="inc">●</span> 수입</span><span><span class="exp">●</span> 지출</span><span>● 합계(수입−지출)</span><span>날짜를 한 번 더 누르면 빠른 입력</span></div>' +
+    '</div>';
+    // 모바일: 선택 날짜 + 주간 요약을 달력 아래에 (order는 CSS로 제어하지 않고 마크업 순서로)
+    h += '</div>';
+
+    // 오른쪽(데스크탑) / 아래(모바일): 주간 합계 + 선택 날짜 + TODO/메모
+    h += '<div class="side-col" style="order:2">';
+    h += '<div class="card tight">' +
+      '<div class="between mb8"><h3>주간 합계</h3><span class="note">' + esc(ws.slice(5).replace('-', '.')) + ' ~ ' + esc(weekDays[6].slice(5).replace('-', '.')) + '</span></div>' +
+      dayStatsHtml(weekTxns) +
+      '<ul class="week-list mt8">' + weekRows + '</ul>' +
+    '</div>';
+
+    h += '<div class="card tight">' +
+      '<div class="between mb8"><h3>선택한 날짜 · ' + esc(selLabel) + '</h3><button type="button" class="btn xs primary" data-action="tx-add-date" data-date="' + esc(ui.selectedDate) + '">＋ 내역 추가</button></div>' +
+      (selTxns.length
+        ? '<div class="tx-list">' + selTxns.map(function (t) { return txItemHtml(t); }).join('') + '</div>'
+        : '<div class="empty"><span class="big">🗓️</span>이 날의 내역이 없어요.<br>위 버튼으로 바로 추가할 수 있어요.</div>') +
+    '</div>';
+
+    h += todoMemoPanelHtml();
+    h += '</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function byTimeAsc(a, b) {
+    var ta = a.time || '99:99', tb = b.time || '99:99';
+    if (ta < tb) return -1;
+    if (ta > tb) return 1;
+    return 0;
+  }
+
+  function todoMemoPanelHtml() {
+    var todos = store.todos.slice().sort(function (a, b) {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      return (a.dueDate || '9999') < (b.dueDate || '9999') ? -1 : 1;
+    });
+    var memos = store.memos.slice().sort(function (a, b) {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      return (b.createdAt || '') < (a.createdAt || '') ? -1 : 1;
+    });
+    var h = '<div class="card tight">' +
+      '<div class="between mb8"><h3>✅ 할 일 <span class="muted small">(' + todos.filter(function (t) { return !t.done; }).length + ')</span></h3><button type="button" class="btn xs" data-action="quick-todo">＋ TODO</button></div>';
+    if (!todos.length) h += '<div class="empty">할 일이 없어요.</div>';
+    else {
+      h += '<div class="master-list">';
+      todos.slice(0, 6).forEach(function (td) {
+        h += '<div class="settings-row">' +
+          '<div class="sr-main"><div class="sr-title" style="' + (td.done ? 'text-decoration:line-through;color:var(--muted)' : '') + '">' + (td.priority === 1 ? '🔴 ' : td.priority === 3 ? '⚪ ' : '') + esc(td.title) + '</div>' +
+          '<div class="sr-sub">' + (td.dueDate ? '마감 ' + esc(td.dueDate) : '마감 없음') + (td.bookId ? ' · ' + esc(bookName(td.bookId)) : '') + '</div></div>' +
+          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="todo-toggle" data-id="' + esc(td.id) + '" title="완료 토글">' + (td.done ? '🔄' : '✅') + '</button>' +
+          '<button type="button" class="icon-btn" data-action="todo-edit" data-id="' + esc(td.id) + '" title="수정">✏️</button>' +
+          '<button type="button" class="icon-btn" data-action="todo-delete" data-id="' + esc(td.id) + '" title="삭제">🗑️</button></div>' +
+        '</div>';
+      });
+      h += '</div>';
+    }
+    h += '<div class="divider"></div>' +
+      '<div class="between mb8"><h3>📝 메모 <span class="muted small">(' + memos.length + ')</span></h3><button type="button" class="btn xs" data-action="quick-memo">＋ 메모</button></div>';
+    if (!memos.length) h += '<div class="empty">메모가 없어요.</div>';
+    else {
+      h += '<div class="master-list">';
+      memos.slice(0, 5).forEach(function (m) {
+        h += '<div class="settings-row">' +
+          '<div class="sr-main"><div class="sr-title">' + (m.pinned ? '📌 ' : '') + esc(m.title || '(제목 없음)') + '</div><div class="sr-sub">' + esc((m.body || '').slice(0, 48)) + ((m.body || '').length > 48 ? '…' : '') + '</div></div>' +
+          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="memo-edit" data-id="' + esc(m.id) + '" title="열기">✏️</button>' +
+          '<button type="button" class="icon-btn" data-action="memo-delete" data-id="' + esc(m.id) + '" title="삭제">🗑️</button></div>' +
+        '</div>';
+      });
+      h += '</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 9. 뷰: 일일 내역
+  // ===========================================================================
+  function viewDaily() {
+    var ds = ui.dailyDate;
+    var txns = store.transactions.filter(function (t) { return t.bookId === ui.bookId && t.date === ds; }).sort(byTimeAsc);
+    var h = '';
+    h += '<div class="card">' +
+      '<div class="between wrap mb12">' +
+        '<div class="row">' +
+          '<button type="button" class="btn sm" data-action="daily-prev" aria-label="이전 날">‹</button>' +
+          '<input type="date" class="input" style="width:auto" data-filter="daily-date" value="' + esc(ds) + '" aria-label="날짜 선택">' +
+          '<button type="button" class="btn sm" data-action="daily-next" aria-label="다음 날">›</button>' +
+          '<button type="button" class="btn sm" data-action="daily-today">오늘</button>' +
+        '</div>' +
+        '<button type="button" class="btn primary sm" data-action="tx-add-date" data-date="' + esc(ds) + '">＋ 내역 추가</button>' +
+      '</div>' +
+      '<div class="between wrap"><div class="row"><span class="dot" style="background:' + esc(bookColor(ui.bookId)) + '"></span><h3>' + esc(bookName(ui.bookId)) + ' · ' + esc(dateLabelKo(ds)) + '</h3></div><span class="note">' + txns.length + '건</span></div>' +
+      '<div class="mt8">' + dayStatsHtml(txns) + '</div>' +
+    '</div>';
+    h += '<div class="card">';
+    if (!txns.length) h += '<div class="empty"><span class="big">📭</span>이 날의 내역이 없어요.<br>“＋ 내역 추가”로 기록해 보세요.</div>';
+    else h += '<div class="tx-list">' + txns.map(function (t) { return txItemHtml(t); }).join('') + '</div>';
+    h += '</div>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 10. 뷰: 검색
+  // ===========================================================================
+  function allTags() {
+    var map = {};
+    store.transactions.forEach(function (t) { (t.tags || []).forEach(function (tg) { map[tg] = (map[tg] || 0) + 1; }); });
+    return Object.keys(map).sort(function (a, b) { return map[b] - map[a] || a.localeCompare(b); });
+  }
+
+  function viewSearch() {
+    var q = ui.search;
+    var catOpts = '<option value="">전체 분류</option>';
+    var byParent = {};
+    store.categories.forEach(function (c) { (byParent[c.parent] = byParent[c.parent] || []).push(c); });
+    Object.keys(byParent).forEach(function (p) {
+      catOpts += '<optgroup label="' + esc(p) + '"><option value="parent:' + esc(p) + '"' + (q.category === 'parent:' + p ? ' selected' : '') + '>' + esc(p) + ' (대분류 전체)</option>';
+      byParent[p].forEach(function (c) {
+        catOpts += '<option value="' + esc(c.id) + '"' + (q.category === c.id ? ' selected' : '') + '>' + esc(p) + ' · ' + esc(c.name) + '</option>';
+      });
+      catOpts += '</optgroup>';
+    });
+    var tagOpts = optionsHtml(allTags().map(function (tg) { return [tg, '#' + tg]; }), q.tag, '전체 태그');
+
+    var h = '';
+    h += '<div class="card">' +
+      '<div class="between mb8"><h3>🔎 거래 검색</h3><button type="button" class="btn xs" data-action="search-reset">초기화</button></div>' +
+      '<div class="filter-grid">' +
+        '<div class="field"><label>기간 시작</label><input type="date" class="input" data-search="from" value="' + esc(q.from) + '"></div>' +
+        '<div class="field"><label>기간 끝</label><input type="date" class="input" data-search="to" value="' + esc(q.to) + '"></div>' +
+        '<div class="field"><label>분류</label><select class="select" data-search="category">' + catOpts + '</select></div>' +
+        '<div class="field"><label>태그</label><select class="select" data-search="tag">' + tagOpts + '</select></div>' +
+        '<div class="field"><label>키워드 (가맹점·메모·원문)</label><input type="text" class="input" data-search="q" value="' + esc(q.q) + '" placeholder="예: 스타벅스"></div>' +
+        '<div class="field"><label>금액 최소</label><input type="number" class="input" inputmode="numeric" data-search="min" value="' + esc(q.min) + '" placeholder="0"></div>' +
+        '<div class="field"><label>금액 최대</label><input type="number" class="input" inputmode="numeric" data-search="max" value="' + esc(q.max) + '" placeholder="제한 없음"></div>' +
+        '<div class="field"><label>가계부</label><select class="select" data-search="scope"><option value="book"' + (q.scope === 'book' ? ' selected' : '') + '>' + esc(bookName(ui.bookId)) + '</option><option value="all"' + (q.scope === 'all' ? ' selected' : '') + '>전체 가계부</option></select></div>' +
+      '</div>' +
+    '</div>' +
+    '<div id="searchResults" class="mt12"></div>';
+    return h;
+  }
+
+  function renderSearchResults() {
+    var el = byId('searchResults');
+    if (!el) return;
+    var q = ui.search;
+    var kw = (q.q || '').trim().toLowerCase();
+    var min = q.min !== '' ? Number(q.min) : null;
+    var max = q.max !== '' ? Number(q.max) : null;
+    var list = store.transactions.filter(function (t) {
+      if (q.scope === 'book' && t.bookId !== ui.bookId) return false;
+      if (q.from && t.date < q.from) return false;
+      if (q.to && t.date > q.to) return false;
+      if (q.category) {
+        if (q.category.indexOf('parent:') === 0) {
+          var c0 = catById(t.categoryId);
+          if (!c0 || c0.parent !== q.category.slice(7)) return false;
+        } else if (t.categoryId !== q.category) return false;
+      }
+      if (q.tag && (t.tags || []).indexOf(q.tag) < 0) return false;
+      if (min !== null && !isNaN(min) && t.amount < min) return false;
+      if (max !== null && !isNaN(max) && t.amount > max) return false;
+      if (kw) {
+        var hay = [t.merchant, t.memo, t.rawSms, txnTitle(t), catLabel(t.categoryId)].join(' ').toLowerCase();
+        if (hay.indexOf(kw) < 0) return false;
+      }
+      return true;
+    });
+    list.sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      var ta = a.time || '', tb = b.time || '';
+      return ta < tb ? 1 : ta > tb ? -1 : 0;
+    });
+    var s = summarize(list);
+    var h = '<div class="card">' +
+      '<div class="between wrap mb8"><div><b>' + list.length + '건</b> <span class="muted small">검색 결과</span></div>' +
+      '<div class="small"><span class="inc">수입 ' + fmtWon(s.income) + '</span> · <span class="exp">지출 ' + fmtWon(s.expense) + '</span> · 합계 ' + fmtWon(s.total) + '</div></div>';
+    if (!list.length) {
+      h += '<div class="empty"><span class="big">🔍</span>조건에 맞는 내역이 없어요.</div>';
+    } else {
+      var groups = {};
+      list.forEach(function (t) { (groups[t.date] = groups[t.date] || []).push(t); });
+      Object.keys(groups).forEach(function (d) {
+        var daySum = summarize(groups[d]);
+        h += '<div class="date-group-title"><span>' + esc(dateLabelKo(d)) + '</span><span class="muted small">' + (daySum.income > 0 ? '<span class="inc">+' + fmtNum(daySum.income) + '</span> ' : '') + (daySum.expense > 0 ? '<span class="exp">−' + fmtNum(daySum.expense) + '</span>' : '') + '</span></div>';
+        h += '<div class="tx-list">' + groups[d].map(function (t) { return txItemHtml(t, { showBook: q.scope === 'all' }); }).join('') + '</div>';
+      });
+    }
+    h += '</div>';
+    el.innerHTML = h;
+  }
+
+  // ===========================================================================
+  // 11. 뷰: 자산
+  // ===========================================================================
+  function viewAssets() {
+    var assets = store.assets.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name); });
+    var total = 0;
+    assets.forEach(function (a) { total += assetBalance(a); });
+    var h = '';
+    h += '<div class="between wrap mb8"><h3>🏦 자산 현황</h3><button type="button" class="btn sm primary" data-action="asset-add">＋ 자산 추가</button></div>';
+    h += '<div class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">' +
+      '<div class="kpi"><div class="k-label">자산 합계</div><div class="k-value num">' + fmtWon(total) + '</div><div class="k-sub">등록 자산 ' + assets.length + '개</div></div>' +
+      '<div class="kpi"><div class="k-label">통장·현금</div><div class="k-value num">' + fmtWon(assets.filter(function (a) { return a.type === 'bank_account' || a.type === 'cash'; }).reduce(function (s, a) { return s + assetBalance(a); }, 0)) + '</div><div class="k-sub">저축·투자 제외</div></div>' +
+    '</div>';
+    h += '<div class="grid-auto mt12">';
+    if (!assets.length) h += '<div class="card"><div class="empty">등록된 자산이 없어요.</div></div>';
+    assets.forEach(function (a) {
+      var bal = assetBalance(a);
+      var monthRange = periodRange(ui.month);
+      var inSum = 0, outSum = 0;
+      store.transactions.forEach(function (t) {
+        if (t.date < monthRange.from || t.date > monthRange.to) return;
+        if (t.kind === 'income' && t.assetId === a.id) inSum += t.amount;
+        else if (t.kind === 'expense' && t.assetId === a.id) outSum += t.amount;
+        else if (t.kind === 'transfer') {
+          if (t.toAssetId === a.id) inSum += t.amount;
+          if (t.assetId === a.id) outSum += t.amount;
+        }
+      });
+      h += '<div class="card">' +
+        '<div class="between"><div class="row"><div class="tx-icon">' + (a.type === 'savings' ? '🏦' : a.type === 'investment' ? '📈' : a.type === 'cash' ? '💵' : '🏧') + '</div>' +
+        '<div><div class="bold">' + esc(a.name) + '</div><div class="small muted">' + esc(ASSET_TYPE_LABEL[a.type] || a.type) + (a.institution ? ' · ' + esc(a.institution) : '') + (a.accountMasked ? ' · ' + esc(a.accountMasked) : '') + '</div></div></div>' +
+        '<div class="tx-actions"><button type="button" class="icon-btn" data-action="asset-edit" data-id="' + esc(a.id) + '" title="수정">✏️</button><button type="button" class="icon-btn" data-action="asset-delete" data-id="' + esc(a.id) + '" title="삭제">🗑️</button></div></div>' +
+        '<div class="mt8"><div class="small muted">현재 잔액(자동 계산)</div><div class="bold num" style="font-size:19px">' + fmtWon(bal) + '</div></div>' +
+        '<div class="small muted mt4">초기 ' + fmtWon(a.initialBalance) + ' · 이번 달 <span class="inc">+' + fmtShort(inSum) + '</span> / <span class="exp">−' + fmtShort(outSum) + '</span></div>' +
+        (a.memo ? '<div class="note mt4">' + esc(a.memo) + '</div>' : '') +
+      '</div>';
+    });
+    h += '</div>';
+    h += '<p class="note mt12">현재 잔액 = 초기 잔액 + 수입 − 지출 ± 이체. 카드 결제는 계좌에서 바로 빠지지 않으며(즉시결제 카드는 카드 화면의 정산판에서 관리), 정산 완료는 거래의 정산 상태만 바꿉니다.</p>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 12. 뷰: 카드 (실적 + 즉시결제 정산판)
+  // ===========================================================================
+  function viewCards() {
+    var range = periodRange(ui.month);
+    var h = '';
+    // --- 카드 실적 ---
+    h += '<div class="section-head"><h2>💳 카드 실적 <span class="sub">' + esc(monthLabel(ui.month)) + ' · 전체 가계부 합산</span></h2><button type="button" class="btn sm" data-action="goto-cards-manage">카드 관리</button></div>';
+    h += '<div class="card">';
+    var activeCards = store.cards.filter(function (c) { return c.active !== false; });
+    if (!activeCards.length) h += '<div class="empty">등록된 카드가 없어요.</div>';
+    activeCards.forEach(function (c) {
+      var r = cardPerfRange(c);
+      var used = cardUsage(c.id, r.from, r.to);
+      var target = Number(c.monthlyTarget) || 0;
+      var pct = target > 0 ? Math.round(used / target * 100) : 0;
+      var cls = pct >= 100 ? '' : pct >= 70 ? 'warn' : '';
+      if (pct >= 100) cls = '';
+      var over = pct >= 100;
+      h += '<div class="card-perf">' +
+        '<div class="between"><div class="row"><span class="dot" style="background:' + esc(c.color || '#334155') + ';width:10px;height:10px"></span><b>' + esc(c.name) + '</b>' +
+        (c.instant && c.type === 'instant' ? '' : '<span class="badge">' + esc(CARD_TYPE_LABEL[c.type] || c.type) + '</span>') +
+        (c.issuer ? '<span class="badge">' + esc(c.issuer) + '</span>' : '') +
+        (c.instant ? '<span class="badge warn">⚡ 즉시결제</span>' : '') + '</div>' +
+        '<div class="right"><div class="bold num">' + fmtWon(used) + '</div><div class="small muted">' + (target > 0 ? '목표 ' + fmtWon(target) + ' · ' + pct + '%' : '목표 미설정') + '</div></div></div>' +
+        (target > 0
+          ? '<div class="progress mt8 ' + (over ? 'over' : cls) + '"><span style="width:' + Math.min(100, pct) + '%"></span></div>' +
+            '<div class="small mt4 ' + (over ? 'okc' : 'muted') + '">' + (over ? '✓ 목표 달성! (+' + fmtWon(used - target) + ')' : '남은 실적 ' + fmtWon(target - used)) + ' · 기간 ' + esc(r.from) + ' ~ ' + esc(r.to) + '</div>'
+          : '<div class="small muted mt4">기간 ' + esc(r.from) + ' ~ ' + esc(r.to) + ' · 이번 달 사용액</div>') +
+      '</div>';
+    });
+    h += '</div>';
+
+    // --- 즉시결제 정산판 ---
+    var instantCards = activeCards.filter(function (c) { return c.instant; });
+    var instantTxns = store.transactions.filter(function (t) {
+      return t.instant && t.date >= range.from && t.date <= range.to;
+    }).sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+    var unsettled = instantTxns.filter(function (t) { return t.settlementStatus === 'unsettled'; });
+    var settledT = instantTxns.filter(function (t) { return t.settlementStatus === 'settled'; });
+    var sumUn = unsettled.reduce(function (s, t) { return s + t.amount; }, 0);
+    var sumSe = settledT.reduce(function (s, t) { return s + t.amount; }, 0);
+
+    h += '<div class="section-head"><h2>⚡ 즉시결제 정산판 <span class="sub">은호네이버 · 은호에너지 · 은호롯데 통합</span></h2></div>';
+    h += '<div class="card">';
+    h += '<div class="board-summary">' +
+      '<div class="mini-stat"><div class="l">미정산</div><div class="v warnc">' + fmtWon(sumUn) + '</div></div>' +
+      '<div class="mini-stat"><div class="l">정산 완료</div><div class="v okc">' + fmtWon(sumSe) + '</div></div>' +
+      '<div class="mini-stat"><div class="l">이번 달 합계</div><div class="v">' + fmtWon(sumUn + sumSe) + '</div></div>' +
+    '</div>';
+    h += '<div class="chip-row mb8">' +
+      '<button type="button" class="chip' + (ui.cardBoardFilter === 'all' ? ' active' : '') + '" data-action="board-filter" data-card="all">전체</button>' +
+      instantCards.map(function (c) {
+        var cnt = instantTxns.filter(function (t) { return t.cardId === c.id; }).length;
+        return '<button type="button" class="chip' + (ui.cardBoardFilter === c.id ? ' active' : '') + '" data-action="board-filter" data-card="' + esc(c.id) + '">' + esc(c.name) + ' ' + cnt + '</button>';
+      }).join('') +
+    '</div>';
+    // 카드별 요약 헤더
+    instantCards.forEach(function (c) {
+      var list = instantTxns.filter(function (t) { return t.cardId === c.id; });
+      var un = list.filter(function (t) { return t.settlementStatus === 'unsettled'; }).reduce(function (s, t) { return s + t.amount; }, 0);
+      var se = list.filter(function (t) { return t.settlementStatus === 'settled'; }).reduce(function (s, t) { return s + t.amount; }, 0);
+      var asset = c.settlementAssetId ? assetById(c.settlementAssetId) : null;
+      h += '<div class="board-card-head"><span class="dot" style="background:' + esc(c.color || '#334155') + ';width:10px;height:10px"></span><b>' + esc(c.name) + '</b>' +
+        '<span class="badge">' + list.length + '건</span>' +
+        '<span class="badge warn">미정산 ' + fmtWon(un) + '</span>' +
+        '<span class="badge ok">정산 ' + fmtWon(se) + '</span>' +
+        '<span class="note">' + (c.settlementDay ? '매월 ' + c.settlementDay + '일' : '정산일 미설정') + (asset ? ' · ' + esc(asset.name) + ' 출금' : '') + '</span></div>';
+    });
+    var boardList = instantTxns.filter(function (t) { return ui.cardBoardFilter === 'all' || t.cardId === ui.cardBoardFilter; });
+    if (!boardList.length) {
+      h += '<div class="empty"><span class="big">⚡</span>이번 달 즉시결제 내역이 없어요.</div>';
+    } else {
+      h += '<div class="master-list">';
+      boardList.forEach(function (t) {
+        var c = cardById(t.cardId);
+        var isSettled = t.settlementStatus === 'settled';
+        h += '<div class="board-item">' +
+          '<div class="sr-main">' +
+            '<div class="sr-title">' + esc(t.merchant || catLabel(t.categoryId)) + ' <span class="badge">' + esc(c ? c.name : '카드') + '</span></div>' +
+            '<div class="sr-sub">' + esc(t.date + (t.time ? ' ' + t.time : '')) + ' · ' + esc(catLabel(t.categoryId)) + ' · ' + esc(bookName(t.bookId)) + (isSettled && t.settledDate ? ' · ' + esc(t.settledDate) + ' 정산' : '') + '</div>' +
+          '</div>' +
+          '<div class="right"><div class="bold num">' + fmtWon(t.amount) + '</div>' +
+            '<div class="mt4">' + (isSettled
+              ? '<span class="badge ok">정산 완료</span> <button type="button" class="btn xs" data-action="unsettle" data-id="' + esc(t.id) + '">정산 취소</button>'
+              : '<button type="button" class="btn xs primary" data-action="settle" data-id="' + esc(t.id) + '">정산 완료</button>') + '</div></div>' +
+        '</div>';
+      });
+      h += '</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 13. 뷰: 예산
+  // ===========================================================================
+  function viewBudgets() {
+    var range = periodRange(ui.month);
+    var txns = txnsFor(ui.bookId, range.from, range.to);
+    var budgets = store.budgets.filter(function (b) { return b.bookId === ui.bookId && b.month === ui.month; });
+    var totalBudget = budgets.filter(function (b) { return !b.categoryId; })[0] || null;
+    var catBudgets = budgets.filter(function (b) { return !!b.categoryId; });
+
+    function spentFor(pred) {
+      var sum = 0;
+      txns.forEach(function (t) {
+        if (t.kind !== 'expense') return;
+        if (isSavingsTxn(t)) return; // 예산은 순수 지출(저축·종신보험 제외) 기준
+        if (pred(t)) sum += t.amount;
+      });
+      return sum;
+    }
+
+    var h = '';
+    h += '<div class="card">' +
+      '<div class="between wrap mb8">' +
+        '<div class="row"><button type="button" class="btn sm" data-action="month-prev" aria-label="이전 달">‹</button><b class="nowrap">' + esc(monthLabel(ui.month)) + ' 예산</b><button type="button" class="btn sm" data-action="month-next" aria-label="다음 달">›</button></div>' +
+        '<button type="button" class="btn sm primary" data-action="budget-add">＋ 예산 항목</button>' +
+      '</div>';
+    if (totalBudget) {
+      var spentAll = spentFor(function () { return true; });
+      var pctAll = totalBudget.amount > 0 ? Math.round(spentAll / totalBudget.amount * 100) : 0;
+      h += '<div class="between"><div><div class="small muted">' + esc(bookName(ui.bookId)) + ' · 총 예산 (저축·종신보험 제외 지출 기준)</div>' +
+        '<div class="bold num" style="font-size:20px">' + fmtWon(spentAll) + ' <span class="muted small">/ ' + fmtWon(totalBudget.amount) + '</span></div></div>' +
+        '<div class="right"><div class="bold ' + (pctAll >= 100 ? 'exp' : pctAll >= 70 ? 'warnc' : 'okc') + '">' + pctAll + '%</div>' +
+        '<button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(totalBudget.id) + '">수정</button></div></div>' +
+        '<div class="progress mt8 ' + (pctAll >= 100 ? 'over' : pctAll >= 70 ? 'warn' : '') + '"><span style="width:' + Math.min(100, pctAll) + '%"></span></div>' +
+        '<div class="small mt4 ' + (pctAll >= 100 ? 'exp' : 'muted') + '">' + (pctAll >= 100 ? '초과 ' + fmtWon(spentAll - totalBudget.amount) : '남은 예산 ' + fmtWon(totalBudget.amount - spentAll)) + '</div>';
+    } else {
+      h += '<div class="empty">이 가계부의 ' + esc(monthLabel(ui.month)) + ' 총 예산이 없어요. “＋ 예산 항목”으로 추가해 보세요.</div>';
+    }
+    h += '</div>';
+
+    h += '<div class="card"><div class="between mb8"><h3>분류별 예산</h3><span class="note">지출률 = 분류 지출 ÷ 예산</span></div>';
+    if (!catBudgets.length) {
+      h += '<div class="empty">분류별 예산 항목이 없어요.</div>';
+    } else {
+      catBudgets.slice().sort(function (a, b) {
+        var ca = catById(a.categoryId), cb = catById(b.categoryId);
+        return ((ca && ca.sortOrder) || 0) - ((cb && cb.sortOrder) || 0);
+      }).forEach(function (b) {
+        var c = catById(b.categoryId);
+        var spent = spentFor(function (t) { return t.categoryId === b.categoryId; });
+        var pct = b.amount > 0 ? Math.round(spent / b.amount * 100) : 0;
+        var over = pct >= 100;
+        h += '<div class="card-perf">' +
+          '<div class="between"><div class="row"><span>' + (c ? (PARENT_EMOJI[c.parent] || '📌') : '📌') + '</span><div><div class="bold">' + esc(c ? c.name : '삭제된 분류') + '</div><div class="small muted">' + esc(c ? c.parent : '') + '</div></div></div>' +
+          '<div class="right"><div class="bold num">' + fmtWon(spent) + ' <span class="muted small">/ ' + fmtWon(b.amount) + '</span></div>' +
+          '<div class="small ' + (over ? 'exp' : pct >= 70 ? 'warnc' : 'okc') + '">' + pct + '%' + (over ? ' · 초과 ' + fmtWon(spent - b.amount) : '') + '</div></div></div>' +
+          '<div class="progress mt8 ' + (over ? 'over' : pct >= 70 ? 'warn' : '') + '"><span style="width:' + Math.min(100, pct) + '%"></span></div>' +
+          '<div class="row mt4" style="justify-content:flex-end"><button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(b.id) + '">수정</button><button type="button" class="btn xs danger" data-action="budget-delete" data-id="' + esc(b.id) + '">삭제</button></div>' +
+        '</div>';
+      });
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 14. 뷰: 통계
+  // ===========================================================================
+  function viewStats() {
+    var range = periodRange(ui.month);
+    var txns = txnsFor(ui.bookId, range.from, range.to).filter(function (t) { return t.kind === 'expense'; });
+    var included = txns.filter(function (t) { return ui.statsIncludeSavings || !isSavingsTxn(t); });
+    var total = included.reduce(function (s, t) { return s + t.amount; }, 0);
+    var byParent = {};
+    included.forEach(function (t) {
+      var c = catById(t.categoryId);
+      var p = c ? c.parent : '미분류';
+      byParent[p] = (byParent[p] || 0) + t.amount;
+    });
+    var groups = Object.keys(byParent).map(function (p) { return { name: p, amount: byParent[p] }; })
+      .sort(function (a, b) { return b.amount - a.amount; });
+    var top = groups.slice(0, 7);
+    var rest = groups.slice(7).reduce(function (s, g) { return s + g.amount; }, 0);
+    if (rest > 0) top.push({ name: '기타', amount: rest });
+    top.forEach(function (g, i) { g.color = PALETTE[i % PALETTE.length]; });
+
+    var r = 54, circ = 2 * Math.PI * r;
+    var off = 0;
+    var segs = '';
+    top.forEach(function (g) {
+      var len = total > 0 ? (g.amount / total) * circ : 0;
+      if (len > 0) {
+        segs += '<circle cx="84" cy="84" r="' + r + '" fill="none" stroke="' + g.color + '" stroke-width="24" stroke-dasharray="' + len.toFixed(2) + ' ' + (circ - len).toFixed(2) + '" stroke-dashoffset="' + (-off).toFixed(2) + '"></circle>';
+      }
+      off += len;
+    });
+    if (!segs) segs = '<circle cx="84" cy="84" r="' + r + '" fill="none" stroke="#e9e5db" stroke-width="24"></circle>';
+
+    var h = '';
+    h += '<div class="card">' +
+      '<div class="between wrap mb12">' +
+        '<div class="row"><button type="button" class="btn sm" data-action="month-prev">‹</button><b class="nowrap">' + esc(monthLabel(ui.month)) + ' 통계</b><button type="button" class="btn sm" data-action="month-next">›</button></div>' +
+        '<div class="seg" style="flex:1 1 220px;max-width:340px">' +
+          '<button type="button" class="' + (ui.statsIncludeSavings ? 'active' : '') + '" data-action="stats-toggle" data-val="include">저축·종신보험 포함</button>' +
+          '<button type="button" class="' + (!ui.statsIncludeSavings ? 'active' : '') + '" data-action="stats-toggle" data-val="exclude">제외</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="donut-wrap">' +
+        '<div class="donut-box"><svg viewBox="0 0 168 168" aria-hidden="true">' + segs + '</svg>' +
+          '<div class="donut-center"><div class="l">' + (ui.statsIncludeSavings ? '총 지출' : '순수 지출') + '</div><div class="v num">' + fmtWon(total) + '</div><div class="l">' + esc(bookName(ui.bookId)) + '</div></div></div>' +
+        '<div class="legend">' +
+          (top.length ? top.map(function (g) {
+            var pct = total > 0 ? round1(g.amount / total * 100) : 0;
+            return '<div class="legend-row"><span class="dot" style="background:' + g.color + '"></span><span class="ellipsis">' + esc((PARENT_EMOJI[g.name] || '📌') + ' ' + g.name) + '</span><span class="num"><b>' + fmtWon(g.amount) + '</b> <span class="muted small">' + pct + '%</span></span></div>';
+          }).join('') : '<div class="empty">지출 내역이 없어요.</div>') +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+    // 분류별 막대
+    h += '<div class="card"><h3 class="mb8">분류별 지출</h3>';
+    if (!groups.length) h += '<div class="empty">지출 내역이 없어요.</div>';
+    else {
+      var maxAmt = groups[0].amount || 1;
+      groups.forEach(function (g) {
+        var pct = total > 0 ? round1(g.amount / total * 100) : 0;
+        h += '<div class="bar-row"><span class="ellipsis">' + esc((PARENT_EMOJI[g.name] || '📌') + ' ' + g.name) + '</span>' +
+          '<span class="bar-track"><span class="bar-fill" style="width:' + (g.amount / maxAmt * 100).toFixed(1) + '%"></span></span>' +
+          '<span class="num right nowrap">' + fmtWon(g.amount) + ' <span class="muted small">' + pct + '%</span></span></div>';
+      });
+    }
+    h += '</div>';
+
+    // 최근 6개월 추이
+    var months6 = [];
+    for (var i = 5; i >= 0; i--) months6.push(addMonths(ui.month, -i));
+    var trend = months6.map(function (mk) {
+      var rr = periodRange(mk);
+      var s = summarize(txnsFor(ui.bookId, rr.from, rr.to));
+      return { mk: mk, income: s.income, expense: s.expense };
+    });
+    var maxV = 1;
+    trend.forEach(function (t) { maxV = Math.max(maxV, t.income, t.expense); });
+    h += '<div class="card"><h3>최근 6개월 추이 <span class="muted small">(수입·지출)</span></h3><div class="trend">' +
+      trend.map(function (t) {
+        return '<div class="trend-col"><div class="trend-bars">' +
+          '<span class="trend-bar" style="height:' + Math.max(2, Math.round(t.income / maxV * 100)) + '%" title="수입 ' + fmtWon(t.income) + '"></span>' +
+          '<span class="trend-bar exp" style="height:' + Math.max(2, Math.round(t.expense / maxV * 100)) + '%" title="지출 ' + fmtWon(t.expense) + '"></span>' +
+          '</div><span class="trend-lbl">' + Number(t.mk.slice(5, 7)) + '월</span></div>';
+      }).join('') +
+    '</div><div class="row small muted mt8" style="gap:12px"><span><span class="dot" style="background:var(--income);margin-right:4px"></span>수입</span><span><span class="dot" style="background:var(--expense);margin-right:4px"></span>지출</span></div></div>';
+    h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다. 저축·종신보험 제외 토글은 분류의 “저축·종신보험 여부” 플래그를 따릅니다.</p>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 15. 뷰: 태그 리포트
+  // ===========================================================================
+  function viewTags() {
+    var period = ui.tagPeriod;
+    var from = '0000-01-01', to = '9999-12-31';
+    if (period === 'month') { var r = periodRange(ui.month); from = r.from; to = r.to; }
+    else if (period === '3m') { var r3 = periodRange(addMonths(ui.month, -2)); from = r3.from; var r0 = periodRange(ui.month); to = r0.to; }
+    var txns = txnsFor(ui.bookId, from, to);
+    var map = {};
+    txns.forEach(function (t) {
+      (t.tags || []).forEach(function (tg) {
+        if (!map[tg]) map[tg] = { tag: tg, count: 0, expense: 0, income: 0 };
+        map[tg].count += 1;
+        if (t.kind === 'expense') map[tg].expense += t.amount;
+        else if (t.kind === 'income') map[tg].income += t.amount;
+      });
+    });
+    var rows = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.expense - a.expense || b.count - a.count; });
+    var maxExp = rows.length ? Math.max.apply(null, rows.map(function (x) { return x.expense; })) : 1;
+
+    var h = '<div class="card">' +
+      '<div class="between wrap mb8"><h3>🏷️ 태그 리포트 <span class="muted small">' + esc(bookName(ui.bookId)) + '</span></h3>' +
+      '<div class="seg" style="flex:1 1 230px;max-width:360px">' +
+        '<button type="button" class="' + (period === 'month' ? 'active' : '') + '" data-action="tag-period" data-period="month">이번 달</button>' +
+        '<button type="button" class="' + (period === '3m' ? 'active' : '') + '" data-action="tag-period" data-period="3m">최근 3개월</button>' +
+        '<button type="button" class="' + (period === 'all' ? 'active' : '') + '" data-action="tag-period" data-period="all">전체</button>' +
+      '</div></div>' +
+      '<div class="row small muted mb8"><span>태그 ' + rows.length + '개</span><span>·</span><span>금액은 지출 합계 기준</span></div>';
+    if (!rows.length) h += '<div class="empty"><span class="big">🏷️</span>이 기간에 태그가 붙은 내역이 없어요.</div>';
+    else {
+      rows.forEach(function (r, i) {
+        h += '<div class="bar-row">' +
+          '<button type="button" class="chip" style="text-align:left;overflow:hidden;text-overflow:ellipsis" data-action="tag-search" data-tag="' + esc(r.tag) + '" title="이 태그로 검색">#' + esc(r.tag) + '</button>' +
+          '<span class="bar-track"><span class="bar-fill" style="width:' + (maxExp > 0 ? (r.expense / maxExp * 100).toFixed(1) : 0) + '%"></span></span>' +
+          '<span class="num right nowrap"><b>' + fmtWon(r.expense) + '</b> <span class="muted small">' + r.count + '건</span></span>' +
+        '</div>';
+      });
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 16. 뷰: 설정 (기준정보 · 분류/태그/자산/카드 관리 · 고정 금액 · 문자 규칙 · Excel)
+  // ===========================================================================
+  function viewSettings() {
+    var tab = ui.settingsTab;
+    var h = '';
+    h += '<div class="tabs">' +
+      [['general', '⚙️ 기준정보'], ['master', '🗂️ 분류·태그·자산·카드'], ['recurring', '📆 고정 금액'], ['sms', '💬 문자 규칙'], ['excel', '📊 Excel 백업']].map(function (t) {
+        return '<button type="button" class="' + (tab === t[0] ? 'active' : '') + '" data-action="settings-tab" data-tab="' + t[0] + '">' + t[1] + '</button>';
+      }).join('') +
+    '</div>';
+    if (tab === 'general') h += settingsGeneralHtml();
+    else if (tab === 'master') h += settingsMasterHtml();
+    else if (tab === 'recurring') h += settingsRecurringHtml();
+    else if (tab === 'sms') h += settingsSmsHtml();
+    else if (tab === 'excel') h += settingsExcelHtml();
+    return h;
+  }
+
+  function settingsGeneralHtml() {
+    var s = store.settings;
+    var h = '<div class="card mt8">' +
+      '<h3 class="mb8">가계부 기준정보</h3>' +
+      '<form data-form="settings-general" class="form-grid two">' +
+        '<div class="field span2"><label for="setName">가계부 이름</label><input class="input" id="setName" name="householdName" type="text" maxlength="60" value="' + esc(s.householdName) + '"></div>' +
+        '<div class="field"><label for="setMonthStart">월 시작일</label><select class="select" id="setMonthStart" name="monthStartDay">' + optionsHtml(Array.from({ length: 28 }, function (_, i) { return [i + 1, i + 1 + '일']; }), s.monthStartDay) + '</select><span class="hint">1 = 달력 월(1일~말일), 25 = 매월 25일~다음달 24일이 한 달</span></div>' +
+        '<div class="field"><label for="setWeekStart">주 시작 요일</label><select class="select" id="setWeekStart" name="weekStartDow">' + optionsHtml(WEEKDAYS.map(function (w, i) { return [i, w + '요일']; }), s.weekStartDow) + '</select><span class="hint">달력의 첫 칸과 “주간 합계” 기준</span></div>' +
+        '<div class="field"><label for="setCurrency">통화</label><select class="select" id="setCurrency" name="currency">' + optionsHtml([['KRW', 'KRW — 원'], ['USD', 'USD — 달러'], ['JPY', 'JPY — 엔'], ['EUR', 'EUR — 유로']], s.currency) + '</select></div>' +
+        '<div class="field" style="justify-content:flex-end"><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div>';
+
+    var supa = isSupabaseSession();
+    var cfgNow = supaCfg();
+    h += '<div class="card"><h3 class="mb8">연결 · 데이터 상태</h3>' +
+      '<div class="kv"><span class="k">모드</span><span class="v">' + (supa ? '🔐 Supabase 실시간 동기화 (실제 DB)' : '🧪 데모 모드 · localStorage 샌드박스') + '</span></div>' +
+      (supa ? '<div class="kv"><span class="k">로그인 계정</span><span class="v">' + esc(session.email || '') + '</span></div>' : '') +
+      (supa ? '<div class="kv"><span class="k">프로젝트</span><span class="v" style="word-break:break-all">' + esc(cfgNow.url.replace(/^https:\/\//, '')) + '</span></div>' : '') +
+      (supa ? '<div class="kv"><span class="k">마지막 동기화</span><span class="v">' + esc(syncStatusLabel()) + '</span></div>' : '') +
+      (supa && (store.members || []).length ? '<div class="kv"><span class="k">구성원</span><span class="v">' + esc((store.members || []).map(function (m) { return m.displayName; }).join(' · ')) + '</span></div>' : '') +
+      '<div class="kv"><span class="k">가계부</span><span class="v">' + store.books.length + '개</span></div>' +
+      '<div class="kv"><span class="k">거래 내역</span><span class="v">' + store.transactions.length + '건</span></div>' +
+      '<div class="kv"><span class="k">분류</span><span class="v">' + store.categories.length + '개</span></div>' +
+      '<div class="kv"><span class="k">자산 · 카드</span><span class="v">' + store.assets.length + ' · ' + store.cards.length + '</span></div>' +
+      '<div class="kv"><span class="k">저장 위치</span><span class="v">' + (supa ? 'Supabase PostgreSQL (ledger_* · RLS)' : '이 브라우저 localStorage (데모 샌드박스)') + '</span></div>' +
+      '<div class="row wrap mt12">' +
+        (supa ? '<button type="button" class="btn sm" data-action="sync-now">지금 동기화</button>' : '<button type="button" class="btn danger sm" data-action="reset-demo">데모 데이터 초기화</button>') +
+        '<button type="button" class="btn sm" data-action="logout">로그아웃</button>' +
+      '</div>' +
+      '<p class="note mt8">' + (supa
+        ? '이 화면의 데이터는 Supabase(PostgreSQL + RLS)의 ledger_* 테이블과 1:1로 동기화됩니다. 다른 기기에서 바꾼 내용은 탭 복귀·포커스 시 즉시, 그 외에는 10초마다 반영됩니다. 저장소에는 공개 publishable 키만 쓰며 service_role 키는 쓰지 않습니다.'
+        : '데모 모드 데이터는 이 브라우저의 localStorage 샌드박스에만 저장되며 실제 Supabase DB와는 완전히 분리되어 있습니다.') +
+      '</p>' +
+    '</div>';
+    return h;
+  }
+
+  function settingsMasterHtml() {
+    var mt = ui.masterTab;
+    var h = '<div class="seg mt8 mb8">' +
+      [['categories', '분류'], ['tags', '태그'], ['assets', '자산'], ['cards', '카드']].map(function (t) {
+        return '<button type="button" class="' + (mt === t[0] ? 'active' : '') + '" data-action="master-tab" data-tab="' + t[0] + '">' + t[1] + '</button>';
+      }).join('') + '</div>';
+
+    if (mt === 'categories') {
+      h += '<div class="card"><div class="between mb8"><h3>분류 관리 <span class="muted small">' + store.categories.length + '개</span></h3><button type="button" class="btn sm primary" data-action="cat-add">＋ 분류 추가</button></div>';
+      h += '<p class="note mb8">“저축·종신보험” 플래그가 켜진 분류는 지출 합계에는 포함되지만 <b>순수 지출</b> 집계에서 빠집니다.</p>';
+      h += '<div class="master-list">';
+      var byParent = {};
+      store.categories.forEach(function (c) { (byParent[c.parent] = byParent[c.parent] || []).push(c); });
+      Object.keys(byParent).sort(function (a, b) {
+        return (byParent[a][0].sortOrder || 0) - (byParent[b][0].sortOrder || 0);
+      }).forEach(function (p) {
+        h += '<div class="date-group-title" style="padding-top:8px"><span>' + esc((PARENT_EMOJI[p] || '📌') + ' ' + p) + '</span></div>';
+        byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (c) {
+          h += '<div class="settings-row">' +
+            '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(KIND_LABEL[c.kind] || c.kind) + '</span>' + (c.savings ? ' <span class="badge warn">저축·종신보험</span>' : '') + '</div>' +
+            '<div class="sr-sub">' + esc(c.bookId ? bookName(c.bookId) : '모든 가계부 공통') + '</div></div>' +
+            '<div class="sr-actions">' +
+              '<button type="button" class="btn xs" data-action="cat-toggle-savings" data-id="' + esc(c.id) + '" title="저축·종신보험 여부 토글">' + (c.savings ? '저축 해제' : '저축 표시') + '</button>' +
+              '<button type="button" class="icon-btn" data-action="cat-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button>' +
+              '<button type="button" class="icon-btn" data-action="cat-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button>' +
+            '</div></div>';
+        });
+      });
+      h += '</div></div>';
+    } else if (mt === 'tags') {
+      var counts = {};
+      store.transactions.forEach(function (t) { (t.tags || []).forEach(function (tg) { counts[tg] = (counts[tg] || 0) + 1; }); });
+      var tags = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a] || a.localeCompare(b); });
+      h += '<div class="card"><div class="between mb8"><h3>태그 관리 <span class="muted small">' + tags.length + '개</span></h3></div>';
+      h += '<p class="note mb8">태그는 거래 내역의 “태그” 칸(쉼표 구분)에서 붙입니다. 여기서 이름 바꾸기·삭제하면 모든 내역에 함께 반영됩니다.</p>';
+      if (!tags.length) h += '<div class="empty">사용 중인 태그가 없어요.</div>';
+      else {
+        h += '<div class="master-list">';
+        tags.forEach(function (tg) {
+          h += '<div class="settings-row"><div class="sr-main"><div class="sr-title">#' + esc(tg) + '</div><div class="sr-sub">' + counts[tg] + '건 사용</div></div>' +
+            '<div class="sr-actions"><button type="button" class="icon-btn" data-action="tag-rename" data-tag="' + esc(tg) + '" title="이름 바꾸기">✏️</button>' +
+            '<button type="button" class="icon-btn" data-action="tag-delete" data-tag="' + esc(tg) + '" title="태그 삭제">🗑️</button></div></div>';
+        });
+        h += '</div>';
+      }
+      h += '</div>';
+    } else if (mt === 'assets') {
+      h += '<div class="card"><div class="between mb8"><h3>자산 관리</h3><button type="button" class="btn sm primary" data-action="asset-add">＋ 자산 추가</button></div><div class="master-list">';
+      store.assets.forEach(function (a) {
+        h += '<div class="settings-row"><div class="sr-main"><div class="sr-title">' + esc(a.name) + ' <span class="badge">' + esc(ASSET_TYPE_LABEL[a.type] || a.type) + '</span></div>' +
+          '<div class="sr-sub">' + esc([a.institution, a.accountMasked, '초기 ' + fmtWon(a.initialBalance)].filter(Boolean).join(' · ')) + '</div></div>' +
+          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="asset-edit" data-id="' + esc(a.id) + '" title="수정">✏️</button><button type="button" class="icon-btn" data-action="asset-delete" data-id="' + esc(a.id) + '" title="삭제">🗑️</button></div></div>';
+      });
+      if (!store.assets.length) h += '<div class="empty">등록된 자산이 없어요.</div>';
+      h += '</div></div>';
+    } else if (mt === 'cards') {
+      h += '<div class="card"><div class="between mb8"><h3>카드 관리</h3><button type="button" class="btn sm primary" data-action="card-add">＋ 카드 추가</button></div><div class="master-list">';
+      store.cards.forEach(function (c) {
+        h += '<div class="settings-row"><div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(CARD_TYPE_LABEL[c.type] || c.type) + '</span>' + (c.instant ? ' <span class="badge warn">즉시결제 정산판</span>' : '') + '</div>' +
+          '<div class="sr-sub">' + esc([c.issuer, c.last4 ? '끝 ' + c.last4 : null, c.monthlyTarget ? '월 실적 ' + fmtWon(c.monthlyTarget) : '실적 목표 없음', '기본 ' + (c.defaultBookId ? bookName(c.defaultBookId) : '-'), c.settlementDay ? '매월 ' + c.settlementDay + '일 정산' : null].filter(Boolean).join(' · ')) + '</div></div>' +
+          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="card-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button><button type="button" class="icon-btn" data-action="card-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button></div></div>';
+      });
+      if (!store.cards.length) h += '<div class="empty">등록된 카드가 없어요.</div>';
+      h += '</div></div>';
+    }
+    return h;
+  }
+
+  function settingsRecurringHtml() {
+    var h = '<div class="card mt8"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정지출 가계부에 매월 반영할 항목. “이번 달 반영”을 누르면 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래가 생성됩니다.</p></div>' +
+      '<button type="button" class="btn sm primary" data-action="rec-add">＋ 고정 금액 추가</button></div><div class="master-list">';
+    var list = store.recurring.slice().sort(function (a, b) { return a.dayOfMonth - b.dayOfMonth; });
+    if (!list.length) h += '<div class="empty">등록된 고정 금액이 없어요.</div>';
+    list.forEach(function (r) {
+      var c = catById(r.categoryId);
+      var card = r.cardId ? cardById(r.cardId) : null;
+      var asset = r.assetId ? assetById(r.assetId) : null;
+      h += '<div class="settings-row">' +
+        '<div class="sr-main"><div class="sr-title">' + esc(r.name) + ' <span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? ' <span class="badge accent">자동 반영 예정</span>' : '') + (!r.active ? ' <span class="badge">중지</span>' : '') + '</div>' +
+        '<div class="sr-sub">' + esc(bookName(r.bookId)) + ' · 매월 ' + r.dayOfMonth + '일 · ' + fmtWon(r.amount) + ' · ' + esc(c ? c.parent + ' · ' + c.name : '분류 없음') + (card ? ' · ' + card.name : asset ? ' · ' + asset.name : '') + '</div></div>' +
+        '<div class="sr-actions">' +
+          '<button type="button" class="btn xs primary" data-action="rec-post" data-id="' + esc(r.id) + '">이번 달 반영</button>' +
+          '<button type="button" class="btn xs" data-action="rec-toggle" data-id="' + esc(r.id) + '">' + (r.active ? '중지' : '재개') + '</button>' +
+          '<button type="button" class="icon-btn" data-action="rec-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
+          '<button type="button" class="icon-btn" data-action="rec-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
+        '</div></div>';
+    });
+    h += '</div></div>';
+    return h;
+  }
+
+  function settingsSmsHtml() {
+    var h = '<div class="card mt8"><div class="between mb8"><div><h3>💬 문자 인식 규칙</h3><p class="note">제외(exclude) 규칙이 항상 먼저 적용되고, 치환(replace) 규칙은 우선순위가 낮은 순서대로 원문/가맹점에 적용됩니다.</p></div>' +
+      '<button type="button" class="btn sm primary" data-action="sms-add">＋ 규칙 추가</button></div><div class="master-list">';
+    if (!store.smsRules.length) h += '<div class="empty">등록된 문자 규칙이 없어요.</div>';
+    store.smsRules.slice().sort(function (a, b) { return (a.priority || 100) - (b.priority || 100); }).forEach(function (r) {
+      var isExclude = r.ruleType === 'exclude';
+      h += '<div class="settings-row">' +
+        '<div class="sr-main"><div class="sr-title"><span class="badge ' + (isExclude ? 'expense' : 'accent') + '">' + (isExclude ? '제외' : '치환') + '</span> ' + esc(r.name || '(이름 없음)') + (r.active === false ? ' <span class="badge">꺼짐</span>' : '') + '</div>' +
+        '<div class="sr-sub"><code>' + esc(r.matchMode) + '</code> “' + esc(r.pattern) + '”' + (isExclude ? '' : ' → “' + esc(r.replacement || '') + '”') + ' · 대상 ' + esc(r.targetField || 'raw') + ' · 우선순위 ' + (r.priority || 100) + '</div></div>' +
+        '<div class="sr-actions">' +
+          '<button type="button" class="btn xs" data-action="sms-toggle" data-id="' + esc(r.id) + '">' + (r.active === false ? '켜기' : '끄기') + '</button>' +
+          '<button type="button" class="icon-btn" data-action="sms-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
+          '<button type="button" class="icon-btn" data-action="sms-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
+        '</div></div>';
+    });
+    h += '</div></div>';
+
+    // 문자 인식 테스터
+    h += '<div class="card"><h3 class="mb8">🧪 문자 인식 테스터</h3>' +
+      '<p class="note mb8">sms-ingest Edge Function 과 같은 규칙·정규식(parser.ts 를 JS 로 이식)으로 미리 결과를 확인합니다. 실제 DB에는 저장하지 않습니다.</p>' +
+      '<div class="field"><label for="smsTestInput">문자 원문</label>' +
+      '<textarea class="textarea" id="smsTestInput" rows="3" placeholder="[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스">[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스</textarea></div>' +
+      '<div class="row mt8 wrap"><button type="button" class="btn sm primary" data-action="sms-test">인식 테스트</button>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="exclude">정수기 예시 넣기</button>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="naver">네이버페이 예시</button>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="lotte">롯데 즉시결제 예시</button>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="hyundai">현대 네이버 예시</button>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="hyundai-check">현대 체크 예시</button></div>' +
+      '<div id="smsTestResult" class="mt12"></div>' +
+    '</div>';
+    return h;
+  }
+
+  function settingsExcelHtml() {
+    var batches = (store.importBatches || []).slice().reverse();
+    var h = '<div class="card mt8"><h3>📤 Excel 백업 내보내기</h3>' +
+      '<p class="note mt4 mb8">모든 가계부·분류·자산·카드·예산·고정금액·문자규칙·설정을 시트별 시트로 담은 .xlsx 백업 파일을 내려받습니다(SheetJS, 브라우저에서 생성).</p>' +
+      '<div class="row wrap"><button type="button" class="btn primary" data-action="excel-export">Excel 백업 내보내기 (.xlsx)</button>' +
+      '<button type="button" class="btn" data-action="excel-template">가져오기 양식(샘플) 다운로드</button></div>' +
+    '</div>';
+
+    h += '<div class="card"><h3>📥 Excel 복원 / 가져오기 <span class="muted small">함쓰 전체 기간 Excel 이관</span></h3>' +
+      '<p class="note mt4 mb8">SheetJS 로 클라이언트에서 파일을 읽어 <b>컬럼 매핑 → 미리보기 → 일괄 반영</b> 순서로 진행합니다. 파일은 외부로 전송되지 않습니다. 자체 백업 파일과 함쓰 export(날짜·구분·금액·분류·자산/카드·메모 등)를 모두 지원합니다.</p>' +
+      '<button type="button" class="btn primary" data-action="excel-import-open">Excel 복원/가져오기 열기</button>' +
+      '<details class="mt12"><summary class="small bold" style="cursor:pointer">지원 헤더 · 동작 방식 보기</summary>' +
+        '<div class="small ink2 mt8" style="line-height:1.7">' +
+          '• 필수: <b>날짜</b>(또는 거래일/사용일), <b>구분</b>(지출/수입/이체), <b>금액</b><br>' +
+          '• 선택: 시간, 대분류·소분류(또는 분류), 자산/결제수단, 카드, 가계부, 가맹점/사용처, 태그, 메모<br>' +
+          '• 미등록 분류·자산·카드는 옵션에 따라 자동 생성되며, 중복은 ingest_hash(SHA-256)와 같은 날짜·금액·구분으로 검사합니다.<br>' +
+          '• 반영은 배치(importBatch) 단위로 기록되어 <b>마지막 가져오기 되돌리기</b>로 전체 취소할 수 있습니다.<br>' +
+          '• 설계 상세: 같은 폴더의 EXCEL_IMPORTER_DESIGN.md' +
+        '</div>' +
+      '</details>' +
+    '</div>';
+
+    h += '<div class="card"><h3>가져오기 이력</h3>';
+    if (!batches.length) h += '<div class="empty">아직 Excel 로 가져온 이력이 없어요.</div>';
+    else {
+      h += '<div class="master-list">';
+      batches.slice(0, 6).forEach(function (b) {
+        h += '<div class="settings-row"><div class="sr-main"><div class="sr-title">' + esc(b.fileName) + ' <span class="badge accent">' + esc(b.source === 'couple_ledger_backup' ? '자체 백업' : '함쓰/외부') + '</span></div>' +
+          '<div class="sr-sub">' + esc(String(b.at || '').slice(0, 16).replace('T', ' ')) + ' · 전체 ' + b.rowCount + '행 · 반영 ' + b.inserted + ' · 건너뜀 ' + (b.skipped || 0) + (b.created ? ' · 자동생성 분류 ' + (b.created.categories || 0) + '/자산 ' + (b.created.assets || 0) + '/카드 ' + (b.created.cards || 0) : '') + '</div></div>' +
+          '<div class="sr-actions"><button type="button" class="btn xs danger" data-action="import-rollback" data-id="' + esc(b.id) + '">되돌리기</button></div></div>';
+      });
+      h += '</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // ===========================================================================
+  // 17. 앱 렌더 진입점
+  // ===========================================================================
+  function renderApp() {
+    if (!store) store = isSupabaseSession() ? { version: 1, settings: { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' }, books: [], categories: [], assets: [], cards: [], transactions: [], budgets: [], recurring: [], smsRules: [], todos: [], memos: [], importBatches: [], members: [] } : loadStore();
+    if (ui.screen !== 'app') return;
+    renderSidebar();
+    renderTopbar();
+    renderBottomNav();
+    renderSummary();
+    renderView();
+    document.title = (store.settings.householdName || '우리 가계부') + ' · ' + (bookById(ui.bookId) ? bookById(ui.bookId).name : '');
+  }
+
+  function renderView() {
+    var root = byId('viewRoot');
+    var v = ui.view;
+    if (v === 'calendar') root.innerHTML = viewCalendar();
+    else if (v === 'daily') root.innerHTML = viewDaily();
+    else if (v === 'search') { root.innerHTML = viewSearch(); renderSearchResults(); }
+    else if (v === 'assets') root.innerHTML = viewAssets();
+    else if (v === 'cards') root.innerHTML = viewCards();
+    else if (v === 'budgets') root.innerHTML = viewBudgets();
+    else if (v === 'stats') root.innerHTML = viewStats();
+    else if (v === 'tags') root.innerHTML = viewTags();
+    else if (v === 'settings') root.innerHTML = viewSettings();
+    else root.innerHTML = viewCalendar();
+  }
+
+  function navigate(view) {
+    closeModal();
+    ui.view = view;
+    renderApp();
+    window.scrollTo(0, 0);
+  }
+
+  function openMenuSheet() {
+    function btn(v, ic, label) {
+      return '<button type="button" data-action="nav" data-view="' + v + '">' + ic + ' ' + label + '</button>';
+    }
+    openModal(
+      '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
+        modalHead('전체 메뉴') +
+        '<div class="sheet-group-title">기록</div><div class="sheet-grid">' + btn('calendar', '📅', '달력') + btn('daily', '📋', '일일 내역') + btn('search', '🔎', '검색') + '</div>' +
+        '<div class="sheet-group-title">자산과 계획</div><div class="sheet-grid">' + btn('assets', '🏦', '자산') + btn('cards', '💳', '카드') + btn('budgets', '🎯', '예산') + '</div>' +
+        '<div class="sheet-group-title">분석</div><div class="sheet-grid">' + btn('stats', '📊', '통계') + btn('tags', '🏷️', '태그 리포트') + '</div>' +
+        '<div class="sheet-group-title">관리</div><div class="sheet-grid">' + btn('settings', '⚙️', '설정 · 관리') + '</div>' +
+        '<p class="note mt12">설정 안에서 기준정보 · 분류·태그·자산·카드 · 고정 금액 · 문자 규칙 · Excel 백업을 관리합니다.</p>' +
+      '</div></div>'
+    );
+  }
+
+  // ===========================================================================
+  // 18. 모달 폼: 거래 / TODO / 메모
+  // ===========================================================================
+  function categoryOptionsHtml(selectedId) {
+    var byParent = {};
+    store.categories.forEach(function (c) {
+      if (c.kind === 'transfer') return;
+      (byParent[c.parent] = byParent[c.parent] || []).push(c);
+    });
+    var parents = Object.keys(byParent).sort(function (a, b) {
+      return (byParent[a][0].sortOrder || 0) - (byParent[b][0].sortOrder || 0);
+    });
+    var h = '<option value="">분류 없음</option>';
+    parents.forEach(function (p) {
+      h += '<optgroup label="' + esc(p) + '">';
+      byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (c) {
+        h += '<option value="' + esc(c.id) + '" data-kind="' + esc(c.kind) + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(PARENT_EMOJI[p] || '📌') + ' ' + esc(c.name) + (c.savings ? ' · 저축·보험' : '') + '</option>';
+      });
+      h += '</optgroup>';
+    });
+    return h;
+  }
+  function assetOptionsHtml(selectedId, placeholder) {
+    return optionsHtml(store.assets.map(function (a) { return [a.id, a.name]; }), selectedId, placeholder);
+  }
+  function cardOptionsHtml(selectedId) {
+    return optionsHtml(store.cards.filter(function (c) { return c.active !== false; }).map(function (c) { return [c.id, c.name + (c.instant ? ' ⚡즉시결제' : '')]; }), selectedId, '카드 없음');
+  }
+  function bookOptionsHtml(selectedId) {
+    return optionsHtml(store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).map(function (b) { return [b.id, b.name]; }), selectedId);
+  }
+
+  function openTxnModal(opts) {
+    opts = opts || {};
+    var t = opts.txnId ? txnById(opts.txnId) : null;
+    var kind = t ? t.kind : (opts.kind || 'expense');
+    var date = t ? t.date : (opts.date || ui.selectedDate || todayYMD());
+    var bookId = t ? t.bookId : (opts.bookId || ui.bookId);
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+      modalHead(t ? '내역 수정' : '신규 내역') +
+      '<form data-form="tx" data-id="' + (t ? esc(t.id) : '') + '" novalidate>' +
+        '<div class="seg mb12">' +
+          ['expense', 'income', 'transfer'].map(function (k) {
+            return '<button type="button" class="seg-btn' + (kind === k ? ' active' : '') + '" data-action="tx-kind" data-kind="' + k + '">' + KIND_LABEL[k] + '</button>';
+          }).join('') +
+        '</div>' +
+        '<input type="hidden" name="kind" value="' + esc(kind) + '">' +
+        '<input type="hidden" name="date" value="' + esc(date) + '">' +
+        '<div class="form-grid two">' +
+          '<div class="field"><label>날짜</label><input type="date" class="input" name="dateInput" value="' + esc(date) + '" required></div>' +
+          '<div class="field"><label>시간 (선택)</label><input type="time" class="input" name="time" value="' + esc(t && t.time ? t.time : '') + '"></div>' +
+          '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" inputmode="numeric" min="1" step="1" placeholder="0" value="' + esc(t ? t.amount : '') + '" required></div>' +
+          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(bookId) + '</select></div>' +
+          '<div class="field field-category span2"><label>분류</label><select class="select" name="categoryId">' + categoryOptionsHtml(t ? t.categoryId : '') + '</select></div>' +
+          '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml(t ? t.assetId : '', '자산 없음') + '</select></div>' +
+          '<div class="field field-card"><label>카드</label><select class="select" name="cardId">' + cardOptionsHtml(t ? t.cardId : '') + '</select></div>' +
+          '<div class="field field-transfer span2"><label>이체 도착 계좌</label><select class="select" name="toAssetId">' + assetOptionsHtml(t ? t.toAssetId : '', '도착 계좌 선택') + '</select></div>' +
+          '<div class="field span2"><label>가맹점 / 거래처 (선택)</label><input type="text" class="input" name="merchant" maxlength="80" placeholder="예: 이마트" value="' + esc(t ? t.merchant : '') + '"></div>' +
+          '<div class="field span2"><label>태그 (쉼표 구분)</label><input type="text" class="input" name="tags" placeholder="예: 장보기, 육아" value="' + esc(t && t.tags ? t.tags.join(', ') : '') + '"></div>' +
+          '<div class="field span2"><label>메모 (선택)</label><input type="text" class="input" name="memo" maxlength="200" value="' + esc(t ? t.memo : '') + '"></div>' +
+        '</div>' +
+        '<div id="txInstantHint" class="alert warn mt8 hide"></div>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">' + (t ? '수정 저장' : '저장') + '</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+    var form = byId('modalRoot').querySelector('form[data-form="tx"]');
+    if (form) syncTxnForm(form);
+  }
+
+  function syncTxnForm(form) {
+    var kindEl = form.querySelector('input[name="kind"]');
+    if (!kindEl) return;
+    var kind = kindEl.value;
+    var cardField = form.querySelector('.field-card');
+    var transferField = form.querySelector('.field-transfer');
+    var catField = form.querySelector('.field-category');
+    if (cardField) cardField.classList.toggle('hide', kind !== 'expense');
+    if (transferField) transferField.classList.toggle('hide', kind !== 'transfer');
+    if (catField) catField.classList.toggle('hide', kind === 'transfer');
+    var catSel = form.querySelector('select[name="categoryId"]');
+    if (catSel) {
+      for (var i = 0; i < catSel.options.length; i++) {
+        var opt = catSel.options[i];
+        var ok = opt.value === '' || opt.getAttribute('data-kind') === kind || opt.getAttribute('data-kind') === 'both';
+        opt.hidden = !ok;
+        opt.disabled = !ok;
+      }
+      if (catSel.selectedIndex >= 0 && catSel.options[catSel.selectedIndex].disabled) catSel.value = '';
+    }
+    var instHint = form.querySelector('#txInstantHint');
+    var cardSel = form.querySelector('select[name="cardId"]');
+    if (instHint) {
+      var card = cardSel && cardSel.value ? cardById(cardSel.value) : null;
+      if (card && card.instant) {
+        instHint.textContent = '⚡ 즉시결제 카드입니다. 저장하면 정산 상태가 “미정산”으로 설정되고 카드 화면의 정산판에 표시됩니다.';
+        instHint.classList.remove('hide');
+      } else {
+        instHint.classList.add('hide');
+      }
+    }
+  }
+
+  function saveTxnForm(form) {
+    var fd = new FormData(form);
+    var id = form.getAttribute('data-id') || '';
+    var kind = String(fd.get('kind') || 'expense');
+    var date = String(fd.get('dateInput') || '').trim();
+    var amount = Math.round(Number(String(fd.get('amount') || '').replace(/[^\d.\-]/g, '')));
+    if (!date || !amount || amount <= 0) { showFormError(form, '날짜와 0보다 큰 금액을 입력해 주세요.'); return; }
+    var bookId = String(fd.get('bookId') || ui.bookId);
+    var categoryId = String(fd.get('categoryId') || '') || null;
+    var assetId = String(fd.get('assetId') || '') || null;
+    var cardId = String(fd.get('cardId') || '') || null;
+    var toAssetId = String(fd.get('toAssetId') || '') || null;
+    if (kind === 'transfer' && !toAssetId) { showFormError(form, '이체는 도착 계좌를 선택해 주세요.'); return; }
+    if (kind === 'transfer' && assetId === toAssetId) { showFormError(form, '출금 계좌와 도착 계좌가 같습니다.'); return; }
+    if (kind !== 'expense') cardId = null;
+    if (kind !== 'transfer') toAssetId = null;
+    var card = cardId ? cardById(cardId) : null;
+    var existing = id ? txnById(id) : null;
+    var instant = false, status = 'none', settledDate = null;
+    if (kind === 'expense' && card && card.instant) {
+      instant = true;
+      if (existing && existing.instant) { status = existing.settlementStatus; settledDate = existing.settledDate; }
+      else status = 'unsettled';
+    }
+    var t = {
+      bookId: bookId, date: date, time: String(fd.get('time') || '') || null, kind: kind, amount: amount,
+      categoryId: categoryId, assetId: assetId, toAssetId: toAssetId, cardId: cardId,
+      merchant: String(fd.get('merchant') || '').trim(), memo: String(fd.get('memo') || '').trim(), tags: splitTags(fd.get('tags')),
+      instant: instant, settlementStatus: status, settledDate: settledDate
+    };
+    if (existing) {
+      Object.assign(existing, t);
+    } else {
+      t.id = uid('tx');
+      t.recurringRuleId = null;
+      t.source = 'manual';
+      t.ingestHash = null;
+      t.rawSms = null;
+      t.importBatchId = null;
+      t.createdAt = new Date().toISOString();
+      store.transactions.push(t);
+    }
+    persist();
+    closeModal();
+    renderApp();
+    toast(existing ? '내역을 수정했습니다' : '내역을 추가했습니다', 'ok');
+  }
+
+  function openTodoModal(id) {
+    var td = id ? store.todos.filter(function (x) { return x.id === id; })[0] : null;
+    openModal(
+      '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
+        modalHead(td ? '할 일 수정' : 'TODO 추가') +
+        '<form data-form="todo" data-id="' + (td ? esc(td.id) : '') + '">' +
+          '<div class="stack">' +
+            '<div class="field"><label>할 일</label><input class="input" name="title" maxlength="120" required value="' + esc(td ? td.title : '') + '" placeholder="예: 아기 예방접종 예약"></div>' +
+            '<div class="form-grid two">' +
+              '<div class="field"><label>마감일 (선택)</label><input type="date" class="input" name="dueDate" value="' + esc(td && td.dueDate ? td.dueDate : '') + '"></div>' +
+              '<div class="field"><label>우선순위</label><select class="select" name="priority">' + optionsHtml([[1, '높음 🔴'], [2, '보통'], [3, '낮음 ⚪']], td ? td.priority : 2) + '</select></div>' +
+              '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), td ? td.bookId : ui.bookId, '가계부 없음') + '</select></div>' +
+              '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(td && td.tags ? td.tags.join(', ') : '') + '"></div>' +
+            '</div>' +
+            '<div class="field"><label>메모 (선택)</label><input class="input" name="memo" maxlength="200" value="' + esc(td ? td.memo : '') + '"></div>' +
+          '</div>' +
+          '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+        '</form>' +
+      '</div></div>'
+    );
+  }
+
+  function openMemoModal(id) {
+    var m = id ? store.memos.filter(function (x) { return x.id === id; })[0] : null;
+    openModal(
+      '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
+        modalHead(m ? '메모 수정' : '메모 추가') +
+        '<form data-form="memo" data-id="' + (m ? esc(m.id) : '') + '">' +
+          '<div class="stack">' +
+            '<div class="field"><label>제목</label><input class="input" name="title" maxlength="120" value="' + esc(m ? m.title : '') + '" placeholder="제목 (선택)"></div>' +
+            '<div class="field"><label>내용</label><textarea class="textarea" name="body" rows="4" placeholder="메모 내용">' + esc(m ? m.body : '') + '</textarea></div>' +
+            '<div class="form-grid two">' +
+              '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), m ? m.bookId : ui.bookId, '가계부 없음') + '</select></div>' +
+              '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(m && m.tags ? m.tags.join(', ') : '') + '"></div>' +
+            '</div>' +
+            '<label class="row small bold" style="cursor:pointer"><input type="checkbox" name="pinned"' + (m && m.pinned ? ' checked' : '') + '> 상단에 고정</label>' +
+          '</div>' +
+          '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+        '</form>' +
+      '</div></div>'
+    );
+  }
+
+  // ===========================================================================
+  // 19. 모달 폼: 자산 / 분류 / 카드 / 고정금액 / 문자규칙 / 예산
+  // ===========================================================================
+  function openAssetModal(id) {
+    var a = id ? assetById(id) : null;
+    openModal(
+      '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+        modalHead(a ? '자산 수정' : '자산 추가') +
+        '<form data-form="asset" data-id="' + (a ? esc(a.id) : '') + '">' +
+          '<div class="form-grid two">' +
+            '<div class="field span2"><label>자산 이름</label><input class="input" name="name" maxlength="60" required value="' + esc(a ? a.name : '') + '" placeholder="예: 생활비 통장"></div>' +
+            '<div class="field"><label>종류</label><select class="select" name="type">' + optionsHtml(Object.keys(ASSET_TYPE_LABEL).map(function (k) { return [k, ASSET_TYPE_LABEL[k]]; }), a ? a.type : 'bank_account') + '</select></div>' +
+            '<div class="field"><label>기관</label><input class="input" name="institution" maxlength="40" value="' + esc(a ? a.institution : '') + '" placeholder="예: 카카오뱅크"></div>' +
+            '<div class="field"><label>계좌(마스킹)</label><input class="input" name="accountMasked" maxlength="40" value="' + esc(a ? a.accountMasked : '') + '" placeholder="예: 3333-**-****"></div>' +
+            '<div class="field"><label>초기 잔액 (원)</label><input type="number" class="input" name="initialBalance" step="1" value="' + esc(a ? a.initialBalance : 0) + '"></div>' +
+            '<div class="field span2"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(a ? a.memo : '') + '"></div>' +
+          '</div>' +
+          '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+        '</form>' +
+      '</div></div>'
+    );
+  }
+
+  function openCategoryModal(id) {
+    var c = id ? catById(id) : null;
+    var parents = [];
+    store.categories.forEach(function (x) { if (parents.indexOf(x.parent) < 0) parents.push(x.parent); });
+    var parentOpts = parents.map(function (p) { return [p, p]; });
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+      modalHead(c ? '분류 수정' : '분류 추가') +
+      '<form data-form="category" data-id="' + (c ? esc(c.id) : '') + '">' +
+        '<div class="form-grid two">' +
+          '<div class="field"><label>대분류</label><input class="input" name="parent" list="parentList" maxlength="40" required value="' + esc(c ? c.parent : '') + '" placeholder="예: 식비"><datalist id="parentList">' + parentOpts.map(function (p) { return '<option value="' + esc(p[0]) + '"></option>'; }).join('') + '</datalist></div>' +
+          '<div class="field"><label>소분류</label><input class="input" name="name" maxlength="40" required value="' + esc(c ? c.name : '') + '" placeholder="예: 마트·장보기"></div>' +
+          '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입'], ['both', '공용']], c ? c.kind : 'expense') + '</select></div>' +
+          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), c ? (c.bookId || '') : '', '모든 가계부 공통') + '</select></div>' +
+          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="savings"' + (c && c.savings ? ' checked' : '') + '> 저축 · 종신보험 (순수 지출 집계에서 제외)</label>' +
+        '</div>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
+  function openCardModal(id) {
+    var c = id ? cardById(id) : null;
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+      modalHead(c ? '카드 수정' : '카드 추가') +
+      '<form data-form="card" data-id="' + (c ? esc(c.id) : '') + '">' +
+        '<div class="form-grid two">' +
+          '<div class="field"><label>카드 이름</label><input class="input" name="name" maxlength="60" required value="' + esc(c ? c.name : '') + '" placeholder="예: 은호네이버"></div>' +
+          '<div class="field"><label>발급사</label><select class="select" name="issuer">' + optionsHtml(ISSUERS.map(function (x) { return [x, x]; }), c ? c.issuer : '신한') + '</select></div>' +
+          '<div class="field"><label>종류</label><select class="select" name="type">' + optionsHtml(Object.keys(CARD_TYPE_LABEL).map(function (k) { return [k, CARD_TYPE_LABEL[k]]; }), c ? c.type : 'credit') + '</select></div>' +
+          '<div class="field"><label>끝 4자리 (선택)</label><input class="input" name="last4" maxlength="4" pattern="[0-9]{0,4}" value="' + esc(c ? c.last4 : '') + '" placeholder="1234"></div>' +
+          '<div class="field"><label>기본 가계부 (문자 인식 시 귀속)</label><select class="select" name="defaultBookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), c ? c.defaultBookId : ui.bookId, '기본 가계부 사용') + '</select></div>' +
+          '<div class="field"><label>월 실적 목표 (원)</label><input type="number" class="input" name="monthlyTarget" step="1000" value="' + esc(c ? c.monthlyTarget : 0) + '"></div>' +
+          '<div class="field"><label>실적 기간 시작일</label><input type="number" class="input" name="perfStartDay" min="1" max="31" value="' + esc(c ? c.perfStartDay : 1) + '"></div>' +
+          '<div class="field"><label>결제일</label><input type="number" class="input" name="paymentDay" min="1" max="31" value="' + esc(c && c.paymentDay ? c.paymentDay : '') + '"></div>' +
+          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="instant"' + (c && c.instant ? ' checked' : '') + '> 즉시결제 카드 (카드 화면의 “즉시결제 정산판”에 표시)</label>' +
+          '<div class="field"><label>정산 출금 계좌</label><select class="select" name="settlementAssetId">' + assetOptionsHtml(c ? c.settlementAssetId : '', '계좌 없음') + '</select></div>' +
+          '<div class="field"><label>정산일</label><input type="number" class="input" name="settlementDay" min="1" max="31" value="' + esc(c && c.settlementDay ? c.settlementDay : '') + '"></div>' +
+          '<div class="field"><label>색상</label><select class="select" name="color">' + optionsHtml(PALETTE.map(function (p, i) { return [p, '색상 ' + (i + 1)]; }), c ? c.color : PALETTE[0]) + '</select></div>' +
+          '<div class="field"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(c ? c.memo : '') + '"></div>' +
+        '</div>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
+  function openRecurringModal(id) {
+    var r = id ? store.recurring.filter(function (x) { return x.id === id; })[0] : null;
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+      modalHead(r ? '고정 금액 수정' : '고정 금액 추가') +
+      '<form data-form="recurring" data-id="' + (r ? esc(r.id) : '') + '">' +
+        '<div class="form-grid two">' +
+          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" required value="' + esc(r ? r.name : '') + '" placeholder="예: 종신보험"></div>' +
+          '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" min="1" required value="' + esc(r ? r.amount : '') + '"></div>' +
+          '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입']], r ? r.kind : 'expense') + '</select></div>' +
+          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(r ? r.bookId : BOOK_FIXED) + '</select></div>' +
+          '<div class="field"><label>매월 반영일</label><input type="number" class="input" name="dayOfMonth" min="1" max="31" required value="' + esc(r ? r.dayOfMonth : 1) + '"></div>' +
+          '<div class="field span2"><label>분류</label><select class="select" name="categoryId">' + categoryOptionsHtml(r ? r.categoryId : '') + '</select></div>' +
+          '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml(r ? r.assetId : '', '자산 없음') + '</select></div>' +
+          '<div class="field"><label>카드</label><select class="select" name="cardId">' + cardOptionsHtml(r ? r.cardId : '') + '</select></div>' +
+          '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(r && r.tags ? r.tags.join(', ') : '') + '"></div>' +
+          '<div class="field"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(r ? r.memo : '') + '"></div>' +
+          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 자동 반영 예정 (pg_cron / Edge Function 매월 자동 생성용 플래그)</label>' +
+        '</div>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
+  function openSmsRuleModal(id) {
+    var r = id ? store.smsRules.filter(function (x) { return x.id === id; })[0] : null;
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+      modalHead(r ? '문자 규칙 수정' : '문자 규칙 추가') +
+      '<form data-form="sms-rule" data-id="' + (r ? esc(r.id) : '') + '">' +
+        '<div class="form-grid two">' +
+          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" value="' + esc(r ? r.name : '') + '" placeholder="예: 정수기 렌탈 문자 제외"></div>' +
+          '<div class="field"><label>규칙 유형</label><select class="select" name="ruleType">' + optionsHtml([['exclude', '제외 (문자 무시)'], ['replace', '치환 (문자열 바꾸기)']], r ? r.ruleType : 'exclude') + '</select></div>' +
+          '<div class="field"><label>매치 방식</label><select class="select" name="matchMode">' + optionsHtml([['contains', '포함 (contains)'], ['regex', '정규식 (regex)'], ['prefix', '시작 (prefix)']], r ? r.matchMode : 'contains') + '</select></div>' +
+          '<div class="field"><label>패턴</label><input class="input" name="pattern" maxlength="200" required value="' + esc(r ? r.pattern : '') + '" placeholder="예: 정수기 / GS\\d{2}"></div>' +
+          '<div class="field"><label>치환 값 (replace 전용)</label><input class="input" name="replacement" maxlength="200" value="' + esc(r ? r.replacement : '') + '" placeholder="예: 편의점 GS25 (정규식은 $1 사용)"></div>' +
+          '<div class="field"><label>적용 대상</label><select class="select" name="targetField">' + optionsHtml([['raw', '원문 (파싱 전)'], ['merchant', '가맹점 (파싱 후)'], ['memo', '메모']], r ? (r.targetField || 'raw') : 'raw') + '</select></div>' +
+          '<div class="field"><label>우선순위 (낮을수록 먼저)</label><input type="number" class="input" name="priority" min="1" max="999" value="' + esc(r ? r.priority : 100) + '"></div>' +
+          '<div class="field span2"><label>메모</label><input class="input" name="note" maxlength="120" value="' + esc(r ? r.note : '') + '"></div>' +
+        '</div>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
+  function openBudgetModal(id) {
+    var b = id ? store.budgets.filter(function (x) { return x.id === id; })[0] : null;
+    var isTotal = b && !b.categoryId;
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
+      modalHead(b ? '예산 수정' : '예산 항목 추가') +
+      '<form data-form="budget" data-id="' + (b ? esc(b.id) : '') + '">' +
+        '<div class="stack">' +
+          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(b ? b.bookId : ui.bookId) + '</select></div>' +
+          '<div class="field"><label>대상</label><select class="select" name="categoryId"' + (isTotal ? ' disabled' : '') + '>' + optionsHtml(store.categories.filter(function (c) { return c.kind !== 'income'; }).map(function (c) { return [c.id, c.parent + ' · ' + c.name]; }), b && b.categoryId ? b.categoryId : '', '총 예산 (분류 전체)') + '</select><span class="hint">“총 예산”을 고르면 가계부 전체 예산이 됩니다.</span></div>' +
+          '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" min="0" step="1000" required value="' + esc(b ? b.amount : '') + '"></div>' +
+        '</div>' +
+        '<p class="note mt8">반영 월: ' + esc(monthLabel(ui.month)) + ' (상단 월 이동으로 바꾼 뒤 추가하세요)</p>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button>' + (b && b.categoryId ? '<button type="button" class="btn danger" data-action="budget-delete" data-id="' + esc(b.id) + '">삭제</button>' : '') + '<button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
+  // ===========================================================================
+  // 20. SMS 파서 JS 포트 (parser.ts 와 동일 규칙) — 문자 테스터용
+  // ===========================================================================
+  var SmsJs = (function () {
+    // parser.ts 와 동일: '카드' 생략형(현대 네이버/현대 체크/현대 에너지, 신한 승인 등)과 서브 카드명 인식
+    var SUB_CARD_SRC = '네이버\\s*페이|네이버|에너지|롯데';
+    var CARD_KIND_SRC = '체크카드|체크|신용카드|신용|법인카드|법인';
+    var APPROVAL_SRC = '승인\\s*취소|승인취소|결제\\s*취소|결제취소|승인|결제|취소';
+    var LAST4_TOKEN_SRC = '[\\(\\[\\{]?\\d{4}[\\)\\]\\}]?\\s*\\*?';
+    function omittedCardSrc(alias) {
+      return '(?:' + alias + ')\\s*(?:(?:' + CARD_KIND_SRC + ')\\s*)?(?:(?:' + SUB_CARD_SRC + ')\\s*)?(?:' + LAST4_TOKEN_SRC + ')?\\s*(?:' + APPROVAL_SRC + ')';
+    }
+    function cardIssuerRe(alias) {
+      return new RegExp('(?:(?:' + alias + ')\\s*카드|' + omittedCardSrc(alias) + '|\\[\\s*(?:' + alias + ')\\s*\\])', 'i');
+    }
+    var KB_ALIAS_SRC = 'KB\\s*국민|KB';
+    var NH_ALIAS_SRC = 'NH\\s*농협|농협|NH';
+    var CARD_ISSUERS = [
+      ['네이버페이', /네이버\s*페이|N\s*pay/i, '네이버\\s*페이|N\\s*pay'],
+      ['신한', cardIssuerRe('신한'), '신한'],
+      ['삼성', cardIssuerRe('삼성'), '삼성'],
+      ['현대', cardIssuerRe('현대'), '현대'],
+      ['KB국민', new RegExp('(?:KB\\s*국민\\s*카드|국민\\s*카드|KB\\s*카드|' + omittedCardSrc(KB_ALIAS_SRC) + '|\\[\\s*(?:' + KB_ALIAS_SRC + ')\\s*\\])', 'i'), KB_ALIAS_SRC],
+      ['롯데', cardIssuerRe('롯데'), '롯데'],
+      ['NH농협', cardIssuerRe(NH_ALIAS_SRC), NH_ALIAS_SRC],
+      ['하나', cardIssuerRe('하나'), '하나'],
+      ['우리', cardIssuerRe('우리'), '우리']
+    ];
+    var BANK_ISSUERS = [
+      ['신한은행', /신한\s*은행/], ['국민은행', /KB\s*국민\s*은행|국민\s*은행/i], ['하나은행', /하나\s*은행/], ['우리은행', /우리\s*은행/],
+      ['농협은행', /NH\s*농협\s*은행|농협\s*은행/i], ['카카오뱅크', /카카오\s*뱅크/], ['토스뱅크', /토스\s*뱅크/]
+    ];
+    var KEYWORD_WORDS = /(?:승인\s*취소|승인취소|결제\s*취소|결제취소|승인|결제|취소|일시불|할부\s*\d{1,2}\s*개월|체크|신용|포인트|적립|사용|완료|안내|감사합니다|고객센터|문의|Web\s*발신|Web\s*발송|자동\s*이체|이체|잔액|누적|한도|가용|잔여)/gi;
+    var STRUCTURAL_RE = /(?:일시불|할부\s*\d{1,2}\s*개월|부분\s*무이자\s*\d{1,2}\s*개월|(?:\d{1,3}(?:,\d{3})+|\d+)\s*원|\d{1,2}\s*[\/.]\s*\d{1,2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})/g;
+
+    function normText(input) {
+      var s = typeof input === 'string' ? input : '';
+      s = s.replace(/\u00a0/g, ' ').replace(/[\u200b\u200c\u200d\ufeff]/g, '');
+      s = s.replace(/[\uff10-\uff19]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xfee0); });
+      s = s.replace(/\uff1a/g, ':').replace(/\r\n?/g, '\n');
+      return s.trim();
+    }
+    function kstParts(d) {
+      var t = new Date(d.getTime() + 9 * 3600000);
+      return { y: t.getUTCFullYear(), mo: t.getUTCMonth() + 1, d: t.getUTCDate() };
+    }
+    function extractAmount(text) {
+      var masked = [];
+      var maskRe = /(?:잔액|누적|한도|가용|잔여|포인트|캐시백|할인|적립)[^\d]{0,8}(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+      var mm;
+      while ((mm = maskRe.exec(text)) !== null) masked.push([mm.index, mm.index + mm[0].length]);
+      var amtRe = /(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+      var m;
+      while ((m = amtRe.exec(text)) !== null) {
+        var start = m.index;
+        var skip = false;
+        for (var i = 0; i < masked.length; i++) { if (start >= masked[i][0] && start < masked[i][1]) skip = true; }
+        if (skip) continue;
+        var v = Number(m[1].replace(/,/g, ''));
+        if (isFinite(v) && v > 0 && v < 1000000000) return v;
+      }
+      return null;
+    }
+    function extractDateTime(text, receivedAt) {
+      var kst = kstParts(receivedAt);
+      var year = null, month = null, day = null, m;
+      m = text.match(/(\d{4})\s*[.\/-]\s*(\d{1,2})\s*[.\/-]\s*(\d{1,2})/);
+      if (m) { year = Number(m[1]); month = Number(m[2]); day = Number(m[3]); }
+      if (month === null) { m = text.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/); if (m) { month = Number(m[1]); day = Number(m[2]); } }
+      if (month === null) { m = text.match(/(?:^|[^\d])(\d{1,2})\s*[\/.]\s*(\d{1,2})(?=\s|$|\()/); if (m) { month = Number(m[1]); day = Number(m[2]); } }
+      var time = null;
+      var tm = text.match(/(?:^|[^\d])(\d{1,2}):(\d{2})(?:[^\d]|$)/);
+      if (tm) { var hh = Number(tm[1]), mi = Number(tm[2]); if (hh >= 0 && hh <= 23 && mi >= 0 && mi <= 59) time = pad2(hh) + ':' + pad2(mi); }
+      var valid = month !== null && day !== null && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+      if (!valid) return { date: kst.y + '-' + pad2(kst.mo) + '-' + pad2(kst.d), time: time };
+      if (year === null) {
+        year = kst.y;
+        var cand = Date.UTC(year, month - 1, day);
+        var recv = Date.UTC(kst.y, kst.mo - 1, kst.d);
+        if (cand - recv > 2 * 86400000) year -= 1;
+      }
+      return { date: year + '-' + pad2(month) + '-' + pad2(day), time: time };
+    }
+    function extractLast4(text) {
+      var m = text.match(/\((\d{4})[)\-*]/); if (m) return m[1];
+      m = text.match(/(?:^|[^\d])(\d{4})\s*\*/); if (m) return m[1];
+      m = text.match(/\*\s*(\d{4})(?!\d)/); if (m) return m[1];
+      m = text.match(/(?:^|[^\d])(\d{4})-\*{2,4}/); if (m) return m[1];
+      return null;
+    }
+    function extractInstallment(text) {
+      if (/일시불/.test(text)) return '일시불';
+      var m = text.match(/할부\s*(\d{1,2})\s*개월/); if (m) return '할부 ' + Number(m[1]) + '개월';
+      m = text.match(/부분\s*무이자\s*(\d{1,2})\s*개월/); if (m) return '부분무이자 ' + Number(m[1]) + '개월';
+      if (/무이자\s*할부/.test(text)) return '무이자할부';
+      return null;
+    }
+    function cleanMerchant(raw) {
+      var s = ' ' + raw + ' ';
+      s = s.replace(/\r?\n/g, ' ');
+      s = s.replace(/(승인|결제)\s+([가-힣]{2,4})\s*님?(?=\s+(?:\d{2,4}\s*\*|\*+\d{1,4}|[\d,]+\s*원))/g, '$1 ');
+      s = s.replace(/\[[^\]]*\]/g, ' ');
+      s = s.replace(/\(주\)|\(유\)|㈜/g, ' ');
+      s = s.replace(/\(\s*승인\s*\)|\(\s*취소\s*\)/g, ' ');
+      s = s.replace(/(?:^|\s)\d{2,4}\s*\*+\s*\d{0,4}(?=\s|$)/g, ' ');
+      s = s.replace(/\*+\s*\d{2,4}(?=\s|$)/g, ' ');
+      s = s.replace(/[가-힣]{1,3}\*[가-힣]{0,2}님?/g, ' ');
+      s = s.replace(/(?:신한카드|삼성카드|현대카드|KB\s*국민카드|국민카드|KB카드|롯데카드|NH\s*농협카드|농협카드|NH카드|하나카드|우리카드|네이버\s*페이|N\s*pay)/gi, ' ');
+      s = s.replace(/(?:신한은행|KB\s*국민은행|국민은행|하나은행|우리은행|NH\s*농협은행|농협은행|카카오뱅크|토스뱅크)/gi, ' ');
+      s = s.replace(KEYWORD_WORDS, ' ');
+      s = s.replace(/\d{4}\s*[.\/-]\s*\d{1,2}\s*[.\/-]\s*\d{1,2}/g, ' ');
+      s = s.replace(/\d{1,2}\s*월\s*\d{1,2}\s*일/g, ' ');
+      s = s.replace(/\d{1,2}\s*[\/.]\s*\d{1,2}/g, ' ');
+      s = s.replace(/\d{1,2}:\d{2}/g, ' ');
+      s = s.replace(/[\d,]+\s*원/g, ' ');
+      s = s.replace(/\b\d{4,}\b/g, ' ');
+      s = s.replace(/(?:^|\s)님(?=\s|$)/g, ' ');
+      s = s.replace(/[\s:,.·\-_/\\|]+/g, ' ').trim();
+      if (s.replace(/[^가-힣a-zA-Z0-9]/g, '').length < 2) return '';
+      return s.slice(0, 80);
+    }
+    function extractMerchant(text) {
+      var source = text.replace(/\s*(?:잔액|누적|한도|가용|잔여|캐시백|적립)\s*[:：]?\s*[\d,]+\s*원.*$/, '').trim();
+      var lastEnd = 0, m;
+      STRUCTURAL_RE.lastIndex = 0;
+      while ((m = STRUCTURAL_RE.exec(source)) !== null) {
+        var end = m.index + m[0].length;
+        if (end > lastEnd) lastEnd = end;
+      }
+      if (lastEnd > 0) {
+        var tail = cleanMerchant(source.slice(lastEnd));
+        if (tail) return tail;
+      }
+      var whole = cleanMerchant(source);
+      return whole || null;
+    }
+    function ruleMatches(text, rule) {
+      var mode = rule.matchMode || 'contains';
+      try {
+        if (mode === 'contains') return text.indexOf(rule.pattern) >= 0;
+        if (mode === 'prefix') return text.indexOf(rule.pattern) === 0;
+        return new RegExp(rule.pattern).test(text);
+      } catch (e) { return false; }
+    }
+    function applyReplace(text, rule) {
+      var rep = rule.replacement == null ? '' : rule.replacement;
+      var mode = rule.matchMode || 'contains';
+      try {
+        if (mode === 'contains') return { text: text.split(rule.pattern).join(rep) };
+        if (mode === 'prefix') return { text: text.indexOf(rule.pattern) === 0 ? rep + text.slice(rule.pattern.length) : text };
+        return { text: text.replace(new RegExp(rule.pattern, 'g'), rep) };
+      } catch (e) { return { text: text, warning: '잘못된 정규식 규칙(' + (rule.name || rule.pattern) + '): ' + e }; }
+    }
+    function issuerKey(v) { return String(v || '').replace(/\s+/g, '').replace(/카드$/, '').replace(/은행$/, '').toLowerCase(); }
+    function normalizeSubCard(v) { return String(v || '').replace(/\s+/g, '').replace(/페이$/, '').replace(/카드$/, '').toLowerCase(); }
+    function detectSubCard(text, aliases) {
+      var after = new RegExp('(?:' + aliases + ')\\s*(?:카드)?\\s*(?:(?:' + CARD_KIND_SRC + ')\\s*)?(' + SUB_CARD_SRC + ')\\s*(?:(?:' + LAST4_TOKEN_SRC + ')\\s*)?(?:' + APPROVAL_SRC + ')', 'i');
+      var m = after.exec(text);
+      if (m) return normalizeSubCard(m[1]);
+      var before = new RegExp('(' + SUB_CARD_SRC + ')\\s*(?:' + aliases + ')\\s*카드', 'i');
+      m = before.exec(text);
+      if (m) return normalizeSubCard(m[1]);
+      return null;
+    }
+    function matchCard(parsed, cards) {
+      if (parsed.channel !== 'card' || !parsed.issuer) return { card: null, confidence: 'none' };
+      var active = cards.filter(function (c) { return c && c.active !== false; });
+      var pi = issuerKey(parsed.issuer);
+      var pCore = parsed.issuer.replace(/\s+/g, '').replace(/페이$/, '').replace(/카드$/, '').toLowerCase();
+      var sub = parsed.subCard ? normalizeSubCard(parsed.subCard) : '';
+      function issuerMatches(c) {
+        var raw = String(c.issuer || '').trim();
+        if (raw) {
+          var ci = issuerKey(raw);
+          if (ci && pi && (ci === pi || pi.indexOf(ci) >= 0 || ci.indexOf(pi) >= 0)) return true;
+        }
+        var nm = String(c.name || '').replace(/\s+/g, '').toLowerCase();
+        return pCore.length >= 2 && nm.indexOf(pCore) >= 0;
+      }
+      function subMatches(c) {
+        if (sub.length < 2) return false;
+        var nm = String(c.name || '').replace(/\s+/g, '').toLowerCase();
+        var is = String(c.issuer || '').replace(/\s+/g, '').toLowerCase();
+        return nm.indexOf(sub) >= 0 || is.indexOf(sub) >= 0 || normalizeSubCard(is) === sub;
+      }
+      var pool = [];
+      if (sub.length >= 2) {
+        var bySub = active.filter(subMatches);
+        if (bySub.length) {
+          var refined = bySub.filter(function (c) {
+            var raw = String(c.issuer || '').trim();
+            if (!raw) return false;
+            var ci = issuerKey(raw);
+            return !!ci && !!pi && (ci === pi || pi.indexOf(ci) >= 0 || ci.indexOf(pi) >= 0);
+          });
+          pool = refined.length ? refined : bySub;
+        }
+      }
+      if (!pool.length) pool = active.filter(issuerMatches);
+      if (!pool.length) return { card: null, confidence: 'none' };
+      if (parsed.cardLast4) {
+        for (var i = 0; i < pool.length; i++) { if ((pool[i].last4 || '') === parsed.cardLast4) return { card: pool[i], confidence: 'high' }; }
+      }
+      if (pool.length === 1) return { card: pool[0], confidence: 'medium' };
+      var sorted = pool.slice().sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+      return { card: sorted[0], confidence: 'medium' };
+    }
+    function parse(text, receivedAt, rawText) {
+      var normalized = normText(text);
+      var cardIssuer = null, subCard = null, bank = null, i;
+      for (i = 0; i < CARD_ISSUERS.length; i++) { if (CARD_ISSUERS[i][1].test(normalized)) { cardIssuer = CARD_ISSUERS[i][0]; subCard = detectSubCard(normalized, CARD_ISSUERS[i][2]); break; } }
+      if (!cardIssuer) { for (i = 0; i < BANK_ISSUERS.length; i++) { if (BANK_ISSUERS[i][1].test(normalized)) { bank = BANK_ISSUERS[i][0]; break; } } }
+      var channel = cardIssuer ? 'card' : (bank ? 'bank' : 'card');
+      var issuer = cardIssuer || bank || null;
+      if (cardIssuer) { /* subCard 는 카드일 때만 */ } else { subCard = null; }
+      var canceled = /취소|환불/.test(normalized);
+      var dt = extractDateTime(normalized, receivedAt);
+      var amount = extractAmount(normalized);
+      var merchant = extractMerchant(normalized);
+      var last4 = channel === 'card' ? extractLast4(normalized) : null;
+      var installment = channel === 'card' ? extractInstallment(normalized) : null;
+      var kind = 'expense';
+      if (channel === 'bank' && /입금|입금완료|이체\s*입금/.test(normalized)) kind = 'income';
+      var reason = null;
+      if (!issuer) reason = 'unknown_issuer';
+      else if (amount === null || amount <= 0) reason = 'amount_not_found';
+      else if (/충전/.test(normalized) && !/결제|승인/.test(normalized)) reason = 'unsupported_charge';
+      return {
+        channel: channel, issuer: issuer, subCard: subCard, kind: kind, amount: amount || 0, date: dt.date, time: dt.time,
+        merchant: merchant, cardLast4: last4, installment: installment, canceled: canceled,
+        rawText: rawText == null ? text : rawText, transformedText: normalized, reason: reason
+      };
+    }
+    function processText(text, rules, cards, receivedAt) {
+      var warnings = [];
+      var raw = typeof text === 'string' ? text : '';
+      var normalizedRaw = normText(raw);
+      var recv = receivedAt ? new Date(receivedAt) : new Date();
+      if (isNaN(recv.getTime())) recv = new Date();
+      var active = (rules || []).filter(function (r) { return r && r.active !== false && typeof r.pattern === 'string' && r.pattern.length > 0; })
+        .slice().sort(function (a, b) { return (a.priority || 100) - (b.priority || 100); });
+      var i;
+      for (i = 0; i < active.length; i++) {
+        if (active[i].ruleType === 'exclude' && ruleMatches(normalizedRaw, active[i])) {
+          return { status: 'excluded', matchedRule: active[i], warnings: warnings };
+        }
+      }
+      var transformed = normalizedRaw;
+      for (i = 0; i < active.length; i++) {
+        if (active[i].ruleType === 'replace' && (active[i].targetField || 'raw') === 'raw') {
+          var res = applyReplace(transformed, active[i]);
+          transformed = res.text;
+          if (res.warning) warnings.push(res.warning);
+        }
+      }
+      var parsed = parse(transformed, recv, raw);
+      if (parsed.canceled) return { status: 'canceled', parsed: parsed, warnings: warnings };
+      for (i = 0; i < active.length; i++) {
+        if (active[i].ruleType === 'replace' && active[i].targetField === 'merchant' && parsed.merchant) {
+          var res2 = applyReplace(parsed.merchant, active[i]);
+          var next = res2.text.trim();
+          if (next) parsed.merchant = next;
+          if (res2.warning) warnings.push(res2.warning);
+        }
+      }
+      if (parsed.reason) return { status: 'parse_failed', reason: parsed.reason, parsed: parsed, warnings: warnings };
+      var matched = matchCard(parsed, cards || []);
+      return { status: 'ok', parsed: parsed, card: matched.card, confidence: matched.confidence, warnings: warnings };
+    }
+    return { processText: processText, sha256Hex: sha256Hex };
+  })();
+
+  // SHA-256 (parser.ts 의 순수 JS 구현과 동일) — Excel ingest_hash 계산용
+  var SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  function rotr32(x, n) { return ((x >>> n) | (x << (32 - n))) >>> 0; }
+  function utf8Bytes(str) {
+    var bytes = [];
+    for (var i = 0; i < str.length; i++) {
+      var code = str.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        var next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) { code = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000; i++; }
+      }
+      if (code < 0x80) bytes.push(code);
+      else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+    return bytes;
+  }
+  function sha256Hex(input) {
+    var msg = utf8Bytes(String(input));
+    var bitLen = msg.length * 8;
+    msg.push(0x80);
+    while (msg.length % 64 !== 56) msg.push(0);
+    var hi = Math.floor(bitLen / 0x100000000);
+    var lo = bitLen >>> 0;
+    msg.push((hi >>> 24) & 0xff, (hi >>> 16) & 0xff, (hi >>> 8) & 0xff, hi & 0xff);
+    msg.push((lo >>> 24) & 0xff, (lo >>> 16) & 0xff, (lo >>> 8) & 0xff, lo & 0xff);
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var w = new Array(64);
+    for (var off = 0; off < msg.length; off += 64) {
+      for (var i = 0; i < 16; i++) {
+        w[i] = ((msg[off + i * 4] << 24) | (msg[off + i * 4 + 1] << 16) | (msg[off + i * 4 + 2] << 8) | msg[off + i * 4 + 3]) >>> 0;
+      }
+      for (var i2 = 16; i2 < 64; i2++) {
+        var s0 = (rotr32(w[i2 - 15], 7) ^ rotr32(w[i2 - 15], 18) ^ (w[i2 - 15] >>> 3)) >>> 0;
+        var s1 = (rotr32(w[i2 - 2], 17) ^ rotr32(w[i2 - 2], 19) ^ (w[i2 - 2] >>> 10)) >>> 0;
+        w[i2] = (w[i2 - 16] + s0 + w[i2 - 7] + s1) >>> 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (var i3 = 0; i3 < 64; i3++) {
+        var S1 = (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) >>> 0;
+        var ch = ((e & f) ^ (~e & g)) >>> 0;
+        var temp1 = (h + S1 + ch + SHA256_K[i3] + w[i3]) >>> 0;
+        var S0 = (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) >>> 0;
+        var maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        var temp2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + temp1) >>> 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+      H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+    }
+    var out = '';
+    for (var k = 0; k < 8; k++) out += ('00000000' + (H[k] >>> 0).toString(16)).slice(-8);
+    return out;
+  }
+
+  function smsTestRender() {
+    var input = byId('smsTestInput');
+    var out = byId('smsTestResult');
+    if (!out) return;
+    var text = input ? input.value : '';
+    if (!text.trim()) { out.innerHTML = '<div class="alert warn">문자 원문을 입력해 주세요.</div>'; return; }
+    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date());
+    var h = '';
+    if (res.status === 'excluded') {
+      h += '<div class="alert warn">🚫 제외 규칙에 걸렸습니다: <b>' + esc(res.matchedRule.name || res.matchedRule.pattern) + '</b> (“' + esc(res.matchedRule.pattern) + '”) → 가계부에 기록하지 않음</div>';
+    } else if (res.status === 'canceled') {
+      h += '<div class="alert warn">↩️ 취소/환불 문자 → 자동 반영하지 않음 (ledger_ingest_logs 에 canceled 기록)</div>';
+    } else if (res.status === 'parse_failed') {
+      var reasonLabel = res.reason === 'unknown_issuer' ? '카드사/은행을 인식하지 못함' : res.reason === 'amount_not_found' ? '금액을 찾지 못함' : res.reason === 'unsupported_charge' ? '충전 문자는 미지원' : res.reason;
+      h += '<div class="alert err">⚠️ 파싱 실패: ' + esc(reasonLabel) + ' <span class="muted">(' + esc(res.reason) + ')</span></div>';
+    } else {
+      var p = res.parsed;
+      var card = res.card;
+      h += '<div class="alert ok">✅ 인식 성공 — ' + esc(p.issuer) + (p.subCard ? ' ' + esc(p.subCard) : '') + ' · ' + esc(KIND_LABEL[p.kind]) + ' · ' + fmtWon(p.amount) + '</div>' +
+        '<div class="card flat mt8"><div class="kv"><span class="k">일시</span><span class="v">' + esc(p.date + (p.time ? ' ' + p.time : '')) + '</span></div>' +
+        '<div class="kv"><span class="k">구분</span><span class="v">' + esc(KIND_LABEL[p.kind]) + ' (' + esc(p.channel === 'bank' ? '은행' : '카드') + ')</span></div>' +
+        '<div class="kv"><span class="k">제휴/서브 카드</span><span class="v">' + esc(p.subCard || '-') + '</span></div>' +
+        '<div class="kv"><span class="k">금액</span><span class="v">' + fmtWon(p.amount) + '</span></div>' +
+        '<div class="kv"><span class="k">가맹점</span><span class="v">' + esc(p.merchant || '-') + '</span></div>' +
+        '<div class="kv"><span class="k">할부</span><span class="v">' + esc(p.installment || '-') + '</span></div>' +
+        '<div class="kv"><span class="k">카드 끝4자리</span><span class="v">' + esc(p.cardLast4 || '-') + '</span></div>' +
+        '<div class="kv"><span class="k">매칭 카드</span><span class="v">' + (card ? esc(card.name) + ' (' + esc(res.confidence) + ')' : '매칭 없음 — 카드 없이 저장') + '</span></div>' +
+        '<div class="kv"><span class="k">즉시결제 정산</span><span class="v">' + (card && card.instant ? '미정산(unsettled)으로 저장 → 정산판에 표시' : '해당 없음') + '</span></div>' +
+        '<div class="kv"><span class="k">귀속 가계부</span><span class="v">' + esc(card && card.defaultBookId ? bookName(card.defaultBookId) : bookName(ui.bookId) + ' (기본)') + '</span></div>' +
+        '<div class="kv"><span class="k">치환 후 원문</span><span class="v" style="font-weight:500">' + esc(p.transformedText) + '</span></div>' +
+        '</div>';
+      if (res.warnings && res.warnings.length) h += '<div class="alert warn mt8">' + res.warnings.map(esc).join('<br>') + '</div>';
+    }
+    out.innerHTML = h;
+  }
+
+  // ===========================================================================
+  // 21. Excel 백업 내보내기 / 가져오기 (SheetJS)
+  // ===========================================================================
+  var KIND_TO_KO = { expense: '지출', income: '수입', transfer: '이체' };
+  var SETTLE_TO_KO = { none: '', unsettled: '미정산', settled: '정산 완료' };
+  var SOURCE_TO_KO = { manual: '수동', sms: '문자', excel_import: '엑셀', recurring: '고정' };
+
+  function exportBackup() {
+    if (typeof XLSX === 'undefined') { toast('SheetJS 를 불러오지 못했습니다', 'err'); return; }
+    try {
+      var wb = XLSX.utils.book_new();
+      function addSheet(name, aoa) {
+        var ws = XLSX.utils.aoa_to_sheet(aoa);
+        XLSX.utils.book_append_sheet(wb, ws, name);
+      }
+      var s = store.settings;
+      addSheet('설정', [['항목', '값'], ['householdName', s.householdName], ['monthStartDay', s.monthStartDay], ['weekStartDow', s.weekStartDow], ['currency', s.currency], ['exportedAt', new Date().toISOString()]]);
+      addSheet('가계부', [['id', '이름', '설명', '색상', '기본', '정렬']].concat(store.books.map(function (b) { return [b.id, b.name, b.description || '', b.color, b.isDefault ? 'Y' : '', b.sortOrder]; })));
+      addSheet('분류', [['id', '대분류', '소분류', '구분', '저축·종신보험', '가계부', '정렬']].concat(store.categories.map(function (c) {
+        return [c.id, c.parent, c.name, c.kind, c.savings ? 'Y' : '', c.bookId ? bookName(c.bookId) : '공통', c.sortOrder];
+      })));
+      addSheet('자산', [['id', '이름', '종류', '기관', '계좌', '초기잔액', '메모']].concat(store.assets.map(function (a) {
+        return [a.id, a.name, a.type, a.institution || '', a.accountMasked || '', a.initialBalance, a.memo || ''];
+      })));
+      addSheet('카드', [['id', '이름', '발급사', '종류', '끝4자리', '기본가계부', '월실적목표', '실적시작일', '결제일', '즉시결제', '정산계좌', '정산일', '색상', '메모']].concat(store.cards.map(function (c) {
+        var sa = c.settlementAssetId ? assetById(c.settlementAssetId) : null;
+        return [c.id, c.name, c.issuer || '', c.type, c.last4 || '', c.defaultBookId ? bookName(c.defaultBookId) : '', c.monthlyTarget || 0, c.perfStartDay || 1, c.paymentDay || '', c.instant ? 'Y' : '', sa ? sa.name : '', c.settlementDay || '', c.color || '', c.memo || ''];
+      })));
+      addSheet('거래내역', [
+        ['id', '가계부', '날짜', '시간', '구분', '금액', '대분류', '소분류', '자산', '카드', '가맹점', '태그', '메모', '즉시결제', '정산상태', '정산일', '출처', 'ingest_hash', '원문문자', '가져오기배치ID']
+      ].concat(store.transactions.map(function (t) {
+        var c = catById(t.categoryId);
+        var a = t.assetId ? assetById(t.assetId) : null;
+        var ca = t.cardId ? cardById(t.cardId) : null;
+        return [t.id, bookName(t.bookId), t.date, t.time || '', KIND_TO_KO[t.kind] || t.kind, t.amount, c ? c.parent : '', c ? c.name : '', a ? a.name : '', ca ? ca.name : '', t.merchant || '', (t.tags || []).join(','), t.memo || '', t.instant ? 'Y' : '', SETTLE_TO_KO[t.settlementStatus] || '', t.settledDate || '', SOURCE_TO_KO[t.source] || t.source || '', t.ingestHash || '', t.rawSms || '', t.importBatchId || ''];
+      })));
+      addSheet('예산', [['가계부', '월', '분류', '금액']].concat(store.budgets.map(function (b) {
+        var c = b.categoryId ? catById(b.categoryId) : null;
+        return [bookName(b.bookId), b.month, c ? (c.parent + '/' + c.name) : '총예산', b.amount];
+      })));
+      addSheet('고정금액', [['가계부', '이름', '구분', '금액', '분류', '자산', '카드', '매월일', '활성', '태그', '메모']].concat(store.recurring.map(function (r) {
+        var c = r.categoryId ? catById(r.categoryId) : null;
+        var a = r.assetId ? assetById(r.assetId) : null;
+        var ca = r.cardId ? cardById(r.cardId) : null;
+        return [bookName(r.bookId), r.name, KIND_TO_KO[r.kind] || r.kind, r.amount, c ? (c.parent + '/' + c.name) : '', a ? a.name : '', ca ? ca.name : '', r.dayOfMonth, r.active === false ? 'N' : 'Y', (r.tags || []).join(','), r.memo || ''];
+      })));
+      addSheet('문자규칙', [['이름', '유형', '매치', '패턴', '치환값', '대상', '우선순위', '활성', '비고']].concat(store.smsRules.map(function (r) {
+        return [r.name || '', r.ruleType, r.matchMode, r.pattern, r.replacement || '', r.targetField || 'raw', r.priority || 100, r.active === false ? 'N' : 'Y', r.note || ''];
+      })));
+      addSheet('할일', [['제목', '마감일', '우선순위', '완료', '가계부', '태그', '메모']].concat(store.todos.map(function (t) { return [t.title, t.dueDate || '', t.priority, t.done ? 'Y' : 'N', t.bookId ? bookName(t.bookId) : '', (t.tags || []).join(','), t.memo || '']; })));
+      addSheet('메모', [['제목', '내용', '고정', '가계부', '태그']].concat(store.memos.map(function (m) { return [m.title || '', m.body || '', m.pinned ? 'Y' : 'N', m.bookId ? bookName(m.bookId) : '', (m.tags || []).join(',')]; })));
+
+      var fname = 'couple-ledger-backup-' + todayYMD() + '.xlsx';
+      XLSX.writeFile(wb, fname);
+      toast('Excel 백업 파일을 내려받았습니다: ' + fname, 'ok');
+    } catch (err) {
+      toast('Excel 내보내기 실패: ' + (err && err.message ? err.message : err), 'err');
+    }
+  }
+
+  function exportTemplate() {
+    if (typeof XLSX === 'undefined') { toast('SheetJS 를 불러오지 못했습니다', 'err'); return; }
+    try {
+      var wb = XLSX.utils.book_new();
+      var today = todayYMD();
+      var ws = XLSX.utils.aoa_to_sheet([
+        ['가계부', '날짜', '시간', '구분', '금액', '대분류', '소분류', '자산', '카드', '가맹점', '태그', '메모'],
+        ['소은가게부', today, '12:30', '지출', 12000, '식비', '외식', '생활비 통장', '', '김밥천국', '점심', '샘플 행'],
+        ['소은가게부', today, '09:00', '수입', 3200000, '수입', '급여', '소이 계좌', '', '급여 (소이)', '급여', '샘플 행'],
+        ['은호', today, '14:20', '지출', 5600, '식비', '카페·간식', '', '은호네이버', '스타벅스', '카페', '즉시결제 카드는 카드 이름으로 자동 매칭']
+      ]);
+      XLSX.utils.book_append_sheet(wb, ws, '거래내역');
+      XLSX.writeFile(wb, 'couple-ledger-import-template.xlsx');
+      toast('가져오기 양식(샘플)을 내려받았습니다', 'ok');
+    } catch (err) {
+      toast('양식 생성 실패: ' + (err && err.message ? err.message : err), 'err');
+    }
+  }
+
+  var IMPORT_CANDIDATES = {
+    date: ['날짜', '일자', '거래일', '거래일자', '사용일', '사용일자', 'date', '결제일', '거래날짜'],
+    time: ['시간', '시각', '거래시간', 'time'],
+    kind: ['구분', '유형', '타입', '수입지출', '수지', 'kind', 'type', '거래구분'],
+    amount: ['금액', '사용금액', '결제금액', '출금', 'amount', '합계', '거래금액'],
+    parent: ['대분류', '분류1', '카테고리대', '분류대', '상위분류'],
+    child: ['소분류', '분류2', '카테고리소', '분류소', '하위분류'],
+    category: ['분류', '카테고리', 'category'],
+    asset: ['자산', '계좌', '결제계좌', 'asset', 'account', '출금계좌', '입금계좌'],
+    card: ['카드', '카드명', '카드사', 'card'],
+    payment: ['결제수단'],
+    book: ['가계부', '장부', 'book'],
+    merchant: ['가맹점', '사용처', '상호', '거래처', '내역', '품목', 'merchant', 'description', '내용'],
+    memo: ['메모', '비고', 'memo', 'note'],
+    tags: ['태그', 'tags']
+  };
+  function normHeader(s) { return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, '').replace(/[·・_\-()/\[\]]/g, ''); }
+
+  function detectImportMapping(headerRow) {
+    var normed = (headerRow || []).map(normHeader);
+    var mapping = {};
+    var used = {};
+    Object.keys(IMPORT_CANDIDATES).forEach(function (field) {
+      var cands = IMPORT_CANDIDATES[field];
+      var found = -1;
+      // 1차: 정확 일치
+      for (var c = 0; c < cands.length && found < 0; c++) {
+        var ck = normHeader(cands[c]);
+        for (var i = 0; i < normed.length; i++) {
+          if (!used[i] && normed[i] === ck) { found = i; break; }
+        }
+      }
+      // 2차: 부분 일치 (대분류/소분류 같은 충돌을 피하려 정확 일치가 없을 때만)
+      if (found < 0 && ['date', 'kind', 'amount', 'merchant', 'memo', 'book', 'tags', 'category', 'asset', 'card', 'payment', 'time'].indexOf(field) >= 0) {
+        for (var c2 = 0; c2 < cands.length && found < 0; c2++) {
+          var ck2 = normHeader(cands[c2]);
+          if (ck2.length < 2) continue;
+          for (var i2 = 0; i2 < normed.length; i2++) {
+            if (!used[i2] && normed[i2].indexOf(ck2) >= 0) { found = i2; break; }
+          }
+        }
+      }
+      if (found >= 0) { mapping[field] = found; used[found] = true; }
+    });
+    return mapping;
+  }
+
+  // 실제 함쓰가계부 Excel 백업: 단일 시트 '함쓰가계부', A~T 20개 컬럼
+  var HANSSEU_COLUMNS = {
+    date: ['날짜'], kind: ['구분'], baseCurrency: ['기본통화'], amount: ['기본통화금액'], merchant: ['내용'],
+    parent: ['분류그룹'], child: ['분류'], tags: ['태그'], subCurrency: ['보조통화'], subRate: ['보조통화환율'], subAmount: ['보조통화금액'],
+    outAssetType: ['출금자산유형'], outAsset: ['출금자산'], inAssetType: ['입금자산유형'], inAsset: ['입금자산'],
+    installmentFlag: ['할부여부'], installmentMonths: ['할부개월'], installmentTotalMonths: ['할부총개월'], memo: ['메모'], registrant: ['등록자']
+  };
+  function isHansseuHeader(headerRow) {
+    var set = {};
+    (headerRow || []).forEach(function (h) { set[normHeader(h)] = true; });
+    return !!(set[normHeader('기본통화금액')] && set[normHeader('분류그룹')] && set[normHeader('출금자산')] && set[normHeader('입금자산')]);
+  }
+  function detectHansseuMapping(headerRow) {
+    var idx = {};
+    (headerRow || []).forEach(function (h, i) {
+      var k = normHeader(h);
+      if (k && idx[k] == null) idx[k] = i;
+    });
+    var mapping = {};
+    Object.keys(HANSSEU_COLUMNS).forEach(function (field) {
+      var names = HANSSEU_COLUMNS[field];
+      for (var i = 0; i < names.length; i++) {
+        var at = idx[normHeader(names[i])];
+        if (at != null) { mapping[field] = at; break; }
+      }
+    });
+    return mapping;
+  }
+
+  function parseKindCell(v) {
+    var s = String(v == null ? '' : v).toLowerCase().replace(/\s+/g, '');
+    if (!s) return null;
+    var transfer = ['이체', '이동', '송금', 'transfer'];
+    var income = ['수입', '입금', '받음', '급여', 'income'];
+    var expense = ['지출', '출금', '사용', '결제', '카드', '현금', '변동지출', '고정지출', 'spent', 'expense', 'out'];
+    var i;
+    for (i = 0; i < transfer.length; i++) if (s.indexOf(transfer[i]) >= 0) return 'transfer';
+    for (i = 0; i < income.length; i++) if (s.indexOf(income[i]) >= 0) return 'income';
+    for (i = 0; i < expense.length; i++) if (s.indexOf(expense[i]) >= 0) return 'expense';
+    return null;
+  }
+  function parseAmountCell(v) {
+    if (typeof v === 'number' && isFinite(v)) return Math.round(Math.abs(v));
+    var n = Number(String(v == null ? '' : v).replace(/[^\d.\-]/g, ''));
+    if (!isFinite(n) || n === 0) return null;
+    return Math.round(Math.abs(n));
+  }
+  function parseBoolCell(v) {
+    if (v === true || v === 1) return true;
+    if (v === false || v === 0 || v == null || v === '') return false;
+    var s = String(v).trim().toLowerCase();
+    return s === '1' || s === 'true' || s === 't' || s === 'y' || s === 'yes' || s === '예' || s === '할부' || s === 'o';
+  }
+  function parseIntCell(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'number' && isFinite(v)) return Math.round(v);
+    var m = String(v).match(/\d+/);
+    if (!m) return null;
+    var n = Number(m[0]);
+    return isFinite(n) ? n : null;
+  }
+  function parseDecimalCell(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'number' && isFinite(v)) return v;
+    var n = Number(String(v).replace(/[^\d.\-]/g, ''));
+    return isFinite(n) ? n : null;
+  }
+  function splitTagsCommaOnly(s) {
+    // 함쓰가계부 '태그' 컬럼: 쉼표(,) 구분만 사용. 값 안의 '#'/'/'는 태그 일부로 보존.
+    var out = [];
+    String(s == null ? '' : s).split(',').forEach(function (x) {
+      var t = x.trim();
+      if (t && out.indexOf(t) < 0) out.push(t);
+    });
+    return out;
+  }
+  function parseTimeCell(v) {
+    if (v == null || v === '') return null;
+    if (v instanceof Date) return pad2(v.getHours()) + ':' + pad2(v.getMinutes());
+    if (typeof v === 'number' && isFinite(v)) {
+      var frac = v - Math.floor(v);
+      var mins = Math.round(frac * 1440) % 1440;
+      return pad2(Math.floor(mins / 60)) + ':' + pad2(mins % 60);
+    }
+    var m = String(v).match(/(\d{1,2}):(\d{2})/);
+    if (m) return pad2(Number(m[1])) + ':' + pad2(Number(m[2]));
+    return null;
+  }
+  function parseDateCell(v) {
+    if (v == null || v === '') return null;
+    if (v instanceof Date && !isNaN(v.getTime())) {
+      var hv = v.getHours(), mv = v.getMinutes();
+      return { date: v.getFullYear() + '-' + pad2(v.getMonth() + 1) + '-' + pad2(v.getDate()), time: (hv || mv) ? pad2(hv) + ':' + pad2(mv) : null };
+    }
+    if (typeof v === 'number' && isFinite(v) && v > 20000 && v < 80000) {
+      // Excel 시리얼 날짜 (1900 체계)
+      if (typeof XLSX !== 'undefined' && XLSX.SSF && XLSX.SSF.parse_date_code) {
+        var p = XLSX.SSF.parse_date_code(v);
+        if (p && p.y) return { date: p.y + '-' + pad2(p.m) + '-' + pad2(p.d), time: (p.H || p.M) ? pad2(p.H || 0) + ':' + pad2(p.M || 0) : null };
+      }
+      var d = new Date(Date.UTC(1899, 11, 30) + Math.round(v * 86400000));
+      return { date: d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()), time: null };
+    }
+    var s = String(v).trim();
+    // 함쓰가계부: 문자열 YYYYMMDD 8자리 (예: '20240305')
+    var m8 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (m8) {
+      var mo8 = Number(m8[2]), dd8 = Number(m8[3]);
+      if (mo8 < 1 || mo8 > 12 || dd8 < 1 || dd8 > 31) return null;
+      return { date: m8[1] + '-' + pad2(mo8) + '-' + pad2(dd8), time: null };
+    }
+    var m = s.match(/(\d{4})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?(?:[ T]+(\d{1,2}):(\d{2}))?/);
+    if (m) {
+      var mo = Number(m[2]), dd = Number(m[3]);
+      if (mo < 1 || mo > 12 || dd < 1 || dd > 31) return null;
+      return { date: m[1] + '-' + pad2(mo) + '-' + pad2(dd), time: m[4] ? pad2(Number(m[4])) + ':' + pad2(Number(m[5])) : null };
+    }
+    return null;
+  }
+  function inferSavings(parent, name) {
+    return /저축|적금|청약|연금|종신/.test(String(parent || '') + ' ' + String(name || ''));
+  }
+  function findCategoryByNames(parent, name) {
+    var pK = normKey(parent), nK = normKey(name);
+    var exact = store.categories.filter(function (c) { return normKey(c.parent) === pK && normKey(c.name) === nK; })[0];
+    if (exact) return exact;
+    if (!pK) {
+      var byName = store.categories.filter(function (c) { return normKey(c.name) === nK; });
+      if (byName.length === 1) return byName[0];
+    }
+    return null;
+  }
+  function findAssetByName(name) {
+    var k = normKey(name);
+    if (!k) return null;
+    return store.assets.filter(function (a) { return normKey(a.name) === k; })[0] || null;
+  }
+  function findCardByName(name) {
+    var k = normKey(name);
+    if (!k) return null;
+    var byName = store.cards.filter(function (c) { return normKey(c.name) === k; })[0];
+    if (byName) return byName;
+    var byIssuer = store.cards.filter(function (c) { return normKey(c.issuer) === k || normKey(c.name).indexOf(k) >= 0; });
+    return byIssuer.length === 1 ? byIssuer[0] : null;
+  }
+
+  function openImportModal() {
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal wide" role="dialog" aria-modal="true">' +
+      modalHead('Excel 복원 / 가져오기') +
+      '<div class="stack">' +
+        '<div class="field"><label for="importFile">Excel 파일 선택 (.xlsx / .xls / .csv)</label><input type="file" id="importFile" class="input" accept=".xlsx,.xls,.csv"></div>' +
+        '<div class="form-grid two">' +
+          '<div class="field"><label for="impDefaultBook">기본 가계부 (파일에 가계부 값이 없거나 모를 때)</label><select class="select" id="impDefaultBook">' + bookOptionsHtml(ui.bookId) + '</select></div>' +
+          '<div class="field"><label>옵션</label><div class="stack" style="gap:4px">' +
+            '<label class="row small" style="cursor:pointer"><input type="checkbox" id="impAutoCreate" checked> 미등록 분류·자산·카드 자동 생성</label>' +
+            '<label class="row small" style="cursor:pointer"><input type="checkbox" id="impKeepDup"> 파일 내 완전 중복도 모두 반영(기본: 건너뜀)</label>' +
+          '</div></div>' +
+        '</div>' +
+        '<div id="impPreviewArea"><div class="alert info">파일을 선택하면 컬럼을 자동으로 매핑하고, 중복·오류를 검사한 미리보기를 보여줍니다. (파일은 브라우저 안에서만 처리됩니다)</div></div>' +
+      '</div>' +
+      '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">닫기</button><button type="button" class="btn primary" id="impApplyBtn" data-action="import-apply" disabled>일괄 반영</button></div>' +
+    '</div></div>';
+    importPreview = null;
+    openModal(h);
+    var fileEl = byId('importFile');
+    if (fileEl) fileEl.addEventListener('change', function () {
+      var f = fileEl.files && fileEl.files[0];
+      if (f) handleImportFile(f);
+    });
+  }
+
+  function handleImportFile(file) {
+    if (typeof XLSX === 'undefined') { toast('SheetJS 를 불러오지 못했습니다', 'err'); return; }
+    var area = byId('impPreviewArea');
+    if (area) area.innerHTML = '<div class="alert info">📄 ' + esc(file.name) + ' 읽는 중…</div>';
+    var reader = new FileReader();
+    reader.onerror = function () { if (area) area.innerHTML = '<div class="alert err">파일을 읽지 못했습니다.</div>'; };
+    reader.onload = function (ev) {
+      try {
+        var data = new Uint8Array(ev.target.result);
+        var wb = XLSX.read(data, { type: 'array', cellDates: true });
+        if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('시트가 없는 파일입니다');
+        // 시트 선택: 자체 백업 '거래내역' → 실제 함쓰 '함쓰가계부' → 첫 시트
+        var sheetName = wb.SheetNames[0];
+        var preferredSheets = ['거래내역', '함쓰가계부'];
+        for (var ps = 0; ps < preferredSheets.length; ps++) {
+          if (wb.SheetNames.indexOf(preferredSheets[ps]) >= 0) { sheetName = preferredSheets[ps]; break; }
+        }
+        var ws = wb.Sheets[sheetName];
+        var rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
+        if (!rows.length) throw new Error('시트가 비어 있습니다');
+
+        // 헤더 행 찾기: 상위 10행 중 매핑되는 열이 가장 많은 행
+        var bestRow = 0, bestMap = null, bestCount = 0, bestFormat = 'generic';
+        for (var r = 0; r < Math.min(10, rows.length); r++) {
+          var hs = isHansseuHeader(rows[r]);
+          var mp = hs ? detectHansseuMapping(rows[r]) : detectImportMapping(rows[r]);
+          var cnt = Object.keys(mp).length;
+          if (cnt > bestCount) { bestCount = cnt; bestRow = r; bestMap = mp; bestFormat = hs ? 'hansseu' : 'generic'; }
+        }
+        if (bestCount < 2) {
+          if (area) area.innerHTML = '<div class="alert err">헤더 행을 찾지 못했어요. 첫 행에 날짜·구분·금액 같은 열 이름이 있어야 합니다.</div>';
+          return;
+        }
+        var headers = rows[bestRow].map(function (h) { return String(h == null ? '' : h).trim(); });
+        var format = bestFormat;
+        if (format !== 'hansseu' && headers.indexOf('가계부') >= 0 && headers.indexOf('날짜') >= 0 && headers.indexOf('금액') >= 0 && headers.indexOf('id') >= 0) format = 'backup';
+
+        importPreview = {
+          fileName: file.name, sheetName: sheetName, format: format, headers: headers, mapping: bestMap, headerRow: bestRow,
+          dataRows: rows.slice(bestRow + 1), rows: [], options: { autoCreate: true, keepDuplicatesInFile: false }
+        };
+        parseImportRows();
+        reclassifyImport();
+        renderImportPreview();
+      } catch (err) {
+        if (area) area.innerHTML = '<div class="alert err">파일 처리 실패: ' + esc(err && err.message ? err.message : err) + '</div>';
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function parseImportRows() {
+    var p = importPreview;
+    var m = p.mapping;
+    var rows = [];
+    p.dataRows.forEach(function (rawRow, idx) {
+      if (!rawRow || !rawRow.length) return;
+      var nonEmpty = rawRow.some(function (c) { return c !== '' && c != null; });
+      if (!nonEmpty) return;
+      function cell(field) { return m[field] != null ? rawRow[m[field]] : ''; }
+      var row = { rowNo: p.headerRow + 2 + idx, baseError: null };
+      // 날짜/시간
+      var dateCell = cell('date');
+      var dt = parseDateCell(dateCell);
+      var timeCell = cell('time');
+      var tTime = parseTimeCell(timeCell);
+      if (dt) { row.date = dt.date; row.time = tTime || dt.time || null; }
+      else { row.date = ''; row.time = null; row.baseError = '날짜 형식 오류'; }
+      // 시간 셀이 문자열에 포함 안 된 경우 재시도
+      if (row.date && !row.time && timeCell !== '' && timeCell != null) {
+        var tt = parseTimeCell(timeCell); if (tt) row.time = tt;
+      }
+      // 구분
+      var kindRaw = cell('kind');
+      row.kind = parseKindCell(kindRaw);
+      // 구분 셀이 비어 있으면 음수 금액 → 지출로 추정
+      if (!row.kind && (kindRaw === '' || kindRaw == null) && typeof cell('amount') === 'number' && cell('amount') < 0) row.kind = 'expense';
+      if (!row.kind && !row.baseError) row.baseError = '구분을 알 수 없음';
+      // 금액
+      row.amount = parseAmountCell(cell('amount'));
+      if (!row.amount && !row.baseError) row.baseError = '금액 없음/0';
+      // 분류
+      var parent = String(cell('parent') || '').trim();
+      var child = String(cell('child') || '').trim();
+      var catRaw = String(cell('category') || '').trim();
+      if (!parent && !child && catRaw) {
+        if (/[\/>›]/.test(catRaw)) {
+          var parts = catRaw.split(/\s*[\/>›]\s*/);
+          parent = parts[0]; child = parts.slice(1).join(' ').trim();
+        } else {
+          child = catRaw;
+        }
+      }
+      if (parent && !child) child = parent;
+      if (!parent && child) parent = '미분류';
+      row.catParent = parent; row.catName = child;
+      // 자산 / 카드 / 결제수단
+      var assetName = '', cardName = '', toAssetName = '';
+      if (p.format === 'hansseu') {
+        // 실제 함쓰가계부: 출금자산/입금자산(+유형). 유형에 '카드'가 있거나 카드 목록에 있으면 카드로 본다.
+        var outType = String(cell('outAssetType') || '').trim();
+        var outName = String(cell('outAsset') || '').trim();
+        var inType = String(cell('inAssetType') || '').trim();
+        var inName = String(cell('inAsset') || '').trim();
+        var looksCard = function (typeStr, nameStr) {
+          if (/카드|card|credit|debit|체크|신용/i.test(typeStr)) return true;
+          if (!typeStr && nameStr && findCardByName(nameStr)) return true;
+          return false;
+        };
+        if (row.kind === 'income') {
+          if (inName) { if (looksCard(inType, inName)) cardName = inName; else assetName = inName; }
+        } else if (row.kind === 'transfer') {
+          if (outName) { if (looksCard(outType, outName)) cardName = outName; else assetName = outName; }
+          if (inName) toAssetName = inName;
+        } else {
+          if (outName) { if (looksCard(outType, outName)) cardName = outName; else assetName = outName; }
+        }
+        row.assetType = row.kind === 'income' ? inType : outType;
+        row.toAssetType = row.kind === 'transfer' ? inType : '';
+        row.baseCurrency = String(cell('baseCurrency') || '').trim();
+        row.subCurrency = String(cell('subCurrency') || '').trim();
+        row.subRate = parseDecimalCell(cell('subRate'));
+        row.subAmount = parseDecimalCell(cell('subAmount'));
+        row.installmentFlag = parseBoolCell(cell('installmentFlag'));
+        row.installmentMonths = parseIntCell(cell('installmentMonths'));
+        row.installmentTotalMonths = parseIntCell(cell('installmentTotalMonths'));
+        row.registrant = String(cell('registrant') || '').trim();
+        if (row.installmentFlag || row.installmentMonths) {
+          var im = row.installmentMonths || row.installmentTotalMonths;
+          var it = row.installmentTotalMonths || row.installmentMonths;
+          row.installmentLabel = '할부' + (im ? ' ' + im + (it && it !== im ? '/' + it : '') + '개월' : '');
+        }
+      } else {
+        assetName = String(cell('asset') || '').trim();
+        cardName = String(cell('card') || '').trim();
+        var payment = String(cell('payment') || '').trim();
+        if (!cardName && !assetName && payment) {
+          var c0 = findCardByName(payment);
+          if (c0) cardName = payment; else assetName = payment;
+        }
+      }
+      row.assetName = assetName; row.cardName = cardName; row.toAssetName = toAssetName;
+      row.bookName = String(cell('book') || '').trim();
+      row.bookId = row.bookName ? (store.books.filter(function (b) { return b.name === row.bookName || normKey(b.name) === normKey(row.bookName); })[0] || null) : null;
+      if (row.bookId) row.bookId = row.bookId.id;
+      row.merchant = String(cell('merchant') || '').trim();
+      row.memo = String(cell('memo') || '').trim();
+      row.tags = p.format === 'hansseu' ? splitTagsCommaOnly(cell('tags')) : splitTags(cell('tags'));
+      if (row.baseError) { row.status = 'error'; row.reason = row.baseError; row.include = false; }
+      rows.push(row);
+    });
+    p.rows = rows;
+  }
+
+  function reclassifyImport() {
+    var p = importPreview;
+    if (!p) return;
+    var autoEl = byId('impAutoCreate');
+    var keepEl = byId('impKeepDup');
+    var bookEl = byId('impDefaultBook');
+    p.options.autoCreate = autoEl ? autoEl.checked : true;
+    p.options.keepDuplicatesInFile = keepEl ? keepEl.checked : false;
+    p.options.defaultBookId = bookEl ? bookEl.value : ui.bookId;
+
+    // 기존 해시 / 유사 중복 키
+    var existingHash = {};
+    var existingSoft = {};
+    store.transactions.forEach(function (t) {
+      if (t.ingestHash) existingHash[t.ingestHash] = t.id;
+      existingSoft[softKey(t.date, t.amount, t.kind, t.merchant)] = t.id;
+    });
+    var seenHash = {};
+    var plan = { categories: {}, assets: {}, cards: {} };
+
+    p.rows.forEach(function (r) {
+      r.status = 'new'; r.reason = ''; r.categoryId = null; r.assetId = null; r.toAssetId = null; r.cardId = null;
+      r.willCreateCategory = null; r.willCreateAsset = null; r.willCreateToAsset = null; r.willCreateCard = null;
+
+      if (r.baseError) { r.status = 'error'; r.reason = r.baseError; r.include = false; return; }
+
+      // 분류 매칭
+      if (r.catName) {
+        var c = findCategoryByNames(r.catParent, r.catName);
+        if (c) r.categoryId = c.id;
+        else if (p.options.autoCreate) {
+          var ck = normKey(r.catParent) + '|' + normKey(r.catName);
+          r.willCreateCategory = { parent: r.catParent || '미분류', name: r.catName, key: ck };
+          plan.categories[ck] = true;
+        } else {
+          r.status = 'error'; r.reason = '미등록 분류: ' + r.catParent + ' · ' + r.catName; r.include = false; return;
+        }
+      }
+      // 자산 매칭
+      if (r.assetName) {
+        var a = findAssetByName(r.assetName);
+        if (a) r.assetId = a.id;
+        else if (p.options.autoCreate) {
+          var ak = normKey(r.assetName);
+          r.willCreateAsset = { name: r.assetName, key: ak };
+          plan.assets[ak] = true;
+        } else {
+          r.status = 'error'; r.reason = '미등록 자산: ' + r.assetName; r.include = false; return;
+        }
+      }
+      // 카드 매칭
+      if (r.cardName) {
+        var cd = findCardByName(r.cardName);
+        if (cd) r.cardId = cd.id;
+        else if (p.options.autoCreate) {
+          var cdk = normKey(r.cardName);
+          r.willCreateCard = { name: r.cardName, key: cdk };
+          plan.cards[cdk] = true;
+        } else {
+          r.status = 'error'; r.reason = '미등록 카드: ' + r.cardName; r.include = false; return;
+        }
+      }
+      // 이체 도착 자산(함쓰가계부 입금자산)
+      if (r.toAssetName) {
+        var ta = findAssetByName(r.toAssetName);
+        if (ta) r.toAssetId = ta.id;
+        else if (p.options.autoCreate) {
+          var tak = normKey(r.toAssetName);
+          r.willCreateToAsset = { name: r.toAssetName, key: tak };
+          plan.assets[tak] = true;
+        } else {
+          r.status = 'error'; r.reason = '미등록 자산: ' + r.toAssetName; r.include = false; return;
+        }
+      }
+      if (r.kind === 'transfer' && r.assetId && r.toAssetId && r.assetId === r.toAssetId) {
+        r.status = 'error'; r.reason = '이체 출금·입금 자산이 같음'; r.include = false; return;
+      }
+
+      var effBook = r.bookId || p.options.defaultBookId;
+      r.effectiveBookId = effBook;
+      r.ingestHash = excelIngestHash(effBook, r);
+
+      if (existingHash[r.ingestHash]) { r.status = 'duplicate'; r.reason = '이미 있는 내역 (해시 일치)'; r.include = false; return; }
+      if (seenHash[r.ingestHash]) {
+        if (!p.options.keepDuplicatesInFile) { r.status = 'duplicate'; r.reason = '파일 안 중복 행'; r.include = false; return; }
+      }
+      seenHash[r.ingestHash] = true;
+
+      var sk = softKey(r.date, r.amount, r.kind, r.merchant);
+      if (existingSoft[sk]) {
+        r.status = 'soft'; r.reason = '중복 의심 (같은 날짜·금액·구분이 이미 있음)';
+        r.include = (r.userInclude === true);
+        return;
+      }
+      r.status = 'new';
+      r.include = (r.userInclude !== false);
+    });
+    // 요약 재계산
+    p.summary = {
+      total: p.rows.length,
+      allNew: p.rows.filter(function (r) { return r.status === 'new'; }).length,
+      soft: p.rows.filter(function (r) { return r.status === 'soft'; }).length,
+      duplicate: p.rows.filter(function (r) { return r.status === 'duplicate'; }).length,
+      error: p.rows.filter(function (r) { return r.status === 'error'; }).length,
+      included: p.rows.filter(function (r) { return r.include && (r.status === 'new' || r.status === 'soft'); }).length,
+      newCats: Object.keys(plan.categories).length,
+      newAssets: Object.keys(plan.assets).length,
+      newCards: Object.keys(plan.cards).length
+    };
+  }
+
+  function softKey(date, amount, kind, merchant) {
+    return date + '|' + amount + '|' + kind + '|' + normKey(merchant || '');
+  }
+  function excelIngestHash(bookId, r) {
+    var s = 'excel|' + bookId + '|' + r.date + '|' + (r.time || '') + '|' + r.kind + '|' + r.amount + '|' + normKey(r.merchant || '') + '|' + normKey(r.memo || '');
+    return SmsJs.sha256Hex ? SmsJs.sha256Hex(s) : simpleHash(s);
+  }
+  function simpleHash(s) {
+    var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return ('00000000' + (h2 >>> 0).toString(16)).slice(-8) + ('00000000' + (h1 >>> 0).toString(16)).slice(-8);
+  }
+
+  function renderImportPreview() {
+    var area = byId('impPreviewArea');
+    var btn = byId('impApplyBtn');
+    if (!area || !importPreview) return;
+    var p = importPreview;
+    var s = p.summary || {};
+    var h = '';
+    h += '<div class="alert ' + (s.error > 0 ? 'warn' : 'info') + '">' +
+      '📄 <b>' + esc(p.fileName) + '</b> · 시트 <b>' + esc(p.sheetName) + '</b>' + (p.format === 'backup' ? ' · <span class="badge accent">자체 백업 형식</span>' : p.format === 'hansseu' ? ' · <span class="badge accent">함쓰가계부 20컬럼</span>' : ' · <span class="badge">일반 형식</span>') +
+      '<div class="mt8 small">전체 <b>' + s.total + '</b>행 · 신규 <b class="okc">' + s.allNew + '</b> · 중복 의심 <b class="warnc">' + s.soft + '</b> · 중복 <b>' + s.duplicate + '</b> · 오류 <b class="exp">' + s.error + '</b> · <b>반영 대상 ' + s.included + '행</b></div>' +
+      '<div class="small muted mt4">자동 생성 예정: 분류 ' + s.newCats + ' · 자산 ' + s.newAssets + ' · 카드 ' + s.newCards + '</div>' +
+    '</div>';
+
+    // 컬럼 매핑 요약
+    var mapParts = [];
+    var labels = { date: '날짜', time: '시간', kind: '구분', amount: '금액', parent: '분류그룹(대분류)', child: '분류(소분류)', category: '분류(단일)', asset: '자산', card: '카드', payment: '결제수단', book: '가계부', merchant: '내용/가맹점', memo: '메모', tags: '태그', baseCurrency: '기본통화', subCurrency: '보조통화', subRate: '보조통화환율', subAmount: '보조통화금액', outAssetType: '출금자산유형', outAsset: '출금자산', inAssetType: '입금자산유형', inAsset: '입금자산', installmentFlag: '할부여부', installmentMonths: '할부개월', installmentTotalMonths: '할부총개월', registrant: '등록자' };
+    Object.keys(labels).forEach(function (f) {
+      if (p.mapping[f] != null) mapParts.push('<span class="tag blue">' + labels[f] + ' ← ' + esc(p.headers[p.mapping[f]]) + '</span>');
+    });
+    h += '<div class="small ink2 mt8 mb8">컬럼 매핑: ' + (mapParts.join(' ') || '없음') + ((p.mapping.date == null || p.mapping.kind == null || p.mapping.amount == null) ? ' <span class="exp bold">⚠️ 필수 열(날짜·구분·금액) 중 빠진 것이 있습니다</span>' : '') + '</div>';
+
+    // 미리보기 테이블 (최대 80행)
+    var show = p.rows.slice(0, 80);
+    h += '<div class="preview-scroll"><table class="preview-table"><thead><tr><th>포함</th><th>행</th><th>처리</th><th>날짜</th><th>구분</th><th class="num">금액</th><th>분류</th><th>가맹점</th><th>카드/자산</th><th>메모·태그</th><th>가계부</th></tr></thead><tbody>';
+    show.forEach(function (r, idx) {
+      var canToggle = r.status === 'new' || r.status === 'soft';
+      var badge = r.status === 'new' ? '<span class="badge ok">신규</span>' : r.status === 'soft' ? '<span class="badge warn">의심</span>' : r.status === 'duplicate' ? '<span class="badge">중복</span>' : '<span class="badge expense">오류</span>';
+      var reason = r.reason ? ' <span class="small muted">' + esc(r.reason) + '</span>' : '';
+      var catTxt = r.catName ? ((r.catParent && r.catParent !== '미분류' ? r.catParent + ' · ' : '') + r.catName + (r.willCreateCategory ? ' (생성)' : '')) : '-';
+      var payTxt = r.cardName ? r.cardName + (r.willCreateCard ? ' (생성)' : '') : r.assetName ? r.assetName + (r.willCreateAsset ? ' (생성)' : '') : '-';
+      if (r.kind === 'transfer') payTxt = (r.assetName || '-') + ' → ' + (r.toAssetName ? r.toAssetName + (r.willCreateToAsset ? ' (생성)' : '') : '?');
+      var noteParts = [];
+      if (r.memo) noteParts.push(r.memo);
+      if (r.tags && r.tags.length) noteParts.push(r.tags.map(function (t) { return '#' + t; }).join(' '));
+      if (r.installmentLabel) noteParts.push(r.installmentLabel);
+      if (r.subCurrency && !/^KRW$/i.test(r.subCurrency)) noteParts.push('외화 ' + r.subCurrency + (r.subAmount != null ? ' ' + r.subAmount : '') + (r.subRate != null ? ' × ' + r.subRate : ''));
+      if (r.registrant) noteParts.push('등록자 ' + r.registrant);
+      var noteTxt = noteParts.join(' · ');
+      h += '<tr class="' + (r.include ? '' : 'excluded') + '" data-import-row="' + idx + '">' +
+        '<td>' + (canToggle ? '<input type="checkbox" data-import-toggle="' + idx + '"' + (r.include ? ' checked' : '') + ' aria-label="포함">' : '') + '</td>' +
+        '<td>' + r.rowNo + '</td>' +
+        '<td>' + badge + reason + '</td>' +
+        '<td>' + esc(r.date || '-') + (r.time ? ' ' + esc(r.time) : '') + '</td>' +
+        '<td>' + esc(KIND_LABEL[r.kind] || r.kind || '-') + '</td>' +
+        '<td class="num">' + (r.amount ? fmtNum(r.amount) : '-') + '</td>' +
+        '<td>' + esc(catTxt) + '</td>' +
+        '<td>' + esc(r.merchant || '-') + '</td>' +
+        '<td>' + esc(payTxt) + '</td>' +
+        '<td class="small">' + esc(noteTxt || '-') + '</td>' +
+        '<td>' + esc(r.effectiveBookId ? bookName(r.effectiveBookId) : '-') + '</td>' +
+      '</tr>';
+    });
+    h += '</tbody></table></div>';
+    if (p.rows.length > show.length) h += '<div class="note mt4">미리보기는 앞 80행만 표시합니다 (전체 ' + p.rows.length + '행은 모두 검사·반영됩니다).</div>';
+    area.innerHTML = h;
+    if (btn) btn.disabled = !(s.included > 0);
+  }
+
+  async function applyImport() {
+    var p = importPreview;
+    if (!p) return;
+    reclassifyImport();
+    var included = p.rows.filter(function (r) { return r.include && (r.status === 'new' || r.status === 'soft'); });
+    if (!included.length) { toast('반영할 행이 없습니다', 'err'); return; }
+    if (p.mapping.date == null || p.mapping.kind == null || p.mapping.amount == null) { toast('필수 열(날짜·구분·금액)이 매핑되지 않았습니다', 'err'); return; }
+    var autoCreate = p.options.autoCreate;
+    var batchId = uid('batch');
+    var created = { categories: 0, assets: 0, cards: 0 };
+    var catCache = {}, assetCache = {}, cardCache = {};
+    var inserted = 0;
+    included.forEach(function (r) {
+      var bookId = r.bookId || p.options.defaultBookId || ui.bookId;
+      // 분류
+      var categoryId = r.categoryId;
+      if (!categoryId && r.catName && autoCreate) {
+        var ck = normKey(r.catParent) + '|' + normKey(r.catName);
+        if (catCache[ck]) categoryId = catCache[ck];
+        else {
+          var ex = findCategoryByNames(r.catParent, r.catName);
+          if (ex) categoryId = ex.id;
+          else {
+            var parentName = r.catParent || '미분류';
+            var nc = { id: uid('cat'), bookId: null, parent: parentName, name: r.catName, kind: r.kind === 'income' ? 'income' : 'expense', savings: inferSavings(parentName, r.catName), sortOrder: 900, active: true };
+            store.categories.push(nc); categoryId = nc.id; created.categories += 1;
+          }
+          catCache[ck] = categoryId;
+        }
+      }
+      // 자산
+      var assetId = r.assetId;
+      if (!assetId && r.assetName && autoCreate) {
+        var ak = normKey(r.assetName);
+        if (assetCache[ak]) assetId = assetCache[ak];
+        else {
+          var ea = findAssetByName(r.assetName);
+          if (ea) assetId = ea.id;
+          else {
+            var na = { id: uid('as'), name: r.assetName, type: /현금/.test(r.assetName) ? 'cash' : /적금|예금/.test(r.assetName) ? 'savings' : 'bank_account', institution: '', accountMasked: '', initialBalance: 0, memo: 'Excel 가져오기로 생성' };
+            store.assets.push(na); assetId = na.id; created.assets += 1;
+          }
+          assetCache[ak] = assetId;
+        }
+      }
+      // 이체 도착 자산
+      var toAssetId = r.toAssetId;
+      if (!toAssetId && r.toAssetName && autoCreate) {
+        var tak = normKey(r.toAssetName);
+        if (assetCache[tak]) toAssetId = assetCache[tak];
+        else {
+          var eta = findAssetByName(r.toAssetName);
+          if (eta) toAssetId = eta.id;
+          else {
+            var nta = { id: uid('as'), name: r.toAssetName, type: /현금/.test(r.toAssetName) ? 'cash' : /적금|예금/.test(r.toAssetName) ? 'savings' : 'bank_account', institution: '', accountMasked: '', initialBalance: 0, memo: 'Excel 가져오기로 생성' };
+            store.assets.push(nta); toAssetId = nta.id; created.assets += 1;
+          }
+          assetCache[tak] = toAssetId;
+        }
+      }
+      // 카드
+      var cardId = r.cardId;
+      if (!cardId && r.cardName && autoCreate) {
+        var cdk = normKey(r.cardName);
+        if (cardCache[cdk]) cardId = cardCache[cdk];
+        else {
+          var ec = findCardByName(r.cardName);
+          if (ec) cardId = ec.id;
+          else {
+            var issuer = ISSUERS.filter(function (x) { return x !== '기타' && r.cardName.indexOf(x.replace('페이', '')) >= 0; })[0] || '기타';
+            var ncd = { id: uid('cd'), name: r.cardName, issuer: issuer, type: 'credit', last4: null, defaultBookId: bookId, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: false, settlementAssetId: null, settlementDay: null, color: '#475569', memo: 'Excel 가져오기로 생성' };
+            store.cards.push(ncd); cardId = ncd.id; created.cards += 1;
+          }
+          cardCache[cdk] = cardId;
+        }
+      }
+      var cardObj = cardId ? store.cards.filter(function (c) { return c.id === cardId; })[0] : null;
+      var isInstant = !!(cardObj && (cardObj.instant === true || cardObj.is_instant_settlement === true));
+      var t = {
+        id: uid('tx'),
+        bookId: bookId, date: r.date, time: r.time || null, kind: r.kind, amount: r.amount,
+        categoryId: categoryId || null, assetId: assetId || null, toAssetId: r.kind === 'transfer' ? (toAssetId || null) : null, cardId: cardId || null,
+        merchant: r.merchant || '', memo: r.memo || '', tags: r.tags || [],
+        instant: isInstant, settlementStatus: isInstant ? 'unsettled' : 'none', settledDate: null,
+        installmentLabel: r.installmentLabel || null,
+        subCurrency: r.subCurrency || null, subRate: r.subRate == null ? null : r.subRate, subAmount: r.subAmount == null ? null : r.subAmount,
+        registrant: r.registrant || null,
+        recurringRuleId: null, source: 'excel_import', ingestHash: r.ingestHash || null, rawSms: null,
+        importBatchId: batchId, createdAt: new Date().toISOString()
+      };
+      store.transactions.push(t);
+      inserted += 1;
+    });
+    var batch = {
+      id: batchId, fileName: p.fileName, source: p.format === 'backup' ? 'couple_ledger_backup' : 'hansseu_excel',
+      at: new Date().toISOString(), rowCount: p.rows.length, inserted: inserted, skipped: p.rows.length - inserted, created: created
+    };
+    store.importBatches = store.importBatches || [];
+    store.importBatches.push(batch);
+    var pSync = persist();
+    importPreview = null;
+    closeModal();
+    ui.view = 'settings';
+    ui.settingsTab = 'excel';
+    renderApp();
+    window.scrollTo(0, 0);
+    if (isSupabaseSession()) {
+      toast('Supabase DB에 ' + inserted + '건 반영 중…', 'ok');
+      await pSync;
+      // 동기화 실패 시 scheduleSupabaseSync 가 DB 기준으로 되돌리므로 batch 가 사라진다.
+      var stillThere = (store.importBatches || []).some(function (b) { return b.id === batchId; });
+      if (!stillThere) return;
+    }
+    toast('Excel에서 ' + inserted + '건을 반영했습니다 (건너뜀 ' + (batch.rowCount - inserted) + '건)', 'ok');
+  }
+
+  async function rollbackImportConfirm(batchId) {
+    var batch = (store.importBatches || []).filter(function (b) { return b.id === batchId; })[0];
+    if (!batch) { closeModal(); return; }
+    if (isSupabaseSession()) {
+      try {
+        // 실제 DB: import_batch_id 기준으로 거래를 먼저 삭제한 뒤 배치 기록을 삭제한다.
+        var res1 = await supaFetch('/rest/v1/ledger_transactions?import_batch_id=eq.' + encodeURIComponent(batchId), { method: 'DELETE' });
+        if (!res1.ok) throw await supaJson(res1, 'rollback transactions').catch(function (e) { throw e; });
+        var res2 = await supaFetch('/rest/v1/ledger_import_batches?id=eq.' + encodeURIComponent(batchId), { method: 'DELETE' });
+        if (!res2.ok) await supaJson(res2, 'rollback batch');
+      } catch (e) {
+        if (e && e.auth) return;
+        console.error('rollback failed:', e);
+        toast('되돌리기 실패: ' + friendlyDbError(e), 'err');
+        return;
+      }
+      var beforeDb = store.transactions.length;
+      store.transactions = store.transactions.filter(function (t) { return t.importBatchId !== batchId; });
+      var removedDb = beforeDb - store.transactions.length;
+      store.importBatches = store.importBatches.filter(function (b) { return b.id !== batchId; });
+      lastSynced = snapshotStore(store);
+      SYNC_STATE.lastSyncAt = Date.now();
+      closeModal(); renderApp();
+      toast(removedDb + '건을 되돌렸습니다', 'ok');
+      return;
+    }
+    var before = store.transactions.length;
+    store.transactions = store.transactions.filter(function (t) { return t.importBatchId !== batchId; });
+    var removed = before - store.transactions.length;
+    store.importBatches = store.importBatches.filter(function (b) { return b.id !== batchId; });
+    persist(); closeModal(); renderApp();
+    toast(removed + '건을 되돌렸습니다', 'ok');
+  }
+
+  function rollbackImport(batchId) {
+    var batch = (store.importBatches || []).filter(function (b) { return b.id === batchId; })[0];
+    if (!batch) return;
+    confirmDialog(
+      '가져오기 되돌리기',
+      '<b>' + esc(batch.fileName) + '</b> 로 반영한 <b>' + batch.inserted + '건</b>을 모두 삭제할까요?<br><span class="muted">이 배치(importBatchId)로 들어온 거래만 삭제됩니다.' + (isSupabaseSession() ? ' 실제 DB에서도 삭제됩니다.' : '') + '</span>',
+      '되돌리기',
+      function () { rollbackImportConfirm(batchId); },
+      true
+    );
+  }
+
+  // ===========================================================================
+  // 22. 이벤트 처리
+  // ===========================================================================
+  function handleAction(action, el, ev) {
+    switch (action) {
+      case 'login-tab': ui.loginTab = el.dataset.tab; renderLogin(); break;
+      case 'enter-demo': enterDemo(); break;
+      case 'continue-session': {
+        if (!isSupabaseSession()) { handleAuthExpired('저장된 세션이 없습니다. 다시 로그인해 주세요.'); break; }
+        ui.loginTab = 'supabase';
+        byId('loginRoot').innerHTML = '<div class="login-wrap"><div class="login-card"><div class="login-brand">📒</div><h1>우리 가계부</h1><p class="login-sub">Supabase 데이터를 불러오는 중…</p></div></div>';
+        loadFromSupabase().then(function () { enterApp(); startSyncTimers(); }, function (e) {
+          if (e && e.auth) return;
+          ui.screen = 'login';
+          SYNC_STATE.loginNotice = '데이터를 불러오지 못했습니다: ' + friendlyDbError(e);
+          renderLogin();
+        });
+        break;
+      }
+      case 'logout':
+        confirmDialog('로그아웃', '로그아웃하고 로그인 화면으로 돌아갈까요?<br><span class="muted">' + (isSupabaseSession() ? '실제 DB 데이터는 그대로 유지됩니다.' : '데모 데이터(localStorage)는 그대로 유지됩니다.') + '</span>', '로그아웃', function () { logoutToLogin(); }, true);
+        break;
+      case 'magic-link': supabaseMagicLink(); break;
+      case 'sync-now': {
+        toast('최신 데이터를 확인 중…');
+        refreshFromSupabase({ reason: 'manual', force: true }).then(function () { toast('동기화 완료 · ' + syncStatusLabel(), 'ok'); renderApp(); });
+        break;
+      }
+
+      case 'set-book': ui.bookId = el.dataset.book; ui.cardBoardFilter = 'all'; renderApp(); break;
+      case 'quick-tx': openTxnModal({ date: ui.selectedDate, bookId: ui.bookId }); break;
+      case 'quick-todo': openTodoModal(); break;
+      case 'quick-memo': openMemoModal(); break;
+      case 'todo-toggle': {
+        var td0 = store.todos.filter(function (x) { return x.id === el.dataset.id; })[0];
+        if (td0) { td0.done = !td0.done; td0.doneAt = td0.done ? new Date().toISOString() : null; persist(); renderApp(); }
+        break;
+      }
+      case 'todo-edit': openTodoModal(el.dataset.id); break;
+      case 'todo-delete': {
+        var tdid = el.dataset.id;
+        confirmDialog('할 일 삭제', '이 할 일을 삭제할까요?', '삭제', function () {
+          store.todos = store.todos.filter(function (x) { return x.id !== tdid; });
+          persist(); closeModal(); renderApp(); toast('할 일을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+      case 'memo-edit': openMemoModal(el.dataset.id); break;
+      case 'memo-delete': {
+        var memid = el.dataset.id;
+        confirmDialog('메모 삭제', '이 메모를 삭제할까요?', '삭제', function () {
+          store.memos = store.memos.filter(function (x) { return x.id !== memid; });
+          persist(); closeModal(); renderApp(); toast('메모를 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+      case 'nav': navigate(el.dataset.view); break;
+      case 'open-menu': openMenuSheet(); break;
+
+      case 'month-prev': setMonth(addMonths(ui.month, -1)); break;
+      case 'month-next': setMonth(addMonths(ui.month, 1)); break;
+      case 'month-today': ui.month = monthKeyOf(new Date()); ui.selectedDate = todayYMD(); ui.dailyDate = todayYMD(); renderApp(); break;
+
+      case 'cal-day': {
+        var date = el.dataset.date;
+        if (ui.selectedDate === date) { openTxnModal({ date: date, bookId: ui.bookId }); }
+        else {
+          ui.selectedDate = date;
+          if (date.slice(0, 7) !== ui.month) ui.month = date.slice(0, 7);
+          renderApp();
+        }
+        break;
+      }
+      case 'tx-add-date': openTxnModal({ date: el.dataset.date, bookId: ui.bookId }); break;
+      case 'tx-edit': openTxnModal({ txnId: el.dataset.id }); break;
+      case 'tx-delete': {
+        var tid = el.dataset.id;
+        var tt = txnById(tid);
+        if (!tt) break;
+        confirmDialog('내역 삭제', '<b>' + esc(txnTitle(tt)) + '</b> · ' + fmtWon(tt.amount) + ' (' + esc(tt.date) + ') 내역을 삭제할까요?', '삭제', function () {
+          store.transactions = store.transactions.filter(function (x) { return x.id !== tid; });
+          persist(); closeModal(); renderApp(); toast('삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+      case 'daily-prev': ui.dailyDate = ymd(addDays(parseYMD(ui.dailyDate), -1)); renderApp(); break;
+      case 'daily-next': ui.dailyDate = ymd(addDays(parseYMD(ui.dailyDate), 1)); renderApp(); break;
+      case 'daily-today': ui.dailyDate = todayYMD(); renderApp(); break;
+
+      case 'search-reset': ui.search = { from: '', to: '', q: '', category: '', tag: '', min: '', max: '', scope: 'book' }; renderApp(); break;
+
+      case 'asset-add': openAssetModal(); break;
+      case 'asset-edit': openAssetModal(el.dataset.id); break;
+      case 'asset-delete': {
+        var aid = el.dataset.id;
+        var a = assetById(aid);
+        if (!a) break;
+        if (isSupabaseSession()) {
+          var usedAsTransferTarget = store.transactions.filter(function (t) { return t.kind === 'transfer' && t.toAssetId === aid; });
+          if (usedAsTransferTarget.length) {
+            toast('이체 도착 계좌로 쓰인 내역 ' + usedAsTransferTarget.length + '건이 있어 삭제할 수 없습니다. 해당 내역을 먼저 수정해 주세요.', 'err');
+            break;
+          }
+        }
+        confirmDialog('자산 삭제', '<b>' + esc(a.name) + '</b> 자산을 삭제할까요?<br><span class="muted">이 자산을 쓰는 거래의 자산 표시만 비워집니다.</span>', '삭제', function () {
+          store.assets = store.assets.filter(function (x) { return x.id !== aid; });
+          store.transactions.forEach(function (t) { if (t.assetId === aid) t.assetId = null; if (t.toAssetId === aid) t.toAssetId = null; });
+          store.cards.forEach(function (c) { if (c.settlementAssetId === aid) c.settlementAssetId = null; });
+          persist(); closeModal(); renderApp(); toast('자산을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+
+      case 'settle': {
+        var st = txnById(el.dataset.id);
+        if (st) { st.settlementStatus = 'settled'; st.settledDate = todayYMD(); persist(); renderApp(); toast('정산 완료로 표시했습니다', 'ok'); }
+        break;
+      }
+      case 'unsettle': {
+        var ut = txnById(el.dataset.id);
+        if (ut) { ut.settlementStatus = 'unsettled'; ut.settledDate = null; persist(); renderApp(); toast('정산을 취소했습니다'); }
+        break;
+      }
+      case 'board-filter': ui.cardBoardFilter = el.dataset.card; renderApp(); break;
+      case 'goto-cards-manage': ui.view = 'settings'; ui.settingsTab = 'master'; ui.masterTab = 'cards'; renderApp(); window.scrollTo(0, 0); break;
+
+      case 'budget-add': openBudgetModal(); break;
+      case 'budget-edit': openBudgetModal(el.dataset.id); break;
+      case 'budget-delete': {
+        var bid = el.dataset.id;
+        confirmDialog('예산 삭제', '이 예산 항목을 삭제할까요?', '삭제', function () {
+          store.budgets = store.budgets.filter(function (x) { return x.id !== bid; });
+          persist(); closeModal(); renderApp(); toast('예산을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+
+      case 'stats-toggle': ui.statsIncludeSavings = el.dataset.val === 'include'; renderApp(); break;
+      case 'tag-period': ui.tagPeriod = el.dataset.period; renderApp(); break;
+      case 'tag-search': {
+        ui.search = { from: '', to: '', q: '', category: '', tag: el.dataset.tag, min: '', max: '', scope: 'book' };
+        navigate('search');
+        break;
+      }
+
+      case 'settings-tab': ui.settingsTab = el.dataset.tab; renderApp(); break;
+      case 'master-tab': ui.masterTab = el.dataset.tab; renderApp(); break;
+
+      case 'cat-add': openCategoryModal(); break;
+      case 'cat-edit': openCategoryModal(el.dataset.id); break;
+      case 'cat-toggle-savings': {
+        var c = catById(el.dataset.id);
+        if (c) { c.savings = !c.savings; persist(); renderApp(); toast(c.name + ': 저축·종신보험 ' + (c.savings ? '표시' : '해제'), 'ok'); }
+        break;
+      }
+      case 'cat-delete': {
+        var cid = el.dataset.id;
+        var cc = catById(cid);
+        if (!cc) break;
+        confirmDialog('분류 삭제', '<b>' + esc(cc.parent + ' · ' + cc.name) + '</b> 분류를 삭제할까요?<br><span class="muted">이 분류를 쓰는 거래·고정금액의 분류만 비워지고, 이 분류의 예산 항목은 삭제됩니다.</span>', '삭제', function () {
+          store.categories = store.categories.filter(function (x) { return x.id !== cid; });
+          store.transactions.forEach(function (t) { if (t.categoryId === cid) t.categoryId = null; });
+          store.recurring.forEach(function (r) { if (r.categoryId === cid) r.categoryId = null; });
+          store.budgets = store.budgets.filter(function (b) { return b.categoryId !== cid; });
+          persist(); closeModal(); renderApp(); toast('분류를 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+
+      case 'tag-rename': {
+        var oldTag = el.dataset.tag;
+        openModal(
+          '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet">' + modalHead('태그 이름 바꾸기') +
+          '<form data-form="tag-rename" data-old="' + esc(oldTag) + '"><div class="field"><label>새 태그 이름</label><input class="input" name="newTag" required value="' + esc(oldTag) + '"></div>' +
+          '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">바꾸기</button></div></form></div></div>'
+        );
+        break;
+      }
+      case 'tag-delete': {
+        var delTag = el.dataset.tag;
+        confirmDialog('태그 삭제', '<b>#' + esc(delTag) + '</b> 태그를 모든 내역에서 뗄까요?', '삭제', function () {
+          store.transactions.forEach(function (t) { if (t.tags && t.tags.length) t.tags = t.tags.filter(function (x) { return x !== delTag; }); });
+          persist(); closeModal(); renderApp(); toast('태그를 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+
+      case 'card-add': openCardModal(); break;
+      case 'card-edit': openCardModal(el.dataset.id); break;
+      case 'card-delete': {
+        var cdid = el.dataset.id;
+        var cd0 = cardById(cdid);
+        if (!cd0) break;
+        confirmDialog('카드 삭제', '<b>' + esc(cd0.name) + '</b> 카드를 삭제할까요?<br><span class="muted">이 카드를 쓰는 거래의 카드 연결만 비워집니다.</span>', '삭제', function () {
+          store.cards = store.cards.filter(function (x) { return x.id !== cdid; });
+          store.transactions.forEach(function (t) { if (t.cardId === cdid) { t.cardId = null; t.instant = false; t.settlementStatus = 'none'; t.settledDate = null; } });
+          store.recurring.forEach(function (r) { if (r.cardId === cdid) r.cardId = null; });
+          persist(); closeModal(); renderApp(); toast('카드를 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+
+      case 'rec-add': openRecurringModal(); break;
+      case 'rec-edit': openRecurringModal(el.dataset.id); break;
+      case 'rec-toggle': {
+        var r0 = store.recurring.filter(function (x) { return x.id === el.dataset.id; })[0];
+        if (r0) { r0.active = !r0.active; persist(); renderApp(); toast(r0.name + (r0.active ? ' 재개' : ' 중지')); }
+        break;
+      }
+      case 'rec-delete': {
+        var rid = el.dataset.id;
+        confirmDialog('고정 금액 삭제', '이 고정 금액 규칙을 삭제할까요? (이미 생성된 거래는 남습니다)', '삭제', function () {
+          store.recurring = store.recurring.filter(function (x) { return x.id !== rid; });
+          persist(); closeModal(); renderApp(); toast('고정 금액을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+      case 'rec-post': {
+        var r1 = store.recurring.filter(function (x) { return x.id === el.dataset.id; })[0];
+        if (!r1) break;
+        var dd = Math.min(r1.dayOfMonth, daysInMonth(ui.month));
+        var ds = ui.month + '-' + pad2(dd);
+        var exists = store.transactions.some(function (t) { return t.recurringRuleId === r1.id && t.date.slice(0, 7) === ui.month; });
+        if (exists) { toast('이번 달(' + monthLabel(ui.month) + ')에는 이미 반영되어 있습니다', 'err'); break; }
+        var t = {
+          id: uid('tx'), bookId: r1.bookId, date: ds, time: '08:00', kind: r1.kind, amount: r1.amount,
+          categoryId: r1.categoryId || null, assetId: r1.assetId || null, toAssetId: null, cardId: r1.cardId || null,
+          merchant: r1.name, memo: r1.memo || '', tags: (r1.tags || []).slice(), instant: false, settlementStatus: 'none', settledDate: null,
+          recurringRuleId: r1.id, source: 'recurring', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString()
+        };
+        store.transactions.push(t);
+        persist(); renderApp();
+        toast(r1.name + ' ' + fmtWon(r1.amount) + '을 ' + monthLabel(ui.month) + '에 반영했습니다', 'ok');
+        break;
+      }
+
+      case 'sms-add': openSmsRuleModal(); break;
+      case 'sms-edit': openSmsRuleModal(el.dataset.id); break;
+      case 'sms-toggle': {
+        var sr = store.smsRules.filter(function (x) { return x.id === el.dataset.id; })[0];
+        if (sr) { sr.active = !(sr.active !== false); persist(); renderApp(); toast((sr.name || sr.pattern) + (sr.active ? ' 켜짐' : ' 꺼짐')); }
+        break;
+      }
+      case 'sms-delete': {
+        var sid = el.dataset.id;
+        confirmDialog('문자 규칙 삭제', '이 규칙을 삭제할까요?', '삭제', function () {
+          store.smsRules = store.smsRules.filter(function (x) { return x.id !== sid; });
+          persist(); closeModal(); renderApp(); toast('문자 규칙을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+      case 'sms-test': smsTestRender(); break;
+      case 'sms-fill': {
+        var input = byId('smsTestInput');
+        if (input) {
+          var samples = {
+            exclude: '[신한카드] 승인 홍*동 39,900원 일시불 12/19 14:32 (주)코웨이 정수기렌탈',
+            naver: '[네이버페이] 12/19 14:32 15,000원 결제 승인 스타벅스',
+            lotte: '롯데카드(7777)승인 홍길동 24,900원 일시불 12/18 19:20 GS25 역삼점',
+            hyundai: 'OOO 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명 \n누적500,000원',
+            'hyundai-check': 'OOO 님, 현대 체크 승인 \n10,000원 일시불, 11/30 17:26 \n가맹점명'
+          };
+          input.value = samples[el.dataset.sample] || '';
+          smsTestRender();
+        }
+        break;
+      }
+
+      case 'excel-export': exportBackup(); break;
+      case 'excel-template': exportTemplate(); break;
+      case 'excel-import-open': openImportModal(); break;
+      case 'import-apply': applyImport(); break;
+      case 'import-rollback': rollbackImport(el.dataset.id); break;
+
+      case 'reset-demo': {
+        if (isSupabaseSession()) { toast('실제 DB 모드에서는 데모 초기화를 사용할 수 없습니다', 'err'); break; }
+        confirmDialog('데모 데이터 초기화', '이 브라우저에 저장된 데모 데이터를 모두 지우고 처음 상태로 되돌릴까요?', '초기화', function () {
+          try { localStorage.removeItem(LS_STORE); } catch (e) { /* ignore */ }
+          store = buildDemoStore(); persist(); closeModal();
+          ui.month = monthKeyOf(new Date()); ui.selectedDate = todayYMD(); ui.dailyDate = todayYMD();
+          ui.view = 'calendar'; ui.settingsTab = 'general';
+          renderApp(); toast('데모 데이터를 초기화했습니다', 'ok');
+        }, true);
+        break;
+      }
+
+      case 'tx-kind': {
+        var form = el.closest('form');
+        if (form) {
+          var kindEl = form.querySelector('input[name="kind"]');
+          if (kindEl) kindEl.value = el.dataset.kind;
+          var segBtns = form.querySelectorAll('.seg-btn');
+          for (var i = 0; i < segBtns.length; i++) segBtns[i].classList.toggle('active', segBtns[i] === el);
+          syncTxnForm(form);
+        }
+        break;
+      }
+
+      case 'confirm-ok': {
+        var fn = pendingConfirm;
+        pendingConfirm = null;
+        if (typeof fn === 'function') fn();
+        break;
+      }
+      case 'confirm-cancel': closeModal(); break;
+      case 'modal-close': {
+        if (el.classList.contains('modal-backdrop') && ev.target.closest('.modal')) break;
+        closeModal();
+        break;
+      }
+      default: break;
+    }
+  }
+
+  function handleForm(form) {
+    var kind = form.getAttribute('data-form');
+    if (!kind) return;
+    if (kind === 'supabase-login') { supabaseLogin(form); return; }
+    if (kind === 'settings-general') {
+      var fd = new FormData(form);
+      store.settings.householdName = String(fd.get('householdName') || '우리 가계부').trim() || '우리 가계부';
+      store.settings.monthStartDay = Math.min(28, Math.max(1, Number(fd.get('monthStartDay')) || 1));
+      store.settings.weekStartDow = Math.min(6, Math.max(0, Number(fd.get('weekStartDow')) || 0));
+      store.settings.currency = String(fd.get('currency') || 'KRW');
+      persist(); renderApp(); toast('기준정보를 저장했습니다', 'ok');
+      return;
+    }
+    if (kind === 'tx') { saveTxnForm(form); return; }
+    if (kind === 'todo') {
+      var f1 = new FormData(form);
+      var title = String(f1.get('title') || '').trim();
+      if (!title) { showFormError(form, '할 일 내용을 입력해 주세요.'); return; }
+      var id1 = form.getAttribute('data-id');
+      var existing = id1 ? store.todos.filter(function (x) { return x.id === id1; })[0] : null;
+      var obj = {
+        title: title, dueDate: String(f1.get('dueDate') || '') || null, priority: Number(f1.get('priority')) || 2,
+        bookId: String(f1.get('bookId') || '') || null, tags: splitTags(f1.get('tags')), memo: String(f1.get('memo') || '').trim()
+      };
+      if (existing) Object.assign(existing, obj);
+      else {
+        obj.id = uid('todo'); obj.done = false; obj.doneAt = null; obj.createdAt = new Date().toISOString();
+        store.todos.push(obj);
+      }
+      persist(); closeModal(); renderApp(); toast(existing ? '할 일을 수정했습니다' : '할 일을 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'memo') {
+      var f2 = new FormData(form);
+      var id2 = form.getAttribute('data-id');
+      var existing2 = id2 ? store.memos.filter(function (x) { return x.id === id2; })[0] : null;
+      var obj2 = {
+        title: String(f2.get('title') || '').trim(), body: String(f2.get('body') || ''), pinned: !!f2.get('pinned'),
+        bookId: String(f2.get('bookId') || '') || null, tags: splitTags(f2.get('tags'))
+      };
+      if (existing2) { Object.assign(existing2, obj2); existing2.updatedAt = new Date().toISOString(); }
+      else { obj2.id = uid('memo'); obj2.createdAt = new Date().toISOString(); obj2.updatedAt = obj2.createdAt; store.memos.push(obj2); }
+      persist(); closeModal(); renderApp(); toast(existing2 ? '메모를 수정했습니다' : '메모를 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'asset') {
+      var f3 = new FormData(form);
+      var name = String(f3.get('name') || '').trim();
+      if (!name) { showFormError(form, '자산 이름을 입력해 주세요.'); return; }
+      var id3 = form.getAttribute('data-id');
+      var existing3 = id3 ? assetById(id3) : null;
+      var obj3 = {
+        name: name, type: String(f3.get('type') || 'bank_account'), institution: String(f3.get('institution') || '').trim(),
+        accountMasked: String(f3.get('accountMasked') || '').trim(), initialBalance: Math.round(Number(f3.get('initialBalance')) || 0),
+        memo: String(f3.get('memo') || '').trim()
+      };
+      if (existing3) Object.assign(existing3, obj3);
+      else { obj3.id = uid('as'); obj3.sortOrder = store.assets.length + 1; store.assets.push(obj3); }
+      persist(); closeModal(); renderApp(); toast(existing3 ? '자산을 수정했습니다' : '자산을 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'category') {
+      var f4 = new FormData(form);
+      var parent = String(f4.get('parent') || '').trim();
+      var cname = String(f4.get('name') || '').trim();
+      if (!parent || !cname) { showFormError(form, '대분류와 소분류를 모두 입력해 주세요.'); return; }
+      var id4 = form.getAttribute('data-id');
+      var existing4 = id4 ? catById(id4) : null;
+      var dup = store.categories.filter(function (c) { return (!existing4 || c.id !== existing4.id) && c.parent === parent && c.name === cname && (c.bookId || null) === (String(f4.get('bookId') || '') || null); })[0];
+      if (dup) { showFormError(form, '같은 이름의 분류가 이미 있습니다.'); return; }
+      var obj4 = {
+        parent: parent, name: cname, kind: String(f4.get('kind') || 'expense'), savings: !!f4.get('savings'),
+        bookId: String(f4.get('bookId') || '') || null
+      };
+      if (existing4) Object.assign(existing4, obj4);
+      else { obj4.id = uid('cat'); obj4.sortOrder = 500 + store.categories.length; obj4.active = true; store.categories.push(obj4); }
+      persist(); closeModal(); renderApp(); toast(existing4 ? '분류를 수정했습니다' : '분류를 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'card') {
+      var f5 = new FormData(form);
+      var cardName = String(f5.get('name') || '').trim();
+      if (!cardName) { showFormError(form, '카드 이름을 입력해 주세요.'); return; }
+      var id5 = form.getAttribute('data-id');
+      var existing5 = id5 ? cardById(id5) : null;
+      var dup5 = store.cards.filter(function (c) { return (!existing5 || c.id !== existing5.id) && c.name === cardName; })[0];
+      if (dup5) { showFormError(form, '같은 이름의 카드가 이미 있습니다.'); return; }
+      var last4 = String(f5.get('last4') || '').trim();
+      if (last4 && !/^\d{4}$/.test(last4)) { showFormError(form, '끝 4자리는 숫자 4자리(또는 비움)로 입력해 주세요.'); return; }
+      var num = function (v, d) { var n = Number(v); return isFinite(n) && n > 0 ? Math.round(n) : d; };
+      var obj5 = {
+        name: cardName, issuer: String(f5.get('issuer') || '기타'), type: String(f5.get('type') || 'credit'), last4: last4 || null,
+        defaultBookId: String(f5.get('defaultBookId') || '') || null, monthlyTarget: Math.max(0, Math.round(Number(f5.get('monthlyTarget')) || 0)),
+        perfStartDay: Math.min(31, Math.max(1, num(f5.get('perfStartDay'), 1))), paymentDay: f5.get('paymentDay') ? Math.min(31, Math.max(1, Number(f5.get('paymentDay')))) : null,
+        instant: !!f5.get('instant'), settlementAssetId: String(f5.get('settlementAssetId') || '') || null,
+        settlementDay: f5.get('settlementDay') ? Math.min(31, Math.max(1, Number(f5.get('settlementDay')))) : null,
+        color: String(f5.get('color') || '#334155'), memo: String(f5.get('memo') || '').trim(), active: true
+      };
+      if (existing5) Object.assign(existing5, obj5);
+      else { obj5.id = uid('cd'); obj5.sortOrder = store.cards.length + 1; store.cards.push(obj5); }
+      persist(); closeModal(); renderApp(); toast(existing5 ? '카드를 수정했습니다' : '카드를 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'recurring') {
+      var f6 = new FormData(form);
+      var rname = String(f6.get('name') || '').trim();
+      var ramt = Math.round(Number(f6.get('amount')) || 0);
+      if (!rname || !ramt) { showFormError(form, '이름과 금액을 입력해 주세요.'); return; }
+      var id6 = form.getAttribute('data-id');
+      var existing6 = id6 ? store.recurring.filter(function (x) { return x.id === id6; })[0] : null;
+      var obj6 = {
+        bookId: String(f6.get('bookId') || BOOK_FIXED), name: rname, kind: String(f6.get('kind') || 'expense'), amount: ramt,
+        categoryId: String(f6.get('categoryId') || '') || null, assetId: String(f6.get('assetId') || '') || null,
+        cardId: String(f6.get('cardId') || '') || null, dayOfMonth: Math.min(31, Math.max(1, Number(f6.get('dayOfMonth')) || 1)),
+        intervalMonths: 1, startMonth: ui.month + '-01', endMonth: null, autoPost: !!f6.get('autoPost'),
+        tags: splitTags(f6.get('tags')), memo: String(f6.get('memo') || '').trim(), active: true
+      };
+      if (existing6) { var keepActive = existing6.active; Object.assign(existing6, obj6); existing6.active = keepActive; existing6.startMonth = existing6.startMonth || obj6.startMonth; }
+      else { obj6.id = uid('rec'); store.recurring.push(obj6); }
+      persist(); closeModal(); renderApp(); toast(existing6 ? '고정 금액을 수정했습니다' : '고정 금액을 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'sms-rule') {
+      var f7 = new FormData(form);
+      var pattern = String(f7.get('pattern') || '').trim();
+      if (!pattern) { showFormError(form, '패턴을 입력해 주세요.'); return; }
+      var matchMode = String(f7.get('matchMode') || 'contains');
+      if (matchMode === 'regex') {
+        try { new RegExp(pattern); } catch (e) { showFormError(form, '정규식이 올바르지 않습니다: ' + e); return; }
+      }
+      var id7 = form.getAttribute('data-id');
+      var existing7 = id7 ? store.smsRules.filter(function (x) { return x.id === id7; })[0] : null;
+      var obj7 = {
+        name: String(f7.get('name') || '').trim(), ruleType: String(f7.get('ruleType') || 'exclude'), matchMode: matchMode,
+        pattern: pattern, replacement: String(f7.get('replacement') || ''), targetField: String(f7.get('targetField') || 'raw'),
+        priority: Math.max(1, Number(f7.get('priority')) || 100), active: existing7 ? existing7.active !== false : true, note: String(f7.get('note') || '').trim()
+      };
+      if (existing7) Object.assign(existing7, obj7);
+      else { obj7.id = uid('sms'); store.smsRules.push(obj7); }
+      persist(); closeModal(); renderApp(); toast(existing7 ? '문자 규칙을 수정했습니다' : '문자 규칙을 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'budget') {
+      var f8 = new FormData(form);
+      var amount = Math.round(Number(f8.get('amount')) || 0);
+      if (!amount || amount < 0) { showFormError(form, '금액을 입력해 주세요.'); return; }
+      var id8 = form.getAttribute('data-id');
+      var existing8 = id8 ? store.budgets.filter(function (x) { return x.id === id8; })[0] : null;
+      var bookId8 = String(f8.get('bookId') || ui.bookId);
+      var catId8 = existing8 && !existing8.categoryId ? null : (String(f8.get('categoryId') || '') || null);
+      // 중복 범위 검사
+      var dup8 = store.budgets.filter(function (b) {
+        return (!existing8 || b.id !== existing8.id) && b.bookId === bookId8 && b.month === ui.month && (b.categoryId || null) === (catId8 || null);
+      })[0];
+      if (dup8) {
+        dup8.amount = amount; // 같은 범위면 금액 업데이트
+        persist(); closeModal(); renderApp(); toast('기존 예산 금액을 갱신했습니다', 'ok');
+        return;
+      }
+      if (existing8) { existing8.amount = amount; existing8.categoryId = catId8; existing8.bookId = bookId8; }
+      else store.budgets.push({ id: uid('bud'), bookId: bookId8, categoryId: catId8, month: ui.month, amount: amount });
+      persist(); closeModal(); renderApp(); toast('예산을 저장했습니다', 'ok');
+      return;
+    }
+    if (kind === 'tag-rename') {
+      var oldTag = form.getAttribute('data-old');
+      var newTag = String(new FormData(form).get('newTag') || '').trim().replace(/^#/, '');
+      if (!newTag) { showFormError(form, '새 태그 이름을 입력해 주세요.'); return; }
+      store.transactions.forEach(function (t) {
+        if (!t.tags) return;
+        t.tags = t.tags.map(function (x) { return x === oldTag ? newTag : x; }).filter(function (x, i, arr) { return arr.indexOf(x) === i; });
+      });
+      persist(); closeModal(); renderApp(); toast('태그 이름을 바꿨습니다', 'ok');
+      return;
+    }
+  }
+
+  // ---- 전역 이벤트 위임 -----------------------------------------------------
+  function bindEvents() {
+    document.addEventListener('click', function (ev) {
+      var el = ev.target.closest ? ev.target.closest('[data-action]') : null;
+      if (!el) return;
+      var action = el.getAttribute('data-action');
+      if (!action) return;
+      if (action !== 'modal-close' && el.tagName === 'BUTTON') ev.preventDefault();
+      try { handleAction(action, el, ev); }
+      catch (err) { console.error(err); toast('오류: ' + (err && err.message ? err.message : err), 'err'); }
+    });
+
+    document.addEventListener('submit', function (ev) {
+      var form = ev.target.closest ? ev.target.closest('form[data-form]') : null;
+      if (!form) return;
+      ev.preventDefault();
+      try { handleForm(form); }
+      catch (err) { console.error(err); showFormError(form, '처리 중 오류: ' + (err && err.message ? err.message : err)); }
+    });
+
+    document.addEventListener('change', function (ev) {
+      var el = ev.target;
+      if (el.dataset && el.dataset.filter === 'daily-date') {
+        if (el.value) { ui.dailyDate = el.value; renderApp(); }
+        return;
+      }
+      if (el.dataset && el.dataset.search != null) {
+        ui.search[el.dataset.search] = el.value;
+        renderSearchResults();
+        return;
+      }
+      if (el.dataset && el.dataset.importToggle != null) {
+        var idx = Number(el.dataset.importToggle);
+        if (importPreview && importPreview.rows[idx]) {
+          importPreview.rows[idx].userInclude = el.checked;
+          reclassifyImport();
+          renderImportPreview();
+        }
+        return;
+      }
+      if (el.id === 'impAutoCreate' || el.id === 'impKeepDup' || el.id === 'impDefaultBook') {
+        if (importPreview) { reclassifyImport(); renderImportPreview(); }
+        return;
+      }
+      if (el.closest && el.closest('form[data-form="tx"]')) {
+        var form = el.closest('form[data-form="tx"]');
+        if (el.name === 'cardId') syncTxnForm(form);
+      }
+    });
+
+    document.addEventListener('input', function (ev) {
+      var el = ev.target;
+      if (el.dataset && el.dataset.search != null) {
+        ui.search[el.dataset.search] = el.value;
+        renderSearchResults();
+      }
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { if (byId('modalRoot').innerHTML) closeModal(); }
+    });
+    document.addEventListener('focusout', function () { setTimeout(flushPendingSync, 0); });
+  }
+
+  // ===========================================================================
+  // 23. 부팅
+  // ===========================================================================
+  function boot() {
+    bindEvents();
+    initPullToRefresh();
+    var s = loadSession();
+    if (s && s.mode === 'demo') {
+      session = { mode: 'demo' };
+      store = loadStore();
+      enterApp();
+    } else if (s && s.mode === 'supabase' && s.accessToken) {
+      session = s;
+      ui.loginTab = 'supabase';
+      byId('loginRoot').innerHTML = '<div class="login-wrap"><div class="login-card"><div class="login-brand">📒</div><h1>우리 가계부</h1><p class="login-sub">Supabase 데이터를 불러오는 중…</p></div></div>';
+      byId('appRoot').hidden = true;
+      byId('loginRoot').hidden = false;
+      loadFromSupabase().then(function () { enterApp(); startSyncTimers(); }, function (e) {
+        if (e && e.auth) return;
+        ui.screen = 'login';
+        store = null;
+        SYNC_STATE.loginNotice = '데이터를 불러오지 못했습니다: ' + friendlyDbError(e);
+        renderLogin();
+      });
+    } else {
+      if (s && s.mode === 'supabase') clearSession();
+      session = null;
+      ui.screen = 'login';
+      renderLogin();
+    }
+    // PWA 매니페스트(초안) — 단일 HTML 파일에서도 설치 가능한 최소 매니페스트를 주입
+    try {
+      var manifest = {
+        name: '우리 가계부', short_name: '우리 가계부', start_url: '.', display: 'standalone',
+        background_color: '#f4f2ed', theme_color: '#0f766e', lang: 'ko'
+      };
+      var blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+      var link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = URL.createObjectURL(blob);
+      document.head.appendChild(link);
+    } catch (e) { /* ignore */ }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

@@ -2,11 +2,10 @@
 
 > 목적: 기존 **함쓰 가계부(`money.gglab.app`)** 에서 내려받은 **전체 기간(`1999.01.01 - 9999.12.31`) AUTO Excel** 파일을
 > 부부 전용 가계부(Supabase)로 **한 번에, 안전하게, 되돌릴 수 있게** 옮긴다.
-> 이 문서는 1차 설계이며, 앱(`index.html`)의 **설정 → Excel 백업 → Excel 복원/가져오기** 에서
-> 이 설계의 클라이언트 골격(SheetJS 업로드 → 컬럼 매핑 → 미리보기 → 일괄 반영 → 되돌리기)을 먼저 체험할 수 있다.
+> 이 문서는 설계 문서이며, 앱(`index.html`)의 **설정 → Excel 백업 → Excel 복원/가져오기** 에서
+> 이 설계의 흐름(SheetJS 업로드 → 컬럼 매핑 → 미리보기 → 일괄 반영 → 되돌리기)을 **데모(localStorage)와 로그인 상태의 실제 Supabase DB** 양쪽에서 사용할 수 있다.
 >
-> **저장소/배포 경로**: GitHub 저장소 이름 `couple-household` (확정) · GitHub Pages 배포 시 `https://dmsgh5634-cell.github.io/couple-household/`
-> — 아직 실제 저장소 생성/푸시는 하지 않았고 로컬 문서·앱에만 명칭을 반영했다.
+> **저장소/배포 경로**: GitHub 저장소 `couple-household` · GitHub Pages `https://dmsgh5634-cell.github.io/couple-household/` (배포됨)
 
 ---
 
@@ -54,7 +53,7 @@
 - `카드` 컬럼도 따로 없다 → `출금자산유형`/`출금자산`(수입은 입금 쪽)으로 카드/자산을 판별한다:
   - 유형 문자열에 `카드` 가 있으면 카드, 없으면 자산으로 본다. 유형이 비어 있으면 기존 카드 목록에서 이름을 먼저 찾아본다.
   - 카드가 `은호네이버`·`은호에너지`·`은호롯데` 처럼 즉시결제 카드이면 거래에도 `is_instant_settlement = true`, `settlement_status = 'unsettled'` 를 반영해 정산판에 올린다.
-- `할부여부`·`할부개월`·`할부총개월` 은 거래 객체에 `installmentLabel`(예: `할부 3/6개월`)로, 보조통화는 `subCurrency`/`subRate`/`subAmount` 로, `등록자` 는 `registrant` 로 보존한다(2차 Supabase 스키마 반영 전까지 데모 localStorage 객체 기준).
+- `할부여부`·`할부개월`·`할부총개월` 은 거래 객체에 `installmentLabel`(예: `할부 3/6개월`)로, 보조통화는 `subCurrency`/`subRate`/`subAmount` 로, `등록자` 는 `registrant` 로 보존한다. 실제 DB(로그인 모드)에서는 `ledger_transactions` 의 `installment_label`·`sub_currency`·`sub_rate`·`sub_amount`·`registrant` 컬럼에 저장된다(이 컬럼이 없는 v1 DB에서는 앱이 자동 감지해 이 필드만 생략하고 나머지를 저장한다).
 - 파일 내 완전 중복(해시 일치) 1행과 금액 누락 오류 1행을 포함한 샘플 픽스처:
   `scripts/fixtures/hansseu_sample_20col.xlsx` (생성 스크립트 `scripts/make_hansseu_fixture.py`).
 
@@ -287,12 +286,17 @@ Supabase JS 클라이언트는 HTTP 요청 단위라 여러 INSERT 를 하나의
   - 중간 실패 시 클라이언트가 `ledger_rollback_import(p_batch_id)` 호출 → 이미 들어간 행 삭제(보상 트랜잭션)
 - 진행률 표시: `반영 1,500 / 12,400행`.
 
-### 7-3. 클라이언트 골격(현재 `index.html` 데모)과의 관계
+### 7-3. 클라이언트 구현(현재 `index.html`)과의 관계
 - 데모는 localStorage 를 DB 처럼 사용하므로 **즉시 반영 + 배치 단위 되돌리기**가 그대로 동작한다.
-- 실제 Supabase 연동(2차)에서는 아래 RPC 두 개를 `schema.sql` 에 추가하고, `index.html` 의
-  `commitImportPreview()` 함수 안의 localStorage 쓰기를 `supabase.rpc('ledger_import_commit', ...)` 호출로 바꾼다.
+- 로그인 모드(실제 Supabase DB)에서는 아래 순서로 REST 를 호출한다(전용 RPC 없이 동작).
+  1) 미등록 분류·자산·카드는 자동 생성분을 먼저 upsert
+  2) `ledger_import_batches` 에 배치 1행 기록(`file_name`, `source`, `row_count`, `inserted_count`, `skipped_count`, `options.created`)
+  3) `ledger_transactions` 에 청크(150행) 단위 upsert — 각 행에 `import_batch_id`·`ingest_hash`·`source='excel_import'` 포함
+  4) 미리보기 단계에서 기존 DB의 `ingest_hash`(전체 조회)와 `같은 날짜·금액·구분·가맹점` 유사 중복을 검사해 `중복`/`의심`/`신규`/`오류` 로 분류
+  5) 되돌리기: `DELETE /rest/v1/ledger_transactions?import_batch_id=eq.<배치>` → `DELETE /rest/v1/ledger_import_batches?id=eq.<배치>`
+- 아래 RPC 초안은 수천~수만 행 이관을 단일 트랜잭션으로 묶어야 할 때 쓸 수 있는 대안이다.
 
-### 7-4. RPC SQL 초안 (2차에 `schema.sql` 에 추가)
+### 7-4. RPC SQL 초안 (트랜잭션 원자성이 필요할 때 — 현재 앱은 사용하지 않음)
 
 ```sql
 -- 배치 1개를 만들고(또는 기존 배치에) 행들을 한 트랜잭션으로 반영
@@ -450,7 +454,7 @@ grant execute on function public.ledger_import_commit(jsonb, jsonb, jsonb) to au
 grant execute on function public.ledger_rollback_import(uuid) to authenticated;
 ```
 
-> ⚠️ 위 SQL 은 2차 구현용 초안이다. 실제 적용 전 PGlite/로컬에서 RLS·제약(`ledger_transactions_transfer_target_chk` 등)과 함께 실행 검증할 것.
+> ⚠️ 위 SQL 은 트랜잭션 원자성이 필요할 때를 위한 참고 초안이다(현재 앱은 REST 청크 upsert + `import_batch_id` 삭제로 동작). 실제 적용 전 PGlite/로컬에서 RLS·제약(`ledger_transactions_transfer_target_chk` 등)과 함께 실행 검증할 것.
 > 특히 `transfer` 행은 `to_asset_id` 가 필요하므로 함쓰 이체 행은 `kind='expense'` 로 임시 매핑하거나 별도 처리 정책을 정한다.
 
 ---
@@ -488,16 +492,16 @@ grant execute on function public.ledger_rollback_import(uuid) to authenticated;
 
 ---
 
-## 10. 테스트 계획 (2차 구현 시)
+## 10. 테스트 계획 및 검증 현황
 
 1. **단위 테스트(클라이언트)**
    - 날짜: **`YYYYMMDD` 8자리(20240305)**, Excel 시리얼(45000 등), `2024.03.05`, `2024-3-5 14:32`, `2024년 3월 5일`, 빈 값
    - 금액: `15,000`, `15,000원`, `-15,000`, `(15,000)`, `0`, 공란
    - 구분 동의어, 태그 분리, 분류 경로 분리
    - `ingest_hash` 결정성: 같은 행 재업로드 → 동일 해시, 공백/대소문자 차이 → 동일 해시
-2. **fixture 파일**(`tests/fixtures/` 예정)
+2. **fixture 파일**
    - 자체 백업 파일(왕복 export → import 결과 동일)
-   - **실제 함쓰가계부 20컬럼 샘플**: `scripts/fixtures/hansseu_sample_20col.xlsx` (생성 `scripts/make_hansseu_fixture.py`) — 지출/카드(즉시결제·할부·USD)/이체/수입, 파일 내 중복 1행, 금액 누락 오류 1행 포함. `verify_ui.py` 로 가져오기 검증 완료.
+   - **실제 함쓰가계부 20컬럼 샘플**: `scripts/fixtures/hansseu_sample_20col.xlsx` (생성 `scripts/make_hansseu_fixture.py`) — 지출/카드(즉시결제·할부·USD)/이체/수입, 파일 내 중복 1행, 금액 누락 오류 1행 포함. `verify_ui.py` 로 데모·Supabase mock 양쪽에서 검증 완료.
    - 일반 형식 샘플 3종(대분류/소분류 분리형, 단일 분류형, 날짜+시간 합침형)
    - 오류 행 섞인 파일, 중복 행 포함 파일, 대량(5,000행) 파일
 3. **통합 테스트(PGlite)**
@@ -510,12 +514,12 @@ grant execute on function public.ledger_rollback_import(uuid) to authenticated;
 
 ---
 
-## 11. 2차 구현 체크리스트
+## 11. 구현 체크리스트 (2026-12-19 2차 적용 완료)
 
-- [x] 실제 함쓰 export 1부 확보 → 헤더 후보 사전(§1-1) 확정 · 20컬럼 자동 매핑·파싱·미리보기 반영 (2026-12-19)
-- [ ] `schema.sql` 에 `ledger_import_commit` / `ledger_rollback_import` RPC 추가 + PGlite 검증
-- [ ] `index.html` 의 데모 import 로직을 Supabase RPC 호출로 교체(로컬 미리보기·해시·매핑은 그대로 재사용)
+- [x] 실제 함쓰 export 1부 확보 → 헤더 후보 사전(§1-1) 확정 · 20컬럼 자동 매핑·파싱·미리보기 반영
+- [x] 로그인 모드에서 `ledger_import_batches` 기록 + `ledger_transactions` 청크 INSERT + `ingest_hash` 중복 검사 + `import_batch_id` 기준 되돌리기 (REST 방식 — 아래 RPC 초안 대신 사용)
+- [x] 가져오기 이력 화면(`ledger_import_batches` 목록 + 되돌리기)
+- [x] 대용량 청크 반영(150행 단위) — 진행률 표시·중단 취소는 미구현
+- [ ] `schema.sql` 에 `ledger_import_commit` / `ledger_rollback_import` RPC 추가 + PGlite 검증 (트랜잭션 원자성이 필요할 때만)
 - [ ] 컬럼 매핑 프리셋 저장(localStorage → `ledger_settings` 확장)
 - [ ] 미등록 항목 연결 UI(자동 생성/기존 연결/건너뛰기)
-- [ ] 가져오기 이력 화면(`ledger_import_batches` 목록 + 되돌리기)
-- [ ] 대용량 청크 진행률/취소 + 보상 롤백

@@ -158,6 +158,28 @@ export function runTests(): TestResult[] {
     // 서브카드명을 직접 넘기는 matchCard 단독 테스트
     const direct = matchCard({ channel: "card", issuer: "현대", card_last4: null, sub_card: "네이버" }, CARDS);
     check("matchCard: sub_card '네이버' → 은호네이버", direct.card?.id === "c-naver" && direct.confidence === "medium", { card: direct.card?.name, conf: direct.confidence });
+
+    // 은호네이버(issuer '네이버페이') ↔ '현대 네이버' 승인 문자 변형들
+    const rNaverCard = processSms({ text: "OOO 님, 현대카드 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대카드 네이버 승인 → 서브카드 네이버 · 은호네이버 매칭",
+      rNaverCard.status === "ok" && rNaverCard.parsed?.issuer === "현대" && rNaverCard.parsed?.sub_card === "네이버" && rNaverCard.card?.id === "c-naver",
+      { issuer: rNaverCard.parsed?.issuer, sub: rNaverCard.parsed?.sub_card, card: rNaverCard.card?.name },
+    );
+    const rNaverPay = processSms({ text: "OOO 님, 현대 네이버페이 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대 네이버페이 승인 → 은호네이버 매칭",
+      rNaverPay.status === "ok" && rNaverPay.parsed?.amount === 100000 && rNaverPay.card?.id === "c-naver",
+      { issuer: rNaverPay.parsed?.issuer, sub: rNaverPay.parsed?.sub_card, card: rNaverPay.card?.name },
+    );
+    // schema.sql 시드 그대로(은호네이버 issuer='네이버페이')인 카드 목록 + 현대카드(은호현대)가 함께 있을 때
+    const scopedToNaver = matchCard({ channel: "card", issuer: "현대", card_last4: null, sub_card: "네이버" }, CARDS);
+    const scopedToHyundai = matchCard({ channel: "card", issuer: "현대", card_last4: null, sub_card: null }, CARDS);
+    check(
+      "matchCard: 현대 네이버(sub 카드) → 은호네이버, 현대 체크(sub 없음) → 은호현대 로 분리 매칭",
+      scopedToNaver.card?.id === "c-naver" && scopedToHyundai.card?.id === "c-hyundai",
+      { naver: scopedToNaver.card?.name, hyundai: scopedToHyundai.card?.name },
+    );
   }
 
   // --- 다른 카드사의 '카드' 생략형 & 오탐 방지 ---

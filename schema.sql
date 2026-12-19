@@ -1,5 +1,5 @@
 -- =============================================================================
--- 부부 전용 가계부 (couple-ledger) — Supabase Schema v1 (1차 설계 / MVP)
+-- 부부 전용 가계부 (couple-household) — Supabase Schema v2 (4개 가계부 · 실제 DB CRUD 연동)
 -- -----------------------------------------------------------------------------
 -- 대상: 기존 개인 Supabase 프로젝트 1개에 "얹어서" 사용 (새 프로젝트 생성 없음)
 -- 원칙:
@@ -111,7 +111,7 @@ comment on column public.ledger_settings.month_start_day is '월 시작일(1~28)
 comment on column public.ledger_settings.week_start_dow is '주 시작 요일. 0=일요일, 1=월요일 ... 6=토요일.';
 
 -- -----------------------------------------------------------------------------
--- 3. ledger_books — 가계부 (소은가게부 / 고정지출 / 은호)
+-- 3. ledger_books — 가계부 (소은가게부 / 고정지출 / 은호 / 소이)
 -- -----------------------------------------------------------------------------
 create table if not exists public.ledger_books (
   id          uuid primary key default gen_random_uuid(),
@@ -307,6 +307,15 @@ create index if not exists ledger_transactions_settlement_idx
   on public.ledger_transactions (card_id, settlement_status) where is_instant_settlement;
 create index if not exists ledger_transactions_import_batch_idx
   on public.ledger_transactions (import_batch_id) where import_batch_id is not null;
+
+-- 9-1. 실제 함쓰가계부 20컬럼 참고 필드(할부/보조통화/등록자) — 여러 번 실행해도 안전하게 멱등 추가
+--      (앱은 이 컬럼들이 없는 v1 DB에서도 자동으로 감지해 기본 컬럼만으로 동작한다)
+alter table public.ledger_transactions
+  add column if not exists installment_label text,
+  add column if not exists sub_currency text,
+  add column if not exists sub_rate numeric(14, 4),
+  add column if not exists sub_amount numeric(14, 4),
+  add column if not exists registrant text;
 
 -- -----------------------------------------------------------------------------
 -- 10. ledger_budgets — 월 예산 (book/category null = 전체 범위)
@@ -577,11 +586,12 @@ insert into public.ledger_settings (id, household_name, month_start_day, week_st
 values (1, '우리 가계부', 1, 0, 'KRW')
 on conflict (id) do nothing;
 
--- 17-2. 가계부 3개 (고정 UUID: 앱/문서에서 참조하기 쉽게)
+-- 17-2. 가계부 4개 (고정 UUID: 앱/문서에서 참조하기 쉽게)
 insert into public.ledger_books (id, name, description, color, sort_order, is_default) values
   ('11111111-1111-4111-8111-111111111101', '소은가게부', '부부 공용 생활비 가계부', '#0f766e', 1, true),
   ('11111111-1111-4111-8111-111111111102', '고정지출',   '매월 반복되는 고정비/보험/저축', '#b45309', 2, false),
-  ('11111111-1111-4111-8111-111111111103', '은호',       '은호 개인 가계부', '#4338ca', 3, false)
+  ('11111111-1111-4111-8111-111111111103', '은호',       '은호 개인 가계부', '#4338ca', 3, false),
+  ('11111111-1111-4111-8111-111111111104', '소이',       '소이 개인 가계부', '#be185d', 4, false)
 on conflict (name) do nothing;
 
 -- 17-3. 기본 분류 (모든 가계부 공통, book_id = null)
@@ -647,6 +657,8 @@ insert into public.ledger_categories (parent_name, name, kind, is_savings_or_ins
 on conflict do nothing;
 
 -- 17-4. 카드 3개 — 은호네이버 / 은호에너지 / 은호롯데 (즉시결제 정산판 대상)
+--   * 은호네이버의 issuer '네이버페이'는 카드 브랜드 표기다. 실제 승인 문자는 '현대 네이버 승인'으로
+--     오며, parser.ts/app.js 의 카드 매칭은 제휴/서브카드명('네이버')을 우선해 이 카드를 정확히 찾는다.
 insert into public.ledger_cards
   (id, name, issuer, card_type, default_book_id, monthly_target_amount, is_instant_settlement, color, sort_order)
 values

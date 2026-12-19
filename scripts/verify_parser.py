@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""sms-ingest TypeScript 검증 (Node/Deno 없이 실행)
+1) typescript.js 컴파일러로 parser.ts / parser_test.ts / index.ts 문법(구문) 검사
+2) parser.ts + parser_test.ts 를 CommonJS 로 컴파일해 QuickJS 에서 runTests() 실행
+3) index.ts 구조 점검(헤더 시크릿 검증, 제외 규칙, ingest_hash, 주요 카드사 등)
+
+준비물: .tmp/typescript.js (https://unpkg.com/typescript@5.5.4/lib/typescript.js)
+실행: python3 scripts/verify_parser.py
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+import quickjs
+
+ROOT = Path(__file__).resolve().parent.parent
+FN_DIR = ROOT / "supabase" / "functions" / "sms-ingest"
+TS_JS = Path("/workspace/.tmp/typescript.js")
+
+
+def transpile(ctx: quickjs.Context, src: str, filename: str):
+    ctx.set("__src", src)
+    ctx.set("__fn", filename)
+    out = ctx.eval(
+        "(function(){var r = ts.transpileModule(__src, {fileName: __fn, reportDiagnostics: true, "
+        "compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, "
+        "strict: false, removeComments: false}}); "
+        "return JSON.stringify({code: r.outputText, diags: (r.diagnostics||[]).map(function(d){"
+        "return {cat: d.category, code: d.code, msg: ts.flattenDiagnosticMessageText(d.messageText, ' ')};})});})()"
+    )
+    return json.loads(out)
+
+
+def main() -> int:
+    if not TS_JS.exists():
+        print(f"[..] downloading TypeScript compiler → {TS_JS}")
+        try:
+            import urllib.request
+            TS_JS.parent.mkdir(parents=True, exist_ok=True)
+            urllib.request.urlretrieve("https://unpkg.com/typescript@5.5.4/lib/typescript.js", TS_JS)
+        except Exception as exc:  # pragma: no cover
+            print(f"[FAIL] TypeScript compiler not found and download failed: {exc}")
+            return 1
+
+    ctx = quickjs.Context()
+    ctx.eval("var module = {exports:{}}; var exports = module.exports;")
+    ctx.eval(TS_JS.read_text(encoding="utf-8"))
+    print("[OK] TypeScript %s loaded" % ctx.eval("ts.version"))
+
+    failed = 0
+    compiled = {}
+    for name in ("parser.ts", "parser_test.ts", "index.ts"):
+        src = (FN_DIR / name).read_text(encoding="utf-8")
+        res = transpile(ctx, src, name)
+        syn = [d for d in res["diags"] if d["cat"] == 1]  # DiagnosticCategory.Error
+        ok = len(syn) == 0
+        print(f"[{'OK' if ok else 'FAIL'}] TS syntax: {name} (diagnostics={len(res['diags'])})")
+        if not ok:
+            failed += 1
+            for d in syn[:8]:
+                print("   ", d)
+        compiled[name] = res["code"]
+
+    # --- QuickJS 에서 파서 단위 테스트 실행 ---
+    ctx.eval("var __mods = {}; var __cache = {};")
+    ctx.eval("function __require(n){ if (__cache[n]) return __cache[n]; var e = {}; __cache[n] = e; __mods[n](e, __require); return e; }")
+    ctx.eval("__mods['./parser.ts'] = function(exports, require){ " + compiled["parser.ts"] + "\n};")
+    ctx.eval("__mods['./parser_test.ts'] = function(exports, require){ " + compiled["parser_test.ts"] + "\n};")
+    results = json.loads(ctx.eval("JSON.stringify(__require('./parser_test.ts').runTests())"))
+    passed = 0
+    for r in results:
+        if r["pass"]:
+            passed += 1
+        else:
+            print(f"[FAIL] {r['name']} — {r['detail'][:300]}")
+    print(f"[{'OK' if passed == len(results) else 'FAIL'}] parser unit tests: {passed}/{len(results)} passed")
+    if passed != len(results):
+        failed += 1
+
+    # --- index.ts 구조 점검 ---
+    index_src = (FN_DIR / "index.ts").read_text(encoding="utf-8")
+    checks = [
+        ("x-ingest-secret 헤더 검증", "x-ingest-secret" in index_src and "SMS_INGEST_SECRET" in index_src),
+        ("타이밍 세이프 비교", "timingSafeEqual" in index_src),
+        ("service_role 클라이언트", "SUPABASE_SERVICE_ROLE_KEY" in index_src),
+        ("ledger_sms_rules 조회", "ledger_sms_rules" in index_src),
+        ("ledger_cards 조회", "ledger_cards" in index_src),
+        ("ledger_transactions INSERT", 'from("ledger_transactions").insert' in index_src),
+        ("ingest_hash 중복 방지(1차 조회+23505)", "ingest_hash" in index_src and "23505" in index_src),
+        ("ledger_ingest_logs 기록", "ledger_ingest_logs" in index_src),
+        ("processSms 호출", "processSms" in index_src),
+        ("GET 헬스체크", 'req.method === "GET"' in index_src),
+        ("Deno.serve 핸들러", "Deno.serve" in index_src),
+    ]
+    for name, ok in checks:
+        print(f"[{'OK' if ok else 'FAIL'}] index.ts: {name}")
+        if not ok:
+            failed += 1
+
+    parser_src = (FN_DIR / "parser.ts").read_text(encoding="utf-8")
+    issuers = ["신한", "삼성", "현대", "KB국민", "롯데", "NH농협", "하나", "우리", "네이버페이"]
+    missing = [i for i in issuers if i not in parser_src]
+    ok = not missing
+    print(f"[{'OK' if ok else 'FAIL'}] parser.ts: 카드사 9종 커버리지 (missing={missing})")
+    if not ok:
+        failed += 1
+
+    # 금지: 공개 클라이언트 잠금 코드, 하드코딩된 비밀
+    if re.search(r"1004|2999", index_src + parser_src):
+        print("[FAIL] client lock codes found")
+        failed += 1
+    if re.search(r"(SMS_INGEST_SECRET\s*=\s*['\"][A-Za-z0-9]{8,})", index_src):
+        print("[FAIL] hardcoded secret")
+        failed += 1
+
+    print("\nRESULT:", "ALL PASS" if failed == 0 else f"{failed} FAILED")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

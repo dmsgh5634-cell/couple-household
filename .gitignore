@@ -3,3 +3,6 @@ supabase/.temp/
 supabase/functions/.env
 .env
 .env.*
+scripts/__pycache__/
+scripts/screenshots/
+scripts/fixtures/sample_import_*.xlsx

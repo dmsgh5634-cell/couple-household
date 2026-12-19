@@ -1,7 +1,6 @@
 # 📱 아이폰 단축어로 카드 문자 자동 반영하기 (sms-ingest · couple-household)
 
-> 배포/저장소: GitHub 저장소 이름 `couple-household` — 앱 접속 주소(배포 시) `https://dmsgh5634-cell.github.io/couple-household/`
-> (실제 저장소 생성·푸시는 아직 하지 않았고, 로컬 `work/couple-ledger/` 문서·앱에만 명칭을 반영)
+> 배포/저장소: GitHub 저장소 `couple-household` — 앱 접속 주소 `https://dmsgh5634-cell.github.io/couple-household/` (배포됨)
 
 카드사/은행 문자(예: `[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스`)를
 아이폰이 받는 즉시 Supabase Edge Function `sms-ingest` 로 보내,
@@ -182,7 +181,7 @@ values
 | 즉시결제 | 매칭된 카드의 `is_instant_settlement = true` 이면 `is_instant_settlement=true`, `settlement_status='unsettled'` 로 저장 → 앱 카드 화면의 **즉시결제 정산판**에 표시 |
 | 가계부 귀속 | 요청 `book_id` → `book_name` → 카드의 `default_book_id` → 기본 가계부 |
 | 중복 방지 | `ingest_hash = SHA-256(발신자 + 정규화 원문)` — 1차 조회 + `ledger_transactions_ingest_hash_uidx` unique index 2차 방어 |
-| 취소/환불 | `취소`·`환불` 문자가 오면 기록하지 않고 `ledger_ingest_logs` 에 `canceled` 로 남김 (2차에서 차감 처리 예정) |
+| 취소/환불 | `취소`·`환불` 문자가 오면 기록하지 않고 `ledger_ingest_logs` 에 `canceled` 로 남김(기존 거래 차감은 하지 않음) |
 | 네이버페이 충전 | `충전` 단독 문자는 `unsupported_charge` 로 스킵 |
 
 ---

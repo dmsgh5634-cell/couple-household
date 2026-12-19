@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
-<meta name="description" content="부부 전용 가계부 — 함쓰 가계부를 대체하는 0원 Supabase 가계부 (1차 MVP 초안)">
+<meta name="description" content="부부 전용 가계부 — 함쓰 가계부를 대체하는 0원 Supabase 실시간 동기화 가계부">
 <!-- GitHub Pages 배포 저장소: couple-household — https://dmsgh5634-cell.github.io/couple-household/ -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="우리 가계부">
-<title>우리 가계부 · 부부 전용 가계부 MVP</title>
+<title>우리 가계부 · 부부 전용 가계부</title>
 <style>
 /* ============================== 기본 / 토큰 ============================== */
 :root{
@@ -157,12 +157,17 @@ ul{margin:0;padding:0}
 .top-actions{display:flex;gap:6px;width:100%}
 .top-actions .btn{flex:1;padding:9px 8px}
 @media (min-width:1024px){ .top-actions{width:auto} .top-actions .btn{flex:none} }
-.book-tabs{display:flex;gap:6px;min-width:0}
-.book-tabs button{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:5px;padding:8px 6px;border-radius:12px;border:1px solid var(--line);background:#fff;font-weight:700;font-size:12.5px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.book-tabs button .dot{width:7px;height:7px}
+.book-tabs{display:flex;gap:4px;min-width:0}
+.book-tabs button{flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;gap:3px;padding:8px 3px;border-radius:12px;border:1px solid var(--line);background:#fff;font-weight:700;font-size:11.5px;letter-spacing:-.02em;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.book-tabs button .dot{width:6px;height:6px}
+.book-tabs button .ellipsis{min-width:0}
 .book-tabs button.active{color:#fff;border-color:transparent;background:var(--book-color,var(--accent))}
 .book-tabs button.active .dot{background:#fff !important}
-@media (min-width:1024px){ .book-tabs button{flex:none;padding:8px 14px} }
+@media (min-width:400px){ .book-tabs{gap:5px} .book-tabs button{font-size:12px;padding:8px 5px;gap:4px} }
+@media (min-width:1024px){ .book-tabs{gap:6px} .book-tabs button{flex:none;padding:8px 14px;font-size:12.5px;gap:5px} .book-tabs button .dot{width:7px;height:7px} }
+.side-books{display:flex;flex-direction:column;gap:3px;padding:2px 0 8px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.side-books .side-item{padding:7px 10px;font-size:12.5px}
+.side-books .side-item.active{background:color-mix(in srgb, var(--book-color,var(--accent)) 14%, #fff);color:var(--book-color,var(--accent-ink))}
 
 .summary-wrap{padding:6px 14px 10px;min-width:0}
 @media (min-width:1024px){ .summary-wrap{padding:6px 26px 12px} }
@@ -315,6 +320,14 @@ ul{margin:0;padding:0}
 .chip{padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:11.5px;font-weight:700;color:var(--ink-2)}
 .chip.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
 
+/* ============================== iOS 당겨서 새로고침 ============================== */
+.ptr-indicator{position:fixed;left:0;right:0;top:0;height:0;display:flex;align-items:flex-end;justify-content:center;padding-bottom:8px;overflow:hidden;background:linear-gradient(180deg,var(--accent-soft),rgba(226,242,239,0));color:var(--accent-ink);font-size:12px;font-weight:700;z-index:60;pointer-events:none;transition:height .18s ease}
+.ptr-indicator.dragging{transition:none}
+.ptr-indicator .ptr-spin{display:inline-block;margin-right:5px}
+.ptr-indicator.ready .ptr-spin{transform:rotate(180deg)}
+.ptr-indicator.loading .ptr-spin{animation:ptrspin .8s linear infinite}
+@keyframes ptrspin{to{transform:rotate(360deg)}}
+
 .toast-root{position:fixed;left:0;right:0;bottom:74px;z-index:200;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 14px}
 @media (min-width:1024px){ .toast-root{bottom:26px} }
 .toast{background:#1e2421;color:#fff;padding:9px 14px;border-radius:12px;font-size:12.5px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:100%}
@@ -348,6 +361,7 @@ ul{margin:0;padding:0}
   <nav class="bottom-nav" id="bottomNav" aria-label="하단 메뉴"></nav>
 </div>
 
+<div id="ptrIndicator" class="ptr-indicator" hidden aria-hidden="true"><span><span class="ptr-spin">↓</span><span class="ptr-text">당겨서 새로고침</span></span></div>
 <div id="modalRoot"></div>
 <div id="toastRoot" class="toast-root" aria-live="polite"></div>
 
@@ -383,11 +397,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 <!-- 앱 스크립트 (src/app.js 를 build_index.py 가 인라인) -->
 <script>
 /* =============================================================================
- * 부부 전용 가계부 — 1차 MVP 초안 (단일 HTML / 데모·로컬 mock 모드 + Supabase 로그인 골격)
+ * 부부 전용 가계부 — 단일 HTML 앱 (데모 localStorage 모드 + Supabase 실제 DB 연동)
  * -----------------------------------------------------------------------------
  * - 데모 모드: 모든 데이터를 localStorage 에 저장 (Supabase DB에는 아무것도 쓰지 않음)
- * - Supabase 모드: Auth 로그인(비밀번호 / 매직링크)만 실제 REST 호출 골격이며,
- *   데이터 CRUD 연동은 2차 작업에서 이 파일의 store 접근부를 supabase-js 로 교체한다.
+ * - Supabase 모드: Auth 이메일+비밀번호 로그인 후 ledger_* 테이블을 REST 로 읽고 쓰며,
+ *   탭 복귀/포커스 즉시 동기화 + 10초 폴링, 토큰 자동 갱신, Excel 가져오기/되돌리기까지
+ *   실제 DB에 반영한다.
  * - 외부 차트 라이브러리 없이 SVG/CSS 로 차트를 그린다. Excel 입출력은 인라인 SheetJS 사용.
  * ============================================================================= */
 (function () {
@@ -400,9 +415,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   var LS_SESSION = 'couple-ledger-session-v1';
   var LS_SUPA = 'couple-ledger-supabase-config-v1';
 
+  // 기본 연결값(공개 publishable key — service_role 키가 아니다)
+  var DEFAULT_SUPA_URL = 'https://tyhbefdpywddqjhoaxvp.supabase.co';
+  var DEFAULT_SUPA_KEY = 'sb_publishable_r0eIAKRqeGNgs0kIL_cRmA_JPadt15_';
+
   var BOOK_SOEUN = '11111111-1111-4111-8111-111111111101';
   var BOOK_FIXED = '11111111-1111-4111-8111-111111111102';
   var BOOK_EUNHO = '11111111-1111-4111-8111-111111111103';
+  var BOOK_SOI   = '11111111-1111-4111-8111-111111111104';
 
   var PARENT_EMOJI = {
     '수입': '💰', '식비': '🍚', '생활': '🧻', '주거': '🏠', '교통': '🚗', '육아': '🍼',
@@ -419,7 +439,21 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   var SOURCE_LABEL = { manual: '수동', sms: '문자', excel_import: '엑셀', recurring: '고정' };
 
   function byId(id) { return document.getElementById(id); }
-  function uid(prefix) { return prefix + '_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3); }
+  // RFC4122 v4 UUID (Supabase uuid PK 용). crypto.randomUUID 가 없는 환경도 지원.
+  function uuidv4() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (e) { /* fall through */ }
+    var bytes = new Array(16);
+    var c = window.crypto || window.msCrypto;
+    if (c && c.getRandomValues) { var arr = new Uint8Array(16); c.getRandomValues(arr); for (var j = 0; j < 16; j++) bytes[j] = arr[j]; }
+    else { for (var k = 0; k < 16; k++) bytes[k] = Math.floor(Math.random() * 256); }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    var hex = bytes.map(function (b) { return (b + 0x100).toString(16).slice(1); }).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+  function uid() { return uuidv4(); }
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
@@ -481,7 +515,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var books = [
       { id: BOOK_SOEUN, name: '소은가게부', color: '#0f766e', sortOrder: 1, isDefault: true, description: '부부 공용 생활비 가계부' },
       { id: BOOK_FIXED, name: '고정지출', color: '#b45309', sortOrder: 2, isDefault: false, description: '매월 반복되는 고정비/보험/저축' },
-      { id: BOOK_EUNHO, name: '은호', color: '#4338ca', sortOrder: 3, isDefault: false, description: '은호 개인 가계부' }
+      { id: BOOK_EUNHO, name: '은호', color: '#4338ca', sortOrder: 3, isDefault: false, description: '은호 개인 가계부' },
+      { id: BOOK_SOI, name: '소이', color: '#be185d', sortOrder: 4, isDefault: false, description: '소이 개인 가계부' }
     ];
 
     var seedCats = [
@@ -713,6 +748,49 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       });
     });
 
+    // --- 소이 개인 ---
+    var soiItems = [
+      [2, '식비/카페·간식', '메가커피', 2800, 'asset1', ['카페'], '09:20'],
+      [3, '육아/기저귀·분유', '분유 보충', 32000, 'card1', ['육아'], '11:10'],
+      [5, '식비/외식', '김밥천국', 9500, 'asset1', ['점심'], '12:25'],
+      [6, '의료·건강/병원', '산부인과', 12000, 'card1', ['건강'], '10:40'],
+      [7, '교통/대중교통', '지하철·버스', 1500, 'asset1', [], '08:50'],
+      [8, '식비/카페·간식', '스타벅스', 6100, 'card1', ['카페'], '14:35'],
+      [9, '의류·미용/미용', '미용실', 30000, 'card1', [], '13:00'],
+      [10, '식비/마트·장보기', '컬리 장보기', 38600, 'card1', ['장보기', '온라인'], '20:40'],
+      [11, '육아/아동용품', '육아용품점', 18900, 'card1', ['육아'], '15:15'],
+      [12, '생활/생필품', '다이소', 7000, 'asset1', [], '16:05'],
+      [13, '문화·여가/취미', '키즈카페', 16000, 'card1', ['육아'], '14:50'],
+      [14, '식비/배달·간편식', '배달의민족', 21500, 'card1', ['배달'], '19:25'],
+      [15, '식비/외식', '파스타집', 32000, 'card1', ['저녁'], '19:40'],
+      [16, '의료·건강/약국', '약국', 5800, 'asset1', [], '11:30'],
+      [17, '식비/카페·간식', '스타벅스', 5600, 'card1', ['카페'], '15:00'],
+      [18, '생활/생필품', '쿠팡 생필품', 19800, 'card1', ['온라인'], '10:20'],
+      [19, '교통/택시', '택시', 13200, 'card1', [], '21:50'],
+      [20, '육아/병원·접종', '소아과', 8000, 'asset1', ['육아'], '10:15'],
+      [21, '식비/마트·장보기', '이마트 장보기', 58200, 'card1', ['장보기'], '11:00'],
+      [22, '문화·여가/구독·OTT', '구독 서비스', 9900, 'card1', ['구독'], '09:05'],
+      [23, '식비/카페·간식', '메가커피', 2500, 'asset1', ['카페'], '09:35'],
+      [24, '경조사/선물', '선물 구입', 25000, 'card1', ['경조사'], '16:40'],
+      [25, '식비/배달·간편식', '쿠팡이츠', 17900, 'card1', ['배달'], '19:55'],
+      [26, '생활/생필품', 'GS25', 4800, 'asset1', ['편의점'], '21:20'],
+      [27, '식비/카페·간식', '스타벅스', 5900, 'card1', ['카페'], '14:10']
+    ];
+    months.forEach(function (mk) {
+      var sideDate = monthDate(mk, 20);
+      if (sideDate) addTxn({ bookId: BOOK_SOI, date: sideDate, time: '10:00', kind: 'income', amount: 150000, catKey: '수입/부수입', assetId: 'as_1', merchant: '부수입', tags: ['부수입'] });
+      soiItems.forEach(function (it) {
+        var ds = monthDate(mk, it[0]);
+        if (!ds) return;
+        addTxn({
+          bookId: BOOK_SOI, date: ds, time: it[6], kind: 'expense', amount: it[3], catKey: it[1],
+          cardId: it[4] === 'card1' ? 'cd_1' : null,
+          assetId: it[4] === 'asset1' ? 'as_1' : null,
+          merchant: it[2], tags: it[5]
+        });
+      });
+    });
+
     // --- 예산 ---
     var budgets = [];
     var bSeq = 0;
@@ -751,6 +829,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       addBudget(BOOK_EUNHO, mk, '교통/주유', 150000);
       addBudget(BOOK_EUNHO, mk, '생활/생필품', 100000);
       addBudget(BOOK_EUNHO, mk, '문화·여가/취미', 90000);
+
+      addBudget(BOOK_SOI, mk, null, 650000);
+      addBudget(BOOK_SOI, mk, '식비/카페·간식', 60000);
+      addBudget(BOOK_SOI, mk, '식비/마트·장보기', 150000);
+      addBudget(BOOK_SOI, mk, '육아/기저귀·분유', 200000);
+      addBudget(BOOK_SOI, mk, '육아/아동용품', 80000);
+      addBudget(BOOK_SOI, mk, '의류·미용/미용', 50000);
     });
 
     // --- TODO / 메모 ---
@@ -793,7 +878,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   var ui = {
     screen: 'login',
-    loginTab: 'demo',
+    loginTab: 'supabase',
     view: 'calendar',
     settingsTab: 'general',
     masterTab: 'categories',
@@ -820,7 +905,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return fresh;
   }
   function persist() {
+    if (isSupabaseSession()) { return scheduleSupabaseSync(); }
     try { localStorage.setItem(LS_STORE, JSON.stringify(store)); } catch (e) { /* ignore */ }
+    return Promise.resolve();
   }
   function loadSession() {
     try { return JSON.parse(localStorage.getItem(LS_SESSION) || 'null'); } catch (e) { return null; }
@@ -831,6 +918,519 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function saveSupaCfg(c) { try { localStorage.setItem(LS_SUPA, JSON.stringify(c)); } catch (e) { /* ignore */ } }
 
   var session = null;
+
+  // ===========================================================================
+  // 2-B. Supabase REST 연동 — ledger_* 12종 CRUD · 토큰 자동 갱신 · 동기화
+  // ===========================================================================
+  var SYNC_STATE = { inFlight: false, dirty: false, pending: false, refreshing: false, timer: null, lastSyncAt: 0, loginNotice: '', listenersBound: false };
+  var lastSynced = null;          // 마지막으로 DB와 일치한다고 확인된 스냅샷
+  var txExtraColsEnabled = true;  // 확장 컬럼(할부·보조통화·등록자) 지원 여부 (없으면 자동 감지해 제외)
+
+  function supaCfg() {
+    var c = loadSupaCfg();
+    return {
+      url: String(c.projectUrl || DEFAULT_SUPA_URL).replace(/\/+$/, ''),
+      key: String(c.publishableKey || c.anonKey || DEFAULT_SUPA_KEY)
+    };
+  }
+  function isSupabaseSession() { return !!(session && session.mode === 'supabase' && session.accessToken); }
+  function numOrNull(v) { return (v === '' || v == null || !isFinite(Number(v))) ? null : Number(v); }
+  function txtOrNull(v) { var s = v == null ? '' : String(v); return s === '' ? null : s; }
+  function arrOf(v) { return Array.isArray(v) ? v : []; }
+
+  var TABLE_DEFS = [
+    { key: 'books', table: 'ledger_books', order: 'sort_order.asc',
+      toDb: function (b) { return { id: b.id, name: b.name, description: txtOrNull(b.description), color: b.color || '#0f766e', sort_order: Number(b.sortOrder) || 0, is_default: !!b.isDefault, is_active: b.active !== false }; },
+      fromDb: function (r) { return { id: r.id, name: r.name, description: r.description || '', color: r.color || '#0f766e', sortOrder: Number(r.sort_order) || 0, isDefault: !!r.is_default, active: r.is_active !== false }; } },
+    { key: 'categories', table: 'ledger_categories', order: 'sort_order.asc',
+      toDb: function (c) { return { id: c.id, book_id: c.bookId || null, parent_name: c.parent || '기타', name: c.name, kind: c.kind || 'expense', is_savings_or_insurance: !!c.savings, sort_order: Number(c.sortOrder) || 0, is_active: c.active !== false }; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id || null, parent: r.parent_name || '기타', name: r.name, kind: r.kind || 'expense', savings: !!r.is_savings_or_insurance, sortOrder: Number(r.sort_order) || 0, active: r.is_active !== false }; } },
+    { key: 'assets', table: 'ledger_assets', order: 'sort_order.asc',
+      toDb: function (a) { return { id: a.id, name: a.name, asset_type: a.type || 'bank_account', institution: txtOrNull(a.institution), account_masked: txtOrNull(a.accountMasked), initial_balance: Number(a.initialBalance) || 0, currency: 'KRW', is_active: a.active !== false, sort_order: Number(a.sortOrder) || 0, memo: txtOrNull(a.memo) }; },
+      fromDb: function (r) { return { id: r.id, name: r.name, type: r.asset_type || 'bank_account', institution: r.institution || '', accountMasked: r.account_masked || '', initialBalance: Number(r.initial_balance) || 0, sortOrder: Number(r.sort_order) || 0, memo: r.memo || '' }; } },
+    { key: 'cards', table: 'ledger_cards', order: 'sort_order.asc',
+      toDb: function (c) { return { id: c.id, name: c.name, issuer: txtOrNull(c.issuer), card_type: c.type || 'credit', last4: c.last4 || null, default_book_id: c.defaultBookId || null, monthly_target_amount: Number(c.monthlyTarget) || 0, performance_start_day: Number(c.perfStartDay) || 1, payment_day: numOrNull(c.paymentDay), is_instant_settlement: !!(c.instant || c.is_instant_settlement), settlement_asset_id: c.settlementAssetId || null, settlement_day: numOrNull(c.settlementDay), color: c.color || '#334155', memo: txtOrNull(c.memo), sort_order: Number(c.sortOrder) || 0, is_active: c.active !== false }; },
+      fromDb: function (r) { return { id: r.id, name: r.name, issuer: r.issuer || '기타', type: r.card_type || 'credit', last4: r.last4 || null, defaultBookId: r.default_book_id || null, monthlyTarget: Number(r.monthly_target_amount) || 0, perfStartDay: Number(r.performance_start_day) || 1, paymentDay: r.payment_day == null ? null : Number(r.payment_day), instant: !!r.is_instant_settlement, settlementAssetId: r.settlement_asset_id || null, settlementDay: r.settlement_day == null ? null : Number(r.settlement_day), color: r.color || '#334155', memo: r.memo || '', sortOrder: Number(r.sort_order) || 0, active: r.is_active !== false }; } },
+    { key: 'recurring', table: 'ledger_recurring_rules', order: 'day_of_month.asc',
+      toDb: function (r) { return { id: r.id, book_id: r.bookId || BOOK_FIXED, name: r.name, kind: r.kind || 'expense', amount: Number(r.amount) || 0, category_id: r.categoryId || null, asset_id: r.assetId || null, to_asset_id: r.toAssetId || null, card_id: r.cardId || null, day_of_month: Number(r.dayOfMonth) || 1, interval_months: Number(r.intervalMonths) || 1, start_month: String(r.startMonth || (monthKeyOf(new Date()) + '-01')).slice(0, 8) + '01', end_month: r.endMonth || null, auto_post: !!r.autoPost, tags: arrOf(r.tags), memo: txtOrNull(r.memo), is_active: r.active !== false }; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id, name: r.name, kind: r.kind || 'expense', amount: Number(r.amount) || 0, categoryId: r.category_id || null, assetId: r.asset_id || null, toAssetId: r.to_asset_id || null, cardId: r.card_id || null, dayOfMonth: Number(r.day_of_month) || 1, intervalMonths: Number(r.interval_months) || 1, startMonth: r.start_month ? String(r.start_month).slice(0, 10) : null, endMonth: r.end_month ? String(r.end_month).slice(0, 10) : null, autoPost: !!r.auto_post, tags: arrOf(r.tags), memo: r.memo || '', active: r.is_active !== false }; } },
+    { key: 'importBatches', table: 'ledger_import_batches', order: 'created_at.desc',
+      toDb: function (b) { var src = ['couple_ledger_backup', 'hansseu_excel', 'other'].indexOf(b.source) >= 0 ? b.source : 'other'; return { id: b.id, file_name: b.fileName || 'import.xlsx', source: src, row_count: Number(b.rowCount) || 0, inserted_count: Number(b.inserted) || 0, skipped_count: Number(b.skipped) || 0, error_count: Number(b.errorCount) || 0, status: b.status || 'completed', options: { created: b.created || {} }, created_at: b.at || new Date().toISOString() }; },
+      fromDb: function (r) { return { id: r.id, fileName: r.file_name, source: r.source, at: r.created_at ? new Date(r.created_at).toISOString() : null, rowCount: Number(r.row_count) || 0, inserted: Number(r.inserted_count) || 0, skipped: Number(r.skipped_count) || 0, created: (r.options && r.options.created) || null }; } },
+    { key: 'budgets', table: 'ledger_budgets', order: 'budget_month.asc',
+      toDb: function (b) { return { id: b.id, book_id: b.bookId || null, category_id: b.categoryId || null, budget_month: String(b.month || monthKeyOf(new Date())).slice(0, 7) + '-01', amount: Number(b.amount) || 0 }; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id || null, categoryId: r.category_id || null, month: String(r.budget_month || '').slice(0, 7), amount: Number(r.amount) || 0 }; } },
+    { key: 'smsRules', table: 'ledger_sms_rules', order: 'priority.asc',
+      toDb: function (r) { return { id: r.id, name: r.name || '', rule_type: r.ruleType === 'replace' ? 'replace' : 'exclude', match_mode: r.matchMode || 'contains', pattern: r.pattern, replacement: r.replacement == null ? '' : String(r.replacement), target_field: r.targetField || 'raw', priority: Number(r.priority) || 100, is_active: r.active !== false, note: txtOrNull(r.note) }; },
+      fromDb: function (r) { return { id: r.id, name: r.name || '', ruleType: r.rule_type, matchMode: r.match_mode || 'contains', pattern: r.pattern, replacement: r.replacement || '', targetField: r.target_field || 'raw', priority: Number(r.priority) || 100, active: r.is_active !== false, note: r.note || '' }; } },
+    { key: 'todos', table: 'ledger_todos', order: 'created_at.asc',
+      toDb: function (t) { return { id: t.id, book_id: t.bookId || null, title: t.title, due_date: t.dueDate || null, priority: Number(t.priority) || 2, is_done: !!t.done, done_at: t.doneAt || null, tags: arrOf(t.tags), memo: txtOrNull(t.memo), created_at: t.createdAt || new Date().toISOString() }; },
+      fromDb: function (r) { return { id: r.id, title: r.title, dueDate: r.due_date || null, priority: Number(r.priority) || 2, done: !!r.is_done, doneAt: r.done_at || null, bookId: r.book_id || null, tags: arrOf(r.tags), memo: r.memo || '', createdAt: r.created_at ? new Date(r.created_at).toISOString() : null }; } },
+    { key: 'memos', table: 'ledger_memos', order: 'created_at.asc',
+      toDb: function (m) { return { id: m.id, book_id: m.bookId || null, title: txtOrNull(m.title), body: m.body || '', is_pinned: !!m.pinned, tags: arrOf(m.tags), created_at: m.createdAt || new Date().toISOString() }; },
+      fromDb: function (r) { return { id: r.id, title: r.title || '', body: r.body || '', pinned: !!r.is_pinned, bookId: r.book_id || null, tags: arrOf(r.tags), createdAt: r.created_at ? new Date(r.created_at).toISOString() : null, updatedAt: r.updated_at }; } },
+    { key: 'transactions', table: 'ledger_transactions', order: 'txn_date.asc,txn_time.asc,created_at.asc',
+      toDb: function (t) { var row = { id: t.id, book_id: t.bookId, txn_date: t.date, txn_time: t.time || null, kind: t.kind, amount: Number(t.amount) || 0, category_id: t.categoryId || null, asset_id: t.assetId || null, to_asset_id: t.toAssetId || null, card_id: t.cardId || null, merchant: txtOrNull(t.merchant), memo: txtOrNull(t.memo), tags: arrOf(t.tags), is_instant_settlement: !!t.instant, settlement_status: t.settlementStatus || 'none', settled_date: t.settledDate || null, recurring_rule_id: t.recurringRuleId || null, source: t.source || 'manual', ingest_hash: t.ingestHash || null, raw_sms: t.rawSms || null, import_batch_id: t.importBatchId || null, created_at: t.createdAt || new Date().toISOString() }; if (txExtraColsEnabled) { row.installment_label = t.installmentLabel || null; row.sub_currency = t.subCurrency || null; row.sub_rate = t.subRate == null ? null : t.subRate; row.sub_amount = t.subAmount == null ? null : t.subAmount; row.registrant = t.registrant || null; } return row; },
+      fromDb: function (r) { return { id: r.id, bookId: r.book_id, date: r.txn_date, time: r.txn_time ? String(r.txn_time).slice(0, 5) : null, kind: r.kind, amount: Number(r.amount) || 0, categoryId: r.category_id || null, assetId: r.asset_id || null, toAssetId: r.to_asset_id || null, cardId: r.card_id || null, merchant: r.merchant || '', memo: r.memo || '', tags: arrOf(r.tags), instant: !!r.is_instant_settlement, settlementStatus: r.settlement_status || 'none', settledDate: r.settled_date || null, recurringRuleId: r.recurring_rule_id || null, source: r.source || 'manual', ingestHash: r.ingest_hash || null, rawSms: r.raw_sms || null, importBatchId: r.import_batch_id || null, createdAt: r.created_at ? new Date(r.created_at).toISOString() : null, installmentLabel: r.installment_label || null, subCurrency: r.sub_currency || null, subRate: r.sub_rate == null ? null : Number(r.sub_rate), subAmount: r.sub_amount == null ? null : Number(r.sub_amount), registrant: r.registrant || null }; } }
+  ];
+  var TABLE_BY_KEY = {};
+  TABLE_DEFS.forEach(function (d) { TABLE_BY_KEY[d.key] = d; });
+  var WRITE_ORDER = ['books', 'categories', 'assets', 'cards', 'recurring', 'importBatches', 'budgets', 'smsRules', 'todos', 'memos', 'transactions'];
+  var DELETE_ORDER = ['transactions', 'budgets', 'todos', 'memos', 'smsRules', 'importBatches', 'recurring', 'cards', 'assets', 'categories', 'books'];
+
+  var SETTINGS_DEF = {
+    toDb: function (s) { return { id: 1, household_name: (s.householdName || '우리 가계부').slice(0, 60), month_start_day: Math.min(28, Math.max(1, Number(s.monthStartDay) || 1)), week_start_dow: Math.min(6, Math.max(0, Number(s.weekStartDow) || 0)), currency: /^[A-Z]{3}$/.test(String(s.currency || '')) ? s.currency : 'KRW' }; },
+    fromDb: function (r) { return { householdName: r.household_name || '우리 가계부', monthStartDay: Number(r.month_start_day) || 1, weekStartDow: Number(r.week_start_dow) || 0, currency: r.currency || 'KRW' }; }
+  };
+
+  function snapshotStore(st) {
+    st = st || store || {};
+    var snap = { settings: SETTINGS_DEF.toDb(st.settings || {}) };
+    TABLE_DEFS.forEach(function (def) {
+      var map = {};
+      (st[def.key] || []).forEach(function (it) { if (it && it.id) map[it.id] = def.toDb(it); });
+      snap[def.key] = map;
+    });
+    return snap;
+  }
+
+  function saveTokensFromAuth(data, fallbackEmail) {
+    session = {
+      mode: 'supabase',
+      email: (data.user && data.user.email) || fallbackEmail || (session && session.email) || '',
+      userId: (data.user && data.user.id) || (session && session.userId) || null,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || (session && session.refreshToken) || null,
+      expiresAt: data.expires_at || (Math.floor(Date.now() / 1000) + (Number(data.expires_in) || 3600)),
+      obtainedAt: new Date().toISOString()
+    };
+    saveSession(session);
+  }
+
+  var refreshPromise = null;
+  function refreshSupabaseSession() {
+    if (refreshPromise) return refreshPromise; // 동시 요청 시 갱신 1회만 수행
+    refreshPromise = doRefreshSupabaseSession().then(function (s) { refreshPromise = null; return s; }, function (e) { refreshPromise = null; throw e; });
+    return refreshPromise;
+  }
+  async function doRefreshSupabaseSession() {
+    if (!session || !session.refreshToken) { var e1 = new Error('no refresh token'); e1.auth = true; throw e1; }
+    var cfg = supaCfg();
+    var res = await fetch(cfg.url + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apikey': cfg.key },
+      body: JSON.stringify({ refresh_token: session.refreshToken })
+    });
+    if (!res.ok) { var e2 = new Error('refresh failed (HTTP ' + res.status + ')'); e2.auth = true; throw e2; }
+    var data = await res.json().catch(function () { return null; });
+    if (!data || !data.access_token) { var e3 = new Error('refresh returned no token'); e3.auth = true; throw e3; }
+    saveTokensFromAuth(data, session.email);
+    syncTokensToBackupSession();
+    return session;
+  }
+  function syncTokensToBackupSession() {
+    if (session && session.mode === 'supabase') saveSession(session);
+  }
+
+  function handleAuthExpired(msg) {
+    clearSession();
+    session = null;
+    lastSynced = null;
+    SYNC_STATE.pending = false;
+    SYNC_STATE.dirty = false;
+    stopSyncTimers();
+    try { closeModal(); } catch (e) { /* ignore */ }
+    ui.screen = 'login';
+    ui.loginTab = 'supabase';
+    SYNC_STATE.loginNotice = msg || '세션이 만료되었습니다. 다시 로그인해 주세요.';
+    renderLogin();
+  }
+
+  async function supaFetch(path, opts, retried) {
+    opts = opts || {};
+    if (isSupabaseSession() && session.expiresAt && (Math.floor(Date.now() / 1000) >= Number(session.expiresAt) - 30)) {
+      try { await refreshSupabaseSession(); } catch (e) { handleAuthExpired('세션이 만료되었습니다. 다시 로그인해 주세요.'); var ea = new Error('auth expired'); ea.auth = true; throw ea; }
+    }
+    var cfg = supaCfg();
+    var headers = {};
+    Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
+    headers['apikey'] = cfg.key;
+    headers['Authorization'] = 'Bearer ' + (isSupabaseSession() ? session.accessToken : cfg.key);
+    if (opts.body != null && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    var res = await fetch(cfg.url + path, { method: opts.method || 'GET', headers: headers, body: opts.body != null ? opts.body : undefined });
+    if (res.status === 401 && !retried && isSupabaseSession() && session.refreshToken) {
+      try { await refreshSupabaseSession(); } catch (e) { handleAuthExpired('세션이 만료되었습니다. 다시 로그인해 주세요.'); var e2 = new Error('auth expired'); e2.auth = true; throw e2; }
+      return supaFetch(path, opts, true);
+    }
+    if (res.status === 401 && isSupabaseSession()) {
+      handleAuthExpired('세션이 만료되었습니다. 다시 로그인해 주세요.');
+      var e3 = new Error('auth expired'); e3.auth = true; throw e3;
+    }
+    return res;
+  }
+
+  async function supaJson(res, what) {
+    if (!res.ok) {
+      var body = null;
+      try { body = await res.json(); } catch (e) { /* ignore */ }
+      var msg = (body && (body.message || body.msg || body.error_description || body.error)) || ('HTTP ' + res.status);
+      var err = new Error(msg);
+      err.status = res.status;
+      err.code = body && body.code;
+      err.body = body;
+      err.what = what || '';
+      throw err;
+    }
+    if (res.status === 204) return null;
+    var text = await res.text();
+    if (!text) return null;
+    try { return JSON.parse(text); } catch (e) { return null; }
+  }
+
+  async function supaSelectAll(table, order) {
+    var out = [];
+    var page = 1000;
+    for (var offset = 0; offset < 100000; offset += page) {
+      var q = '/rest/v1/' + table + '?select=*' + (order ? '&order=' + order : '') + '&limit=' + page + '&offset=' + offset;
+      var res = await supaFetch(q);
+      var rows = await supaJson(res, table);
+      if (!Array.isArray(rows)) rows = rows ? [rows] : [];
+      out = out.concat(rows);
+      if (rows.length < page) break;
+    }
+    return out;
+  }
+
+  async function fetchStoreFromSupabase() {
+    var reqKeys = ['settings', 'books', 'categories', 'assets', 'cards', 'recurring', 'importBatches', 'budgets', 'smsRules', 'todos', 'memos', 'transactions', 'members'];
+    var reqs = {
+      settings: supaSelectAll('ledger_settings', 'id.asc'),
+      books: supaSelectAll('ledger_books', 'sort_order.asc'),
+      categories: supaSelectAll('ledger_categories', 'sort_order.asc'),
+      assets: supaSelectAll('ledger_assets', 'sort_order.asc'),
+      cards: supaSelectAll('ledger_cards', 'sort_order.asc'),
+      recurring: supaSelectAll('ledger_recurring_rules', 'day_of_month.asc'),
+      importBatches: supaSelectAll('ledger_import_batches', 'created_at.desc'),
+      budgets: supaSelectAll('ledger_budgets', 'budget_month.asc'),
+      smsRules: supaSelectAll('ledger_sms_rules', 'priority.asc'),
+      todos: supaSelectAll('ledger_todos', 'created_at.asc'),
+      memos: supaSelectAll('ledger_memos', 'created_at.asc'),
+      transactions: supaSelectAll('ledger_transactions', 'txn_date.asc,txn_time.asc,created_at.asc'),
+      members: supaSelectAll('ledger_members', 'created_at.asc')
+    };
+    var results = await Promise.all(reqKeys.map(function (k) { return reqs[k]; }));
+    var raw = {};
+    reqKeys.forEach(function (k, i) { raw[k] = results[i] || []; });
+    // 확장 컬럼(installment_label 등)이 실제 DB에 있는지 감지 (행이 있을 때 컬럼 키 존재 여부로 판단)
+    if (raw.transactions.length) {
+      txExtraColsEnabled = Object.prototype.hasOwnProperty.call(raw.transactions[0], 'installment_label');
+    }
+    var st = {
+      version: 1,
+      settings: raw.settings[0] ? SETTINGS_DEF.fromDb(raw.settings[0]) : { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' },
+      members: raw.members.map(function (r) { return { userId: r.user_id, displayName: r.display_name, role: r.role, isActive: r.is_active !== false }; }),
+      books: raw.books.map(TABLE_BY_KEY.books.fromDb),
+      categories: raw.categories.map(TABLE_BY_KEY.categories.fromDb),
+      assets: raw.assets.map(TABLE_BY_KEY.assets.fromDb),
+      cards: raw.cards.map(TABLE_BY_KEY.cards.fromDb),
+      recurring: raw.recurring.map(TABLE_BY_KEY.recurring.fromDb),
+      importBatches: raw.importBatches.map(TABLE_BY_KEY.importBatches.fromDb),
+      budgets: raw.budgets.map(TABLE_BY_KEY.budgets.fromDb),
+      smsRules: raw.smsRules.map(TABLE_BY_KEY.smsRules.fromDb),
+      todos: raw.todos.map(TABLE_BY_KEY.todos.fromDb),
+      memos: raw.memos.map(TABLE_BY_KEY.memos.fromDb),
+      transactions: raw.transactions.map(TABLE_BY_KEY.transactions.fromDb)
+    };
+    return st;
+  }
+
+  function sameMembers(a, b) { return JSON.stringify(a || []) === JSON.stringify(b || []); }
+
+  async function loadFromSupabase() {
+    var fresh = await fetchStoreFromSupabase();
+    var changed = false;
+    if (!store) { store = fresh; changed = true; }
+    else {
+      var changedRows = JSON.stringify(snapshotStore(store)) !== JSON.stringify(snapshotStore(fresh));
+      var changedMembers = !sameMembers(store.members, fresh.members);
+      if (changedRows || changedMembers) { store = fresh; changed = true; }
+    }
+    lastSynced = snapshotStore(store);
+    SYNC_STATE.lastSyncAt = Date.now();
+    return changed;
+  }
+
+  function friendlyDbError(e) {
+    var m = (e && e.message) || String(e);
+    if (/duplicate key|unique/i.test(m)) return '이미 같은 값이 있습니다 (' + m.slice(0, 100) + ')';
+    if (/row-level security|permission denied/i.test(m)) return '권한이 없습니다. ledger_members 등록을 확인해 주세요.';
+    if (/check constraint|violates/i.test(m)) return '데이터 제약 조건에 맞지 않습니다 (' + m.slice(0, 120) + ')';
+    if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return '네트워크 연결을 확인해 주세요.';
+    return m.slice(0, 140);
+  }
+
+  function diffSnapshots(base, target) {
+    var upserts = {}, deletes = {};
+    var settingsChanged = !base || JSON.stringify(base.settings) !== JSON.stringify(target.settings);
+    TABLE_DEFS.forEach(function (def) {
+      var b = (base && base[def.key]) || {};
+      var t = target[def.key] || {};
+      var up = [], del = [];
+      Object.keys(t).forEach(function (id) { if (JSON.stringify(b[id]) !== JSON.stringify(t[id])) up.push(t[id]); });
+      Object.keys(b).forEach(function (id) { if (!t[id]) del.push(id); });
+      upserts[def.key] = up; deletes[def.key] = del;
+    });
+    return { settingsChanged: settingsChanged, upserts: upserts, deletes: deletes };
+  }
+
+  async function supaUpsertRows(table, rows, chunkSize) {
+    chunkSize = chunkSize || 200;
+    for (var i = 0; i < rows.length; i += chunkSize) {
+      var chunk = rows.slice(i, i + chunkSize);
+      var res = await supaFetch('/rest/v1/' + table + '?on_conflict=id', {
+        method: 'POST',
+        headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(chunk)
+      });
+      if (!res.ok) {
+        var body = null; try { body = await res.json(); } catch (e) { /* ignore */ }
+        var err = new Error((body && (body.message || body.error || body.hint)) || ('HTTP ' + res.status));
+        err.status = res.status; err.code = body && body.code; err.body = body; err.table = table;
+        throw err;
+      }
+    }
+  }
+  async function supaDeleteIds(table, ids, chunkSize) {
+    chunkSize = chunkSize || 80;
+    for (var i = 0; i < ids.length; i += chunkSize) {
+      var chunk = ids.slice(i, i + chunkSize);
+      var res = await supaFetch('/rest/v1/' + table + '?id=in.(' + chunk.join(',') + ')', { method: 'DELETE' });
+      if (!res.ok) {
+        var body = null; try { body = await res.json(); } catch (e) { /* ignore */ }
+        var err = new Error((body && (body.message || body.error)) || ('HTTP ' + res.status));
+        err.status = res.status; err.code = body && body.code; err.table = table;
+        throw err;
+      }
+    }
+  }
+
+  async function pushDiffToSupabase() {
+    if (!isSupabaseSession()) return null;
+    var target = snapshotStore(store);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var d = diffSnapshots(lastSynced, target);
+      try {
+        if (d.settingsChanged) await supaUpsertRows('ledger_settings', [target.settings], 1);
+        for (var wi = 0; wi < WRITE_ORDER.length; wi++) {
+          var def = TABLE_BY_KEY[WRITE_ORDER[wi]];
+          var rows = d.upserts[def.key];
+          if (rows && rows.length) await supaUpsertRows(def.table, rows, def.key === 'transactions' ? 150 : 200);
+        }
+        for (var di = 0; di < DELETE_ORDER.length; di++) {
+          var ddef = TABLE_BY_KEY[DELETE_ORDER[di]];
+          var ids = d.deletes[ddef.key];
+          if (ids && ids.length) await supaDeleteIds(ddef.table, ids);
+        }
+        lastSynced = target;
+        SYNC_STATE.lastSyncAt = Date.now();
+        return d;
+      } catch (e) {
+        if (attempt === 0 && e && txExtraColsEnabled && /installment_label|sub_currency|sub_rate|sub_amount|registrant|column/i.test(e.message || '')) {
+          txExtraColsEnabled = false;
+          target = snapshotStore(store);
+          continue;
+        }
+        throw e;
+      }
+    }
+    return null;
+  }
+
+  var syncChain = Promise.resolve();
+  function scheduleSupabaseSync() {
+    if (!isSupabaseSession()) return syncChain;
+    if (SYNC_STATE.inFlight) { SYNC_STATE.dirty = true; return syncChain; }
+    SYNC_STATE.inFlight = true;
+    SYNC_STATE.dirty = false;
+    syncChain = syncChain.then(async function () {
+      try {
+        await pushDiffToSupabase();
+      } catch (e) {
+        if (e && e.auth) return;
+        console.error('Supabase sync failed:', e);
+        toast('DB 저장 오류: ' + friendlyDbError(e), 'err');
+        try {
+          await loadFromSupabase();
+          if (ui.screen === 'app' && !isEditingNow()) renderApp();
+        } catch (e2) { /* ignore */ }
+      } finally {
+        SYNC_STATE.inFlight = false;
+        if (SYNC_STATE.dirty) setTimeout(function () { scheduleSupabaseSync(); }, 0);
+        else if (SYNC_STATE.pending && !isEditingNow()) {
+          SYNC_STATE.pending = false;
+          setTimeout(function () { refreshFromSupabase({ reason: 'deferred' }); }, 60);
+        }
+      }
+    });
+    return syncChain;
+  }
+
+  function isModalOpen() { var r = byId('modalRoot'); return !!(r && r.innerHTML.trim() !== ''); }
+  function isEditingNow() {
+    if (isModalOpen()) return true;
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = String(el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select';
+  }
+
+  async function refreshFromSupabase(opts) {
+    opts = opts || {};
+    if (ui.screen !== 'app') return false;
+    if (!isSupabaseSession()) {
+      // 데모 모드: localStorage 데모 상태 재조회 (현재 탭·가계부·날짜·검색어는 ui 에 그대로 유지)
+      store = loadStore();
+      if (!isEditingNow() || opts.force) renderApp();
+      SYNC_STATE.lastSyncAt = Date.now();
+      return true;
+    }
+    if (SYNC_STATE.inFlight || SYNC_STATE.dirty) { SYNC_STATE.pending = true; return false; }
+    if (!opts.force && isEditingNow()) { SYNC_STATE.pending = true; return false; }
+    if (SYNC_STATE.refreshing) return false;
+    SYNC_STATE.refreshing = true;
+    try {
+      var changed = await loadFromSupabase();
+      if (changed) {
+        if (ui.bookId && !bookById(ui.bookId)) {
+          var def0 = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
+          ui.bookId = def0 ? def0.id : BOOK_SOEUN;
+        }
+        if (isEditingNow() && !opts.force) { SYNC_STATE.pending = true; }
+        else { renderApp(); }
+      }
+      return changed;
+    } catch (e) {
+      if (e && e.auth) return false;
+      console.error('Supabase refresh failed:', e);
+      if (!opts.silent) toast('동기화 오류: ' + friendlyDbError(e), 'err');
+      return false;
+    } finally {
+      SYNC_STATE.refreshing = false;
+    }
+  }
+
+  function flushPendingSync() {
+    if (!SYNC_STATE.pending) return;
+    if (isEditingNow()) return;
+    SYNC_STATE.pending = false;
+    setTimeout(function () { refreshFromSupabase({ reason: 'deferred' }); }, 60);
+  }
+
+  function stopSyncTimers() {
+    if (SYNC_STATE.timer) { clearInterval(SYNC_STATE.timer); SYNC_STATE.timer = null; }
+  }
+  var lastFocusSync = 0;
+  function triggerImmediateSync(force) {
+    if (ui.screen !== 'app' || !isSupabaseSession()) return;
+    if (document.visibilityState === 'hidden') return;
+    var now = Date.now();
+    if (!force && now - lastFocusSync < 400) return;
+    lastFocusSync = now;
+    refreshFromSupabase({ reason: force ? 'ptr' : 'focus', silent: true, force: !!force });
+  }
+  function startSyncTimers() {
+    stopSyncTimers();
+    if (!isSupabaseSession()) return;
+    SYNC_STATE.timer = setInterval(function () {
+      if (ui.screen !== 'app' || !isSupabaseSession()) return;
+      if (document.visibilityState === 'hidden') return;
+      refreshFromSupabase({ reason: 'poll', silent: true });
+    }, 10000);
+    if (!SYNC_STATE.listenersBound) {
+      SYNC_STATE.listenersBound = true;
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') triggerImmediateSync(false);
+      });
+      window.addEventListener('focus', function () { triggerImmediateSync(false); });
+      window.addEventListener('online', function () { triggerImmediateSync(false); });
+    }
+  }
+
+  // ---- iOS 전용 당겨서 새로고침(Pull-to-refresh) ---------------------------------
+  var PTR = { enabled: false, tracking: false, startY: 0, dist: 0, threshold: 72, loading: false };
+  function isIOSDevice() {
+    var ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    // iPadOS 13+ (MacIntel + 터치)
+    return navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1;
+  }
+  function ptrIndicator() { return byId('ptrIndicator'); }
+  function ptrSetHeight(px, text, cls) {
+    var el = ptrIndicator();
+    if (!el) return;
+    el.hidden = false;
+    el.style.height = Math.max(0, Math.round(px)) + 'px';
+    el.className = 'ptr-indicator' + (cls ? ' ' + cls : '');
+    var t = el.querySelector('.ptr-text');
+    if (t && text) t.textContent = text;
+  }
+  function ptrReset() {
+    var el = ptrIndicator();
+    if (!el) return;
+    el.style.height = '0px';
+    el.className = 'ptr-indicator';
+    setTimeout(function () { if (!PTR.loading && el.style.height === '0px') el.hidden = true; }, 200);
+  }
+  function ptrBlocked() {
+    if (ui.screen !== 'app') return true;
+    if (isModalOpen()) return true;
+    if (PTR.loading) return true;
+    var sc = window.scrollY || (document.scrollingElement && document.scrollingElement.scrollTop) || document.documentElement.scrollTop || 0;
+    return sc > 0;
+  }
+  function initPullToRefresh() {
+    if (!isIOSDevice()) return; // 안드로이드·PC 브라우저에서는 전혀 동작하지 않는다
+    PTR.enabled = true;
+    document.addEventListener('touchstart', function (ev) {
+      if (!PTR.enabled || ev.touches.length !== 1 || ptrBlocked()) { PTR.tracking = false; return; }
+      PTR.tracking = true; PTR.startY = ev.touches[0].clientY; PTR.dist = 0;
+    }, { passive: true });
+    document.addEventListener('touchmove', function (ev) {
+      if (!PTR.tracking) return;
+      if (ev.touches.length !== 1) { PTR.tracking = false; ptrReset(); return; }
+      if (ptrBlocked()) { PTR.tracking = false; ptrReset(); return; }
+      var dy = ev.touches[0].clientY - PTR.startY;
+      if (dy <= 0) { PTR.dist = 0; ptrReset(); return; }
+      if (ev.cancelable) ev.preventDefault();
+      PTR.dist = Math.min(140, dy * 0.55);
+      var ready = PTR.dist >= PTR.threshold;
+      ptrSetHeight(PTR.dist, ready ? '놓으면 새로고침' : '당겨서 새로고침', 'dragging' + (ready ? ' ready' : ''));
+    }, { passive: false });
+    function finish() {
+      if (!PTR.tracking) return;
+      PTR.tracking = false;
+      if (PTR.dist >= PTR.threshold) {
+        PTR.loading = true;
+        ptrSetHeight(PTR.threshold, '새로고침 중…', 'loading');
+        Promise.resolve(refreshFromSupabase({ reason: 'ptr', force: true, silent: true })).then(function (changed) {
+          PTR.loading = false;
+          ptrReset();
+          if (ui.screen === 'app') {
+            renderApp();
+            toast(changed ? '최신 데이터를 불러왔습니다' : '새로고침 완료', 'ok');
+          }
+        }, function () {
+          PTR.loading = false; ptrReset();
+        });
+      } else {
+        ptrReset();
+      }
+      PTR.dist = 0;
+    }
+    document.addEventListener('touchend', finish, { passive: true });
+    document.addEventListener('touchcancel', function () { PTR.tracking = false; PTR.dist = 0; if (!PTR.loading) ptrReset(); }, { passive: true });
+  }
+
 
   // ===========================================================================
   // 3. 조회 헬퍼
@@ -919,6 +1519,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     byId('modalRoot').innerHTML = '';
     document.documentElement.style.overflow = '';
     pendingConfirm = null;
+    flushPendingSync();
   }
   function modalHead(title) {
     return '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="modal-close" type="button" data-action="modal-close" aria-label="닫기">✕</button></div>';
@@ -950,49 +1551,53 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
 
   // ===========================================================================
-  // 5. 로그인 화면 (데모 / Supabase Auth 골격)
+  // 5. 로그인 화면 (Supabase 실제 DB 로그인 + 분리된 데모 샌드박스)
   // ===========================================================================
   function renderLogin() {
     var root = byId('loginRoot');
     var cfg = loadSupaCfg();
     var saved = loadSession();
-    var tab = ui.loginTab || 'demo';
+    var tab = ui.loginTab || 'supabase';
     var body = '';
     if (tab === 'demo') {
       body =
         '<ul class="login-list">' +
-          '<li><span>📒</span><span>가계부 3개(소은가게부 · 고정지출 · 은호) 전환과 상단 수입/지출/합계/순수 지출 요약</span></li>' +
+          '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계/순수 지출 요약</span></li>' +
           '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 태그 리포트</span></li>' +
           '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
           '<li><span>📱</span><span>모바일 390px / 데스크탑 1280px 반응형 PWA (단일 HTML 파일)</span></li>' +
         '</ul>' +
         '<button type="button" class="btn primary block" data-action="enter-demo">데모 모드로 시작하기</button>' +
-        '<p class="note mt12">데모 데이터는 이 브라우저의 localStorage 에만 저장됩니다. 실제 Supabase DB에는 아무것도 쓰지 않습니다.</p>';
+        '<p class="note mt12">데모 데이터는 이 브라우저의 localStorage 샌드박스에만 저장됩니다. 실제 Supabase DB와는 완전히 분리되어 있으며 아무것도 쓰지 않습니다.</p>';
     } else {
+      var hasSavedTokens = !!(saved && saved.mode === 'supabase' && saved.email && saved.accessToken);
       body =
-        (saved && saved.mode === 'supabase' && saved.email
+        (SYNC_STATE.loginNotice ? '<div class="alert warn mb12">' + esc(SYNC_STATE.loginNotice) + '</div>' : '') +
+        (hasSavedTokens
           ? '<div class="alert ok mb12">이전 로그인 세션: <b>' + esc(saved.email) + '</b><div class="mt8"><button type="button" class="btn sm primary" data-action="continue-session">이 세션으로 계속</button> <button type="button" class="btn sm" data-action="logout">로그아웃</button></div></div>'
           : '') +
         '<form data-form="supabase-login" class="stack" autocomplete="off">' +
-          '<div class="field"><label for="suUrl">Supabase Project URL</label><input class="input" id="suUrl" name="projectUrl" type="url" placeholder="https://<project-ref>.supabase.co" value="' + esc(cfg.projectUrl || '') + '" required></div>' +
-          '<div class="field"><label for="suKey">anon key (public)</label><input class="input" id="suKey" name="anonKey" type="text" placeholder="eyJhbGciOi..." value="' + esc(cfg.anonKey || '') + '" required></div>' +
+          '<div class="field"><label for="suUrl">Supabase Project URL</label><input class="input" id="suUrl" name="projectUrl" type="url" placeholder="https://<project-ref>.supabase.co" value="' + esc(cfg.projectUrl || DEFAULT_SUPA_URL) + '" required></div>' +
+          '<div class="field"><label for="suKey">Publishable key (public)</label><input class="input" id="suKey" name="publishableKey" type="text" placeholder="sb_publishable_..." value="' + esc(cfg.publishableKey || cfg.anonKey || DEFAULT_SUPA_KEY) + '" required><span class="hint">공개 클라이언트 키(anon/publishable)만 입력합니다. service_role 키는 넣지 마세요.</span></div>' +
           '<div class="form-grid two">' +
-            '<div class="field"><label for="suEmail">이메일</label><input class="input" id="suEmail" name="email" type="email" placeholder="you@example.com" required></div>' +
-            '<div class="field"><label for="suPw">비밀번호</label><input class="input" id="suPw" name="password" type="password" placeholder="••••••••" required></div>' +
+            '<div class="field"><label for="suEmail">이메일</label><input class="input" id="suEmail" name="email" type="email" placeholder="you@example.com" autocomplete="username" required></div>' +
+            '<div class="field"><label for="suPw">비밀번호</label><input class="input" id="suPw" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required></div>' +
           '</div>' +
           '<div id="supaStatus" class="alert info hide"></div>' +
-          '<div class="row wrap"><button type="submit" class="btn primary grow">로그인</button><button type="button" class="btn" data-action="magic-link">매직링크 보내기</button></div>' +
+          '<button type="submit" class="btn primary block">이메일 + 비밀번호로 로그인</button>' +
+          '<div class="row wrap" style="justify-content:center"><button type="button" class="btn sm" data-action="magic-link">매직링크 보내기</button></div>' +
+          '<p class="note" style="line-height:1.55">💡 평소에는 <b>이메일 + 비밀번호 로그인</b>을 사용하세요. 매직링크·이메일 인증은 Supabase 무료 플랜의 기본 메일 발송 한도 때문에 <b>email rate limit exceeded</b> 오류가 날 수 있습니다.</p>' +
         '</form>' +
-        '<p class="note mt12">⚠️ 이 화면은 <b>Supabase Auth 로그인 골격</b>입니다. 로그인(비밀번호/매직링크)은 실제 GoTrue REST 를 호출하지만, 거래 데이터 CRUD 연동은 2차 작업입니다. 로그인 후에도 화면은 데모 데이터로 동작합니다.</p>';
+        '<p class="note mt12">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, 탭 복귀·포커스 시 즉시 + 10초마다 자동 동기화됩니다.</p>';
     }
     root.innerHTML =
       '<div class="login-wrap"><div class="login-card">' +
         '<div class="login-brand">📒</div>' +
         '<h1>우리 가계부</h1>' +
-        '<p class="login-sub">부부 전용 가계부 · 1차 MVP 초안<br>함쓰 가계부를 0원으로 대체하는 Supabase 기반 가계부</p>' +
+        '<p class="login-sub">부부 전용 가계부 · Supabase 실시간 동기화<br>함쓰 가계부를 0원으로 대체하는 우리 집 가계부</p>' +
         '<div class="seg login-tabs">' +
-          '<button type="button" class="' + (tab === 'demo' ? 'active' : '') + '" data-action="login-tab" data-tab="demo">데모로 둘러보기</button>' +
           '<button type="button" class="' + (tab === 'supabase' ? 'active' : '') + '" data-action="login-tab" data-tab="supabase">Supabase 로그인</button>' +
+          '<button type="button" class="' + (tab === 'demo' ? 'active' : '') + '" data-action="login-tab" data-tab="demo">데모로 둘러보기</button>' +
         '</div>' +
         body +
         '<p class="note mt12" style="text-align:center">저장소: <b>couple-household</b> · <span style="word-break:break-all">https://dmsgh5634-cell.github.io/couple-household/</span></p>' +
@@ -1009,31 +1614,51 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     el.textContent = msg;
     el.classList.remove('hide');
   }
+  function authErrorMessage(data, status) {
+    var raw = (data && (data.error_description || data.msg || data.message || data.error || data.code)) || ('HTTP ' + status);
+    var s = String(raw);
+    if (/rate limit|rate_limit|limit exceeded/i.test(s)) {
+      return '이메일 발송/요청 한도를 초과했습니다 (email rate limit exceeded). 잠시 후 이메일+비밀번호 로그인으로 시도해 주세요.';
+    }
+    if (/invalid login credentials|invalid_grant|invalid credentials/i.test(s)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+    if (/email not confirmed/i.test(s)) return '이메일 인증이 필요합니다. Supabase 대시보드에서 계정 이메일을 확인해 주세요.';
+    return s;
+  }
 
   async function supabaseLogin(form) {
     var fd = new FormData(form);
     var url = String(fd.get('projectUrl') || '').trim().replace(/\/+$/, '');
-    var anon = String(fd.get('anonKey') || '').trim();
+    var key = String(fd.get('publishableKey') || fd.get('anonKey') || '').trim();
     var email = String(fd.get('email') || '').trim();
     var password = String(fd.get('password') || '');
     if (!/^https:\/\//i.test(url)) { setSupaStatus('Project URL 은 https:// 로 시작해야 합니다.', 'err'); return; }
-    if (!anon || !email || !password) { setSupaStatus('URL · anon key · 이메일 · 비밀번호를 모두 입력해 주세요.', 'err'); return; }
-    saveSupaCfg({ projectUrl: url, anonKey: anon });
+    if (!key || !email || !password) { setSupaStatus('URL · publishable key · 이메일 · 비밀번호를 모두 입력해 주세요.', 'err'); return; }
+    saveSupaCfg({ projectUrl: url, publishableKey: key });
     setSupaStatus('로그인 중…', 'info');
     try {
       var res = await fetch(url + '/auth/v1/token?grant_type=password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'apikey': anon, 'Authorization': 'Bearer ' + anon },
+        headers: { 'Content-Type': 'application/json', 'apikey': key, 'Authorization': 'Bearer ' + key },
         body: JSON.stringify({ email: email, password: password })
       });
       var data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
-        setSupaStatus('로그인 실패: ' + (data.error_description || data.msg || data.message || ('HTTP ' + res.status)), 'err');
+        setSupaStatus('로그인 실패: ' + authErrorMessage(data, res.status), 'err');
         return;
       }
-      saveSession({ mode: 'supabase', email: email, expiresAt: data.expires_at || null });
-      setSupaStatus('로그인 성공: ' + email + ' — 데모 데이터 화면으로 들어갑니다(DB 연동은 2차).', 'ok');
-      setTimeout(function () { enterApp(); }, 400);
+      SYNC_STATE.loginNotice = '';
+      saveTokensFromAuth(data, email);
+      setSupaStatus('로그인 성공 — Supabase 데이터를 불러오는 중…', 'ok');
+      try {
+        store = null;
+        await loadFromSupabase();
+      } catch (e) {
+        if (e && e.auth) { handleAuthExpired('로그인 세션이 만료되었습니다. 다시 로그인해 주세요.'); return; }
+        setSupaStatus('로그인은 됐지만 데이터를 불러오지 못했습니다: ' + friendlyDbError(e), 'err');
+        return;
+      }
+      enterApp();
+      startSyncTimers();
     } catch (err) {
       setSupaStatus('네트워크 오류: ' + (err && err.message ? err.message : err), 'err');
     }
@@ -1043,31 +1668,46 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var urlEl = byId('suUrl'), keyEl = byId('suKey'), emailEl = byId('suEmail');
     if (!urlEl || !keyEl || !emailEl) return;
     var url = String(urlEl.value || '').trim().replace(/\/+$/, '');
-    var anon = String(keyEl.value || '').trim();
+    var key = String(keyEl.value || '').trim();
     var email = String(emailEl.value || '').trim();
-    if (!/^https:\/\//i.test(url) || !anon || !email) { setSupaStatus('URL · anon key · 이메일을 먼저 입력해 주세요.', 'err'); return; }
-    saveSupaCfg({ projectUrl: url, anonKey: anon });
+    if (!/^https:\/\//i.test(url) || !key || !email) { setSupaStatus('URL · publishable key · 이메일을 먼저 입력해 주세요.', 'err'); return; }
+    saveSupaCfg({ projectUrl: url, publishableKey: key });
     setSupaStatus('매직링크 요청 중…', 'info');
     try {
       var res = await fetch(url + '/auth/v1/otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'apikey': anon, 'Authorization': 'Bearer ' + anon },
+        headers: { 'Content-Type': 'application/json', 'apikey': key, 'Authorization': 'Bearer ' + key },
         body: JSON.stringify({ email: email, create_user: false })
       });
       if (!res.ok) {
         var d = await res.json().catch(function () { return {}; });
-        setSupaStatus('매직링크 실패: ' + (d.msg || d.message || ('HTTP ' + res.status)), 'err');
+        setSupaStatus('매직링크 실패: ' + authErrorMessage(d, res.status), 'err');
         return;
       }
-      setSupaStatus('매직링크를 보냈습니다. 메일함에서 링크를 눌러 주세요.', 'ok');
+      setSupaStatus('매직링크를 보냈습니다. 메일함에서 링크를 눌러 주세요. (무료 플랜 메일 한도에 유의하세요)', 'ok');
     } catch (err) {
       setSupaStatus('네트워크 오류: ' + (err && err.message ? err.message : err), 'err');
     }
   }
 
   function enterApp() {
-    session = loadSession();
+    session = loadSession() || session;
     ui.screen = 'app';
+    byId('loginRoot').hidden = true;
+    byId('loginRoot').innerHTML = '';
+    byId('appRoot').hidden = false;
+    if (!store) store = isSupabaseSession() ? { version: 1, settings: { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' }, books: [], categories: [], assets: [], cards: [], transactions: [], budgets: [], recurring: [], smsRules: [], todos: [], memos: [], importBatches: [], members: [] } : loadStore();
+    var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
+    ui.bookId = b ? b.id : BOOK_SOEUN;
+    renderApp();
+  }
+
+  function enterDemo() {
+    saveSession({ mode: 'demo' });
+    session = { mode: 'demo' };
+    store = loadStore(); // 데모 샌드박스만 사용 (Supabase 데이터와 섮이지 않음)
+    ui.screen = 'app';
+    ui.loginTab = 'supabase';
     byId('loginRoot').hidden = true;
     byId('loginRoot').innerHTML = '';
     byId('appRoot').hidden = false;
@@ -1079,8 +1719,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function logoutToLogin() {
     clearSession();
     session = null;
+    store = null;
+    lastSynced = null;
+    stopSyncTimers();
     closeModal();
     ui.screen = 'login';
+    ui.loginTab = 'supabase';
+    SYNC_STATE.loginNotice = '';
     renderLogin();
   }
 
@@ -1096,7 +1741,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   function renderSidebar() {
     var h = '';
-    h += '<div class="side-brand"><div class="logo">📒</div><div><div class="name">' + esc(store.settings.householdName || '우리 가계부') + '</div><div class="sub">부부 전용 가계부 · MVP</div></div></div>';
+    h += '<div class="side-brand"><div class="logo">📒</div><div><div class="name">' + esc(store.settings.householdName || '우리 가계부') + '</div><div class="sub">부부 전용 가계부</div></div></div>';
+    // 데스크탑 사이드 가계부 전환 탭
+    h += '<div class="side-books" role="tablist" aria-label="가계부 전환">';
+    store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (b) {
+      h += '<button type="button" class="side-item' + (b.id === ui.bookId ? ' active' : '') + '" style="--book-color:' + esc(b.color || '#0f766e') + '" data-action="set-book" data-book="' + esc(b.id) + '"><span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="grow ellipsis">' + esc(b.name) + '</span></button>';
+    });
+    h += '</div>';
     NAV_GROUPS.forEach(function (g) {
       h += '<div class="side-group"><div class="side-title">' + esc(g.title) + '</div>';
       g.items.forEach(function (it) {
@@ -1105,10 +1756,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       h += '</div>';
     });
     h += '<div class="side-foot">' +
-      '<div class="side-mode">' + (session && session.mode === 'supabase' ? '🔐 Supabase 로그인: ' + esc(session.email || '') + '<br>(데이터 연동은 2차)' : '🧪 데모 모드 · localStorage') + '</div>' +
+      '<div class="side-mode">' + (isSupabaseSession() ? '🔐 Supabase 연동 중: ' + esc(session.email || '') + '<br>실시간 동기화 · ' + syncStatusLabel() : '🧪 데모 모드 · localStorage') + '</div>' +
       '<button type="button" class="btn sm" data-action="logout">로그아웃</button>' +
     '</div>';
     byId('sidebar').innerHTML = h;
+  }
+
+  function syncStatusLabel() {
+    if (!SYNC_STATE.lastSyncAt) return '동기화 대기';
+    var d = new Date(SYNC_STATE.lastSyncAt);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds()) + ' 동기화';
   }
 
   function renderTopbar() {
@@ -1537,7 +2194,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '</div>';
     });
     h += '</div>';
-    h += '<p class="note mt12">현재 잔액 = 초기 잔액 + 수입 − 지출 ± 이체. 카드 결제는 계좌에서 바로 빠지지 않으며(즉시결제 카드는 카드 화면의 정산판에서 관리), 정산 완료 시 계좌 반영은 2차에서 자동화합니다.</p>';
+    h += '<p class="note mt12">현재 잔액 = 초기 잔액 + 수입 − 지출 ± 이체. 카드 결제는 계좌에서 바로 빠지지 않으며(즉시결제 카드는 카드 화면의 정산판에서 관리), 정산 완료는 거래의 정산 상태만 바꿉니다.</p>';
     return h;
   }
 
@@ -1865,19 +2522,27 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '</form>' +
     '</div>';
 
+    var supa = isSupabaseSession();
+    var cfgNow = supaCfg();
     h += '<div class="card"><h3 class="mb8">연결 · 데이터 상태</h3>' +
-      '<div class="kv"><span class="k">모드</span><span class="v">' + (session && session.mode === 'supabase' ? 'Supabase 로그인 (데이터 연동 2차)' : '데모 모드 · localStorage') + '</span></div>' +
-      (session && session.mode === 'supabase' ? '<div class="kv"><span class="k">로그인 계정</span><span class="v">' + esc(session.email || '') + '</span></div>' : '') +
+      '<div class="kv"><span class="k">모드</span><span class="v">' + (supa ? '🔐 Supabase 실시간 동기화 (실제 DB)' : '🧪 데모 모드 · localStorage 샌드박스') + '</span></div>' +
+      (supa ? '<div class="kv"><span class="k">로그인 계정</span><span class="v">' + esc(session.email || '') + '</span></div>' : '') +
+      (supa ? '<div class="kv"><span class="k">프로젝트</span><span class="v" style="word-break:break-all">' + esc(cfgNow.url.replace(/^https:\/\//, '')) + '</span></div>' : '') +
+      (supa ? '<div class="kv"><span class="k">마지막 동기화</span><span class="v">' + esc(syncStatusLabel()) + '</span></div>' : '') +
+      (supa && (store.members || []).length ? '<div class="kv"><span class="k">구성원</span><span class="v">' + esc((store.members || []).map(function (m) { return m.displayName; }).join(' · ')) + '</span></div>' : '') +
       '<div class="kv"><span class="k">가계부</span><span class="v">' + store.books.length + '개</span></div>' +
       '<div class="kv"><span class="k">거래 내역</span><span class="v">' + store.transactions.length + '건</span></div>' +
       '<div class="kv"><span class="k">분류</span><span class="v">' + store.categories.length + '개</span></div>' +
       '<div class="kv"><span class="k">자산 · 카드</span><span class="v">' + store.assets.length + ' · ' + store.cards.length + '</span></div>' +
-      '<div class="kv"><span class="k">저장 위치</span><span class="v">이 브라우저 localStorage (데모)</span></div>' +
+      '<div class="kv"><span class="k">저장 위치</span><span class="v">' + (supa ? 'Supabase PostgreSQL (ledger_* · RLS)' : '이 브라우저 localStorage (데모 샌드박스)') + '</span></div>' +
       '<div class="row wrap mt12">' +
-        '<button type="button" class="btn danger sm" data-action="reset-demo">데모 데이터 초기화</button>' +
+        (supa ? '<button type="button" class="btn sm" data-action="sync-now">지금 동기화</button>' : '<button type="button" class="btn danger sm" data-action="reset-demo">데모 데이터 초기화</button>') +
         '<button type="button" class="btn sm" data-action="logout">로그아웃</button>' +
       '</div>' +
-      '<p class="note mt8">실제 서비스(2차)에서는 이 화면의 데이터가 Supabase(PostgreSQL + RLS)에 저장되며, schema.sql 의 ledger_* 테이블과 1:1로 대응합니다.</p>' +
+      '<p class="note mt8">' + (supa
+        ? '이 화면의 데이터는 Supabase(PostgreSQL + RLS)의 ledger_* 테이블과 1:1로 동기화됩니다. 다른 기기에서 바꾼 내용은 탭 복귀·포커스 시 즉시, 그 외에는 10초마다 반영됩니다. 저장소에는 공개 publishable 키만 쓰며 service_role 키는 쓰지 않습니다.'
+        : '데모 모드 데이터는 이 브라우저의 localStorage 샌드박스에만 저장되며 실제 Supabase DB와는 완전히 분리되어 있습니다.') +
+      '</p>' +
     '</div>';
     return h;
   }
@@ -2047,7 +2712,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   // 17. 앱 렌더 진입점
   // ===========================================================================
   function renderApp() {
-    if (!store) store = loadStore();
+    if (!store) store = isSupabaseSession() ? { version: 1, settings: { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' }, books: [], categories: [], assets: [], cards: [], transactions: [], budgets: [], recurring: [], smsRules: [], todos: [], memos: [], importBatches: [], members: [] } : loadStore();
     if (ui.screen !== 'app') return;
     renderSidebar();
     renderTopbar();
@@ -2378,7 +3043,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<div class="field"><label>카드</label><select class="select" name="cardId">' + cardOptionsHtml(r ? r.cardId : '') + '</select></div>' +
           '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(r && r.tags ? r.tags.join(', ') : '') + '"></div>' +
           '<div class="field"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(r ? r.memo : '') + '"></div>' +
-          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 자동 반영 예정 (2차: pg_cron / Edge Function 매월 자동 생성)</label>' +
+          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 자동 반영 예정 (pg_cron / Edge Function 매월 자동 생성용 플래그)</label>' +
         '</div>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
@@ -3441,7 +4106,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (btn) btn.disabled = !(s.included > 0);
   }
 
-  function applyImport() {
+  async function applyImport() {
     var p = importPreview;
     if (!p) return;
     reclassifyImport();
@@ -3540,14 +4205,55 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     };
     store.importBatches = store.importBatches || [];
     store.importBatches.push(batch);
-    persist();
+    var pSync = persist();
     importPreview = null;
     closeModal();
     ui.view = 'settings';
     ui.settingsTab = 'excel';
     renderApp();
     window.scrollTo(0, 0);
+    if (isSupabaseSession()) {
+      toast('Supabase DB에 ' + inserted + '건 반영 중…', 'ok');
+      await pSync;
+      // 동기화 실패 시 scheduleSupabaseSync 가 DB 기준으로 되돌리므로 batch 가 사라진다.
+      var stillThere = (store.importBatches || []).some(function (b) { return b.id === batchId; });
+      if (!stillThere) return;
+    }
     toast('Excel에서 ' + inserted + '건을 반영했습니다 (건너뜀 ' + (batch.rowCount - inserted) + '건)', 'ok');
+  }
+
+  async function rollbackImportConfirm(batchId) {
+    var batch = (store.importBatches || []).filter(function (b) { return b.id === batchId; })[0];
+    if (!batch) { closeModal(); return; }
+    if (isSupabaseSession()) {
+      try {
+        // 실제 DB: import_batch_id 기준으로 거래를 먼저 삭제한 뒤 배치 기록을 삭제한다.
+        var res1 = await supaFetch('/rest/v1/ledger_transactions?import_batch_id=eq.' + encodeURIComponent(batchId), { method: 'DELETE' });
+        if (!res1.ok) throw await supaJson(res1, 'rollback transactions').catch(function (e) { throw e; });
+        var res2 = await supaFetch('/rest/v1/ledger_import_batches?id=eq.' + encodeURIComponent(batchId), { method: 'DELETE' });
+        if (!res2.ok) await supaJson(res2, 'rollback batch');
+      } catch (e) {
+        if (e && e.auth) return;
+        console.error('rollback failed:', e);
+        toast('되돌리기 실패: ' + friendlyDbError(e), 'err');
+        return;
+      }
+      var beforeDb = store.transactions.length;
+      store.transactions = store.transactions.filter(function (t) { return t.importBatchId !== batchId; });
+      var removedDb = beforeDb - store.transactions.length;
+      store.importBatches = store.importBatches.filter(function (b) { return b.id !== batchId; });
+      lastSynced = snapshotStore(store);
+      SYNC_STATE.lastSyncAt = Date.now();
+      closeModal(); renderApp();
+      toast(removedDb + '건을 되돌렸습니다', 'ok');
+      return;
+    }
+    var before = store.transactions.length;
+    store.transactions = store.transactions.filter(function (t) { return t.importBatchId !== batchId; });
+    var removed = before - store.transactions.length;
+    store.importBatches = store.importBatches.filter(function (b) { return b.id !== batchId; });
+    persist(); closeModal(); renderApp();
+    toast(removed + '건을 되돌렸습니다', 'ok');
   }
 
   function rollbackImport(batchId) {
@@ -3555,16 +4261,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (!batch) return;
     confirmDialog(
       '가져오기 되돌리기',
-      '<b>' + esc(batch.fileName) + '</b> 로 반영한 <b>' + batch.inserted + '건</b>을 모두 삭제할까요?<br><span class="muted">이 배치(importBatchId)로 들어온 거래만 삭제됩니다.</span>',
+      '<b>' + esc(batch.fileName) + '</b> 로 반영한 <b>' + batch.inserted + '건</b>을 모두 삭제할까요?<br><span class="muted">이 배치(importBatchId)로 들어온 거래만 삭제됩니다.' + (isSupabaseSession() ? ' 실제 DB에서도 삭제됩니다.' : '') + '</span>',
       '되돌리기',
-      function () {
-        var before = store.transactions.length;
-        store.transactions = store.transactions.filter(function (t) { return t.importBatchId !== batchId; });
-        var removed = before - store.transactions.length;
-        store.importBatches = store.importBatches.filter(function (b) { return b.id !== batchId; });
-        persist(); closeModal(); renderApp();
-        toast(removed + '건을 되돌렸습니다', 'ok');
-      },
+      function () { rollbackImportConfirm(batchId); },
       true
     );
   }
@@ -3575,12 +4274,28 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function handleAction(action, el, ev) {
     switch (action) {
       case 'login-tab': ui.loginTab = el.dataset.tab; renderLogin(); break;
-      case 'enter-demo': saveSession({ mode: 'demo' }); enterApp(); break;
-      case 'continue-session': enterApp(); break;
+      case 'enter-demo': enterDemo(); break;
+      case 'continue-session': {
+        if (!isSupabaseSession()) { handleAuthExpired('저장된 세션이 없습니다. 다시 로그인해 주세요.'); break; }
+        ui.loginTab = 'supabase';
+        byId('loginRoot').innerHTML = '<div class="login-wrap"><div class="login-card"><div class="login-brand">📒</div><h1>우리 가계부</h1><p class="login-sub">Supabase 데이터를 불러오는 중…</p></div></div>';
+        loadFromSupabase().then(function () { enterApp(); startSyncTimers(); }, function (e) {
+          if (e && e.auth) return;
+          ui.screen = 'login';
+          SYNC_STATE.loginNotice = '데이터를 불러오지 못했습니다: ' + friendlyDbError(e);
+          renderLogin();
+        });
+        break;
+      }
       case 'logout':
-        confirmDialog('로그아웃', '로그아웃하고 로그인 화면으로 돌아갈까요?<br><span class="muted">데모 데이터(localStorage)는 그대로 유지됩니다.</span>', '로그아웃', function () { logoutToLogin(); }, true);
+        confirmDialog('로그아웃', '로그아웃하고 로그인 화면으로 돌아갈까요?<br><span class="muted">' + (isSupabaseSession() ? '실제 DB 데이터는 그대로 유지됩니다.' : '데모 데이터(localStorage)는 그대로 유지됩니다.') + '</span>', '로그아웃', function () { logoutToLogin(); }, true);
         break;
       case 'magic-link': supabaseMagicLink(); break;
+      case 'sync-now': {
+        toast('최신 데이터를 확인 중…');
+        refreshFromSupabase({ reason: 'manual', force: true }).then(function () { toast('동기화 완료 · ' + syncStatusLabel(), 'ok'); renderApp(); });
+        break;
+      }
 
       case 'set-book': ui.bookId = el.dataset.book; ui.cardBoardFilter = 'all'; renderApp(); break;
       case 'quick-tx': openTxnModal({ date: ui.selectedDate, bookId: ui.bookId }); break;
@@ -3650,6 +4365,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var aid = el.dataset.id;
         var a = assetById(aid);
         if (!a) break;
+        if (isSupabaseSession()) {
+          var usedAsTransferTarget = store.transactions.filter(function (t) { return t.kind === 'transfer' && t.toAssetId === aid; });
+          if (usedAsTransferTarget.length) {
+            toast('이체 도착 계좌로 쓰인 내역 ' + usedAsTransferTarget.length + '건이 있어 삭제할 수 없습니다. 해당 내역을 먼저 수정해 주세요.', 'err');
+            break;
+          }
+        }
         confirmDialog('자산 삭제', '<b>' + esc(a.name) + '</b> 자산을 삭제할까요?<br><span class="muted">이 자산을 쓰는 거래의 자산 표시만 비워집니다.</span>', '삭제', function () {
           store.assets = store.assets.filter(function (x) { return x.id !== aid; });
           store.transactions.forEach(function (t) { if (t.assetId === aid) t.assetId = null; if (t.toAssetId === aid) t.toAssetId = null; });
@@ -3705,11 +4427,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var cid = el.dataset.id;
         var cc = catById(cid);
         if (!cc) break;
-        confirmDialog('분류 삭제', '<b>' + esc(cc.parent + ' · ' + cc.name) + '</b> 분류를 삭제할까요?<br><span class="muted">이 분류를 쓰는 거래의 분류만 비워집니다.</span>', '삭제', function () {
+        confirmDialog('분류 삭제', '<b>' + esc(cc.parent + ' · ' + cc.name) + '</b> 분류를 삭제할까요?<br><span class="muted">이 분류를 쓰는 거래·고정금액의 분류만 비워지고, 이 분류의 예산 항목은 삭제됩니다.</span>', '삭제', function () {
           store.categories = store.categories.filter(function (x) { return x.id !== cid; });
           store.transactions.forEach(function (t) { if (t.categoryId === cid) t.categoryId = null; });
           store.recurring.forEach(function (r) { if (r.categoryId === cid) r.categoryId = null; });
-          store.budgets.forEach(function (b) { if (b.categoryId === cid) b.categoryId = null; });
+          store.budgets = store.budgets.filter(function (b) { return b.categoryId !== cid; });
           persist(); closeModal(); renderApp(); toast('분류를 삭제했습니다', 'ok');
         }, true);
         break;
@@ -3820,13 +4542,17 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       case 'import-apply': applyImport(); break;
       case 'import-rollback': rollbackImport(el.dataset.id); break;
 
-      case 'reset-demo': confirmDialog('데모 데이터 초기화', '이 브라우저에 저장된 데모 데이터를 모두 지우고 처음 상태로 되돌릴까요?', '초기화', function () {
-        try { localStorage.removeItem(LS_STORE); } catch (e) { /* ignore */ }
-        store = buildDemoStore(); persist(); closeModal();
-        ui.month = monthKeyOf(new Date()); ui.selectedDate = todayYMD(); ui.dailyDate = todayYMD();
-        ui.view = 'calendar'; ui.settingsTab = 'general';
-        renderApp(); toast('데모 데이터를 초기화했습니다', 'ok');
-      }, true); break;
+      case 'reset-demo': {
+        if (isSupabaseSession()) { toast('실제 DB 모드에서는 데모 초기화를 사용할 수 없습니다', 'err'); break; }
+        confirmDialog('데모 데이터 초기화', '이 브라우저에 저장된 데모 데이터를 모두 지우고 처음 상태로 되돌릴까요?', '초기화', function () {
+          try { localStorage.removeItem(LS_STORE); } catch (e) { /* ignore */ }
+          store = buildDemoStore(); persist(); closeModal();
+          ui.month = monthKeyOf(new Date()); ui.selectedDate = todayYMD(); ui.dailyDate = todayYMD();
+          ui.view = 'calendar'; ui.settingsTab = 'general';
+          renderApp(); toast('데모 데이터를 초기화했습니다', 'ok');
+        }, true);
+        break;
+      }
 
       case 'tx-kind': {
         var form = el.closest('form');
@@ -4094,18 +4820,36 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') { if (byId('modalRoot').innerHTML) closeModal(); }
     });
+    document.addEventListener('focusout', function () { setTimeout(flushPendingSync, 0); });
   }
 
   // ===========================================================================
   // 23. 부팅
   // ===========================================================================
   function boot() {
-    store = loadStore();
     bindEvents();
+    initPullToRefresh();
     var s = loadSession();
-    if (s && (s.mode === 'demo' || s.mode === 'supabase')) {
+    if (s && s.mode === 'demo') {
+      session = { mode: 'demo' };
+      store = loadStore();
       enterApp();
+    } else if (s && s.mode === 'supabase' && s.accessToken) {
+      session = s;
+      ui.loginTab = 'supabase';
+      byId('loginRoot').innerHTML = '<div class="login-wrap"><div class="login-card"><div class="login-brand">📒</div><h1>우리 가계부</h1><p class="login-sub">Supabase 데이터를 불러오는 중…</p></div></div>';
+      byId('appRoot').hidden = true;
+      byId('loginRoot').hidden = false;
+      loadFromSupabase().then(function () { enterApp(); startSyncTimers(); }, function (e) {
+        if (e && e.auth) return;
+        ui.screen = 'login';
+        store = null;
+        SYNC_STATE.loginNotice = '데이터를 불러오지 못했습니다: ' + friendlyDbError(e);
+        renderLogin();
+      });
     } else {
+      if (s && s.mode === 'supabase') clearSession();
+      session = null;
       ui.screen = 'login';
       renderLogin();
     }
