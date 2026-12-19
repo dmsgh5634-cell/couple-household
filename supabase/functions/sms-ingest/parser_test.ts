@@ -1,0 +1,355 @@
+// =============================================================================
+// sms-ingest 파서 단위 테스트
+// -----------------------------------------------------------------------------
+// 실행 방법 1 (Deno):   deno test supabase/functions/sms-ingest/parser_test.ts
+// 실행 방법 2 (Node 없이): scripts/verify_parser.py (TS → JS 컴파일 후 runTests() 실행)
+// =============================================================================
+
+import {
+  computeIngestHash,
+  extractAmount,
+  extractDateTime,
+  extractMerchant,
+  matchCard,
+  processSms,
+  sha256Hex,
+  toTransactionRow,
+  type CardRecord,
+  type SmsRule,
+} from "./parser.ts";
+
+export interface TestResult {
+  name: string;
+  pass: boolean;
+  detail: string;
+}
+
+const RECEIVED = new Date("2026-12-19T05:32:00Z"); // 2026-12-19 14:32 KST
+
+const CARDS: CardRecord[] = [
+  { id: "c-naver", name: "은호네이버", issuer: "네이버페이", last4: null, is_instant_settlement: true, default_book_id: "b-eunho", is_active: true },
+  { id: "c-energy", name: "은호에너지", issuer: "기타", last4: null, is_instant_settlement: true, default_book_id: "b-eunho", is_active: true },
+  { id: "c-lotte", name: "은호롯데", issuer: "롯데", last4: "7777", is_instant_settlement: true, default_book_id: "b-eunho", is_active: true },
+  { id: "c-hyundai", name: "은호현대", issuer: "현대", last4: "9034", is_instant_settlement: false, default_book_id: "b-eunho", is_active: true },
+  { id: "c-shinhan", name: "소이신한", issuer: "신한", last4: "9999", is_instant_settlement: false, default_book_id: "b-soeun", is_active: true },
+];
+
+const RULES: SmsRule[] = [
+  { id: "r-exclude", name: "정수기 렌탈 문자 제외", rule_type: "exclude", match_mode: "contains", pattern: "정수기", replacement: "", target_field: "raw", priority: 10, is_active: true },
+];
+
+function cardMessageTests(): TestResult[] {
+  const cases: Array<{ name: string; text: string; issuer: string; last4?: string; amount: number; merchant: string }> = [
+    { name: "신한(웹발신·카드번호 괄호)", text: "[Web발신]\n신한카드(1234)승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스", issuer: "신한", last4: "1234", amount: 15000, merchant: "스타벅스" },
+    { name: "삼성(승인 이름+카드번호 마스킹)", text: "[삼성카드] 12/19 14:32 15,000원 일시불 승인 홍길동 1234* 스타벅스", issuer: "삼성", last4: "1234", amount: 15000, merchant: "스타벅스" },
+    { name: "현대(이름+님)", text: "현대카드 승인 홍길동님 15,000원 일시불 12/19 14:32 스타벅스", issuer: "현대", amount: 15000, merchant: "스타벅스" },
+    { name: "KB국민", text: "KB국민카드 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "KB국민", amount: 15000, merchant: "스타벅스" },
+    { name: "롯데", text: "롯데카드 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "롯데", amount: 15000, merchant: "스타벅스" },
+    { name: "NH농협", text: "[NH농협카드] 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "NH농협", amount: 15000, merchant: "스타벅스" },
+    { name: "하나", text: "하나카드 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "하나", amount: 15000, merchant: "스타벅스" },
+    { name: "우리", text: "우리카드 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "우리", amount: 15000, merchant: "스타벅스" },
+    { name: "네이버페이(금액 뒤 결제·승인)", text: "[네이버페이] 12/19 14:32 15,000원 결제 승인 스타벅스", issuer: "네이버페이", amount: 15000, merchant: "스타벅스" },
+    { name: "네이버페이(가맹점이 시간 앞)", text: "네이버페이 15,000원 결제 스타벅스 12/19 14:32", issuer: "네이버페이", amount: 15000, merchant: "스타벅스" },
+  ];
+  const out: TestResult[] = [];
+  for (const c of cases) {
+    const res = processSms({ text: c.text, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    const p = res.parsed;
+    const ok = res.status === "ok" && !!p && p.issuer === c.issuer && p.amount === c.amount && p.merchant === c.merchant &&
+      p.date === "2026-12-19" && p.time === "14:32" && p.kind === "expense" && p.channel === "card" &&
+      (c.last4 ? p.card_last4 === c.last4 : true);
+    out.push({ name: `parse: ${c.name}`, pass: ok, detail: JSON.stringify({ status: res.status, issuer: p?.issuer, amount: p?.amount, merchant: p?.merchant, last4: p?.card_last4, date: p?.date, time: p?.time, installment: p?.installment, warnings: res.warnings }) });
+  }
+  return out;
+}
+
+export function runTests(): TestResult[] {
+  const results: TestResult[] = [];
+  const check = (name: string, cond: boolean, detail: unknown = "") => {
+    results.push({ name, pass: !!cond, detail: typeof detail === "string" ? detail : JSON.stringify(detail) });
+  };
+  const eq = (name: string, actual: unknown, expected: unknown) => {
+    results.push({ name, pass: JSON.stringify(actual) === JSON.stringify(expected), detail: `actual=${JSON.stringify(actual)} expected=${JSON.stringify(expected)}` });
+  };
+
+  // --- 카드사별 기본 파싱 ---
+  for (const t of cardMessageTests()) results.push(t);
+
+  // --- 현대 제휴/서브카드 & '카드' 생략형 (실제 승인 문자 포맷) ---
+  {
+    const tNaver = "OOO 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명 \n누적500,000원";
+    const rNaver = processSms({ text: tNaver, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대 네이버 승인 — 발급사 현대·서브카드 네이버·100,000원(누적 제외)·가맹점",
+      rNaver.status === "ok" && rNaver.parsed?.issuer === "현대" && rNaver.parsed?.sub_card === "네이버" &&
+        rNaver.parsed?.amount === 100000 && rNaver.parsed?.date === "2026-12-16" && rNaver.parsed?.time === "16:09" &&
+        rNaver.parsed?.merchant === "가맹점명" && rNaver.parsed?.installment === "일시불",
+      rNaver.parsed,
+    );
+    check(
+      "hyundai: 현대 네이버 → 은호네이버 매칭(발급사 현대인 은호현대가 있어도 서브카드명 우선)",
+      rNaver.card?.id === "c-naver" && rNaver.card_confidence === "medium",
+      { card: rNaver.card?.name, conf: rNaver.card_confidence },
+    );
+    const rowNaver = toTransactionRow(rNaver, { ingestHash: "hash-hn", fallbackBookId: "b-fallback" });
+    check(
+      "hyundai: 현대 네이버 → 즉시결제 정산판(unsettled) + 카드 기본 가계부(은호)",
+      !!rowNaver && rowNaver.card_id === "c-naver" && rowNaver.is_instant_settlement === true &&
+        rowNaver.settlement_status === "unsettled" && rowNaver.book_id === "b-eunho",
+      rowNaver,
+    );
+
+    const tCheck = "OOO 님, 현대 체크 승인 \n10,000원 일시불, 11/30 17:26 \n가맹점명";
+    const rCheck = processSms({ text: tCheck, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대 체크 승인 — 발급사 현대·체크(카드 생략형)·누적 없음",
+      rCheck.status === "ok" && rCheck.parsed?.issuer === "현대" && rCheck.parsed?.sub_card === null &&
+        rCheck.parsed?.amount === 10000 && rCheck.parsed?.date === "2026-11-30" && rCheck.parsed?.time === "17:26" &&
+        rCheck.parsed?.merchant === "가맹점명" && rCheck.parsed?.installment === "일시불",
+      rCheck.parsed,
+    );
+    check(
+      "hyundai: 현대 체크 → 발급사 현대 카드(은호현대) 매칭",
+      rCheck.card?.id === "c-hyundai" && rCheck.card_confidence === "medium",
+      { card: rCheck.card?.name, conf: rCheck.card_confidence },
+    );
+
+    const rCheckCard = processSms({ text: "OOO 님, 현대 체크카드 승인 \n8,000원 일시불, 11/30 18:00 \n가맹점명", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대 체크카드 승인도 카드사 현대로 인식",
+      rCheckCard.status === "ok" && rCheckCard.parsed?.issuer === "현대" && rCheckCard.parsed?.amount === 8000 && rCheckCard.card?.id === "c-hyundai",
+      rCheckCard.parsed,
+    );
+
+    const tEnergy = "OOO 님, 현대 에너지 승인 \n25,000원 일시불, 12/18 09:10 \n한국전력";
+    const rEnergy = processSms({ text: tEnergy, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대 에너지 → 은호에너지 매칭(즉시결제)",
+      rEnergy.status === "ok" && rEnergy.parsed?.issuer === "현대" && rEnergy.parsed?.sub_card === "에너지" &&
+        rEnergy.parsed?.amount === 25000 && rEnergy.parsed?.merchant === "한국전력" &&
+        rEnergy.card?.id === "c-energy" && rEnergy.card_confidence === "medium",
+      { p: rEnergy.parsed, card: rEnergy.card?.name, conf: rEnergy.card_confidence },
+    );
+    const rowEnergy = toTransactionRow(rEnergy, { ingestHash: "hash-he", fallbackBookId: "b-fallback" });
+    check(
+      "hyundai: 현대 에너지 → 즉시결제 정산판(unsettled)",
+      !!rowEnergy && rowEnergy.card_id === "c-energy" && rowEnergy.is_instant_settlement === true &&
+        rowEnergy.settlement_status === "unsettled" && rowEnergy.book_id === "b-eunho",
+      rowEnergy,
+    );
+
+    const tLotte = "OOO 님, 현대 롯데 승인 \n12,000원 일시불, 12/17 12:00 \n롯데마트";
+    const rLotte = processSms({ text: tLotte, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대 롯데 → 은호롯데 매칭",
+      rLotte.status === "ok" && rLotte.parsed?.issuer === "현대" && rLotte.parsed?.sub_card === "롯데" &&
+        rLotte.card?.id === "c-lotte" && rLotte.parsed?.merchant === "롯데마트",
+      { p: rLotte.parsed, card: rLotte.card?.name },
+    );
+
+    const rHyundaiCard = processSms({ text: "현대카드 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "hyundai: 현대카드(기존 표기) → 은호현대 매칭",
+      rHyundaiCard.status === "ok" && rHyundaiCard.parsed?.issuer === "현대" && rHyundaiCard.parsed?.sub_card === null &&
+        rHyundaiCard.card?.id === "c-hyundai",
+      { card: rHyundaiCard.card?.name, sub: rHyundaiCard.parsed?.sub_card },
+    );
+
+    // 서브카드명을 직접 넘기는 matchCard 단독 테스트
+    const direct = matchCard({ channel: "card", issuer: "현대", card_last4: null, sub_card: "네이버" }, CARDS);
+    check("matchCard: sub_card '네이버' → 은호네이버", direct.card?.id === "c-naver" && direct.confidence === "medium", { card: direct.card?.name, conf: direct.confidence });
+  }
+
+  // --- 다른 카드사의 '카드' 생략형 & 오탐 방지 ---
+  {
+    const omittedCases: Array<{ name: string; text: string; issuer: string; card: string | null }> = [
+      { name: "신한 승인", text: "신한 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "신한", card: "c-shinhan" },
+      { name: "삼성 승인", text: "삼성 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "삼성", card: null },
+      { name: "KB국민 승인", text: "KB국민 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "KB국민", card: null },
+      { name: "롯데 승인", text: "롯데 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "롯데", card: "c-lotte" },
+      { name: "NH농협 승인", text: "NH농협 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "NH농협", card: null },
+      { name: "하나 승인", text: "하나 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "하나", card: null },
+      { name: "우리 승인", text: "우리 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "우리", card: null },
+      { name: "[신한] 승인", text: "[신한] 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "신한", card: "c-shinhan" },
+      { name: "신한(9999)승인", text: "신한(9999)승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", issuer: "신한", card: "c-shinhan" },
+    ];
+    for (const c of omittedCases) {
+      const r = processSms({ text: c.text, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+      const ok = r.status === "ok" && r.parsed?.issuer === c.issuer && r.parsed?.amount === 15000 && r.parsed?.merchant === "스타벅스" &&
+        (c.card === null ? r.card === null : r.card?.id === c.card);
+      check(`omitted-card: ${c.name} → ${c.issuer}`, ok, { status: r.status, issuer: r.parsed?.issuer, card: r.card?.name, merchant: r.parsed?.merchant });
+    }
+
+    const fp1 = processSms({ text: "현대백화점 승인 안내 문자입니다", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("false-positive: '현대백화점 승인'은 현대카드로 오인하지 않음", fp1.status === "parse_failed" && fp1.reason === "unknown_issuer", fp1.reason);
+    const fp2 = processSms({ text: "삼성전자 결제 완료 안내", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("false-positive: '삼성전자 결제'는 삼성카드로 오인하지 않음", fp2.status === "parse_failed" && fp2.reason === "unknown_issuer", fp2.reason);
+    const fp3 = processSms({ text: "[하나은행] 12/19 14:32 입금 300,000원 김철수", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "false-positive: '하나은행'은 카드가 아니라 은행으로 인식",
+      fp3.status === "ok" && fp3.parsed?.channel === "bank" && fp3.parsed?.issuer === "하나은행" && fp3.parsed?.kind === "income",
+      fp3.parsed,
+    );
+    const fp4 = processSms({ text: "[신한카드] 승인 홍길동 15,000원 일시불 12/19 14:32 현대백화점", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "false-positive: 가맹점 '현대백화점'이 있어도 발급사는 신한",
+      fp4.status === "ok" && fp4.parsed?.issuer === "신한" && fp4.parsed?.merchant === "현대백화점",
+      { issuer: fp4.parsed?.issuer, merchant: fp4.parsed?.merchant },
+    );
+    const fp5 = processSms({ text: "신한은행 12/19 14:32 출금 50,000원 김철수 이체", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check(
+      "false-positive: '신한은행'은 신한카드 생략형으로 오인하지 않음",
+      fp5.status === "ok" && fp5.parsed?.channel === "bank" && fp5.parsed?.issuer === "신한은행",
+      fp5.parsed,
+    );
+    const fp6 = processSms({ text: "롯데마트 승인 안내", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("false-positive: '롯데마트 승인'은 롯데카드로 오인하지 않음", fp6.status === "parse_failed" && fp6.reason === "unknown_issuer", fp6.reason);
+  }
+
+  // --- 금액: 잔액/누적 금액 제외 ---
+  {
+    const t1 = "[신한카드] 승인 홍길동 12/19 14:32 15,000원 일시불 스타벅스 잔액 1,250,000원";
+    const r1 = processSms({ text: t1, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("amount: 잔액 금액을 건너뛰고 결제금액 사용", r1.status === "ok" && r1.parsed?.amount === 15000 && r1.parsed?.merchant === "스타벅스", { amount: r1.parsed?.amount, merchant: r1.parsed?.merchant });
+    const t2 = "[신한카드] 승인 15,000원 일시불 스타벅스 누적 2,000,000원";
+    const r2 = processSms({ text: t2, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("amount: 누적 금액 제외", r2.status === "ok" && r2.parsed?.amount === 15000 && r2.parsed?.merchant === "스타벅스", { amount: r2.parsed?.amount, merchant: r2.parsed?.merchant });
+    eq("extractAmount: 잔액만 있으면 null", extractAmount("잔액 500,000원"), null);
+  }
+
+  // --- 할부 ---
+  {
+    const t = "신한카드 승인 홍길동 12/19 14:32 120,000원 할부 3개월 이마트";
+    const r = processSms({ text: t, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("installment: 할부 3개월 + 가맹점 이마트", r.status === "ok" && r.parsed?.installment === "할부 3개월" && r.parsed?.merchant === "이마트" && r.parsed?.amount === 120000, r.parsed);
+  }
+
+  // --- 취소 문자 ---
+  {
+    const t = "[신한카드] 승인취소 홍길동 12/19 14:32 15,000원 일시불 스타벅스";
+    const r = processSms({ text: t, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("cancel: 승인취소 문자는 canceled 상태", r.status === "canceled" && r.parsed?.canceled === true, r.status);
+  }
+
+  // --- 제외 규칙 (정수기) ---
+  {
+    const t = "[신한카드] 승인 홍길동 12/19 14:32 39,900원 일시불 (주)코웨이 정수기렌탈";
+    const r = processSms({ text: t, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("rule exclude: '정수기' 문자 제외", r.status === "excluded" && r.matched_rule_id === "r-exclude", { status: r.status, rule: r.matched_rule_name });
+  }
+
+  // --- 제외 규칙이 치환 규칙보다 우선 ---
+  {
+    const rules: SmsRule[] = [
+      { id: "r-rep", name: "정수기→가전", rule_type: "replace", match_mode: "contains", pattern: "정수기", replacement: "가전", target_field: "raw", priority: 1, is_active: true },
+      ...RULES,
+    ];
+    const r = processSms({ text: "[신한카드] 승인 홍길동 12/19 14:32 39,900원 일시불 (주)코웨이 정수기렌탈", receivedAt: RECEIVED }, { rules, cards: CARDS });
+    check("rule order: 제외 규칙이 항상 먼저 적용", r.status === "excluded", r.status);
+  }
+
+  // --- 치환 규칙 (contains / regex) ---
+  {
+    const rules: SmsRule[] = [
+      { id: "r1", name: "스타벅스 표기", rule_type: "replace", match_mode: "contains", pattern: "스타벅스", replacement: "카페 스타벅스", target_field: "raw", priority: 20, is_active: true },
+    ];
+    const r = processSms({ text: "[신한카드] 승인 홍길동 12/19 14:32 15,000원 일시불 스타벅스", receivedAt: RECEIVED }, { rules, cards: CARDS });
+    check("rule replace(contains): 원문 치환 후 가맹점 반영", r.status === "ok" && r.parsed?.merchant === "카페 스타벅스" && (r.parsed?.transformed_text ?? "").includes("카페 스타벅스"), { merchant: r.parsed?.merchant });
+    const rules2: SmsRule[] = [
+      { id: "r2", name: "GS25 표기", rule_type: "replace", match_mode: "regex", pattern: "GS\\d{2}", replacement: "편의점 GS25", target_field: "raw", priority: 20, is_active: true },
+    ];
+    const r2 = processSms({ text: "[신한카드] 승인 홍길동 12/19 14:32 4,500원 일시불 GS25 강남점", receivedAt: RECEIVED }, { rules: rules2, cards: CARDS });
+    check("rule replace(regex): 정규식 치환", r2.status === "ok" && r2.parsed?.merchant === "편의점 GS25 강남점", r2.parsed?.merchant);
+    const badRules: SmsRule[] = [
+      { id: "bad", name: "잘못된 정규식", rule_type: "replace", match_mode: "regex", pattern: "([", replacement: "x", target_field: "raw", priority: 1, is_active: true },
+    ];
+    const r3 = processSms({ text: "[신한카드] 승인 홍길동 12/19 14:32 15,000원 일시불 스타벅스", receivedAt: RECEIVED }, { rules: badRules, cards: CARDS });
+    check("rule: 잘못된 정규식은 warning 후 계속 진행", r3.status === "ok" && r3.warnings.length === 1, r3.warnings);
+    const inactive: SmsRule[] = [{ ...RULES[0], is_active: false }];
+    const r4 = processSms({ text: "[신한카드] 승인 홍길동 12/19 14:32 39,900원 일시불 (주)코웨이 정수기렌탈", receivedAt: RECEIVED }, { rules: inactive, cards: CARDS });
+    check("rule: 비활성 규칙은 무시", r4.status === "ok", r4.status);
+  }
+
+  // --- 파싱 실패 ---
+  {
+    const r1 = processSms({ text: "[신한카드] 승인 홍길동 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("parse_failed: 금액 없음", r1.status === "parse_failed" && r1.reason === "amount_not_found", r1.reason);
+    const r2 = processSms({ text: "안녕하세요 배송 문자가 도착했습니다", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("parse_failed: 카드사/은행 미인식", r2.status === "parse_failed" && r2.reason === "unknown_issuer", r2.reason);
+    const r3 = processSms({ text: "[네이버페이] 12/19 14:32 50,000원 충전", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("parse_failed: 네이버페이 충전은 미지원", r3.status === "parse_failed" && r3.reason === "unsupported_charge", r3.reason);
+  }
+
+  // --- 연도 보정 / KST 변환 ---
+  {
+    const dt = extractDateTime("12/31 23:50", new Date("2026-12-31T15:05:00Z")); // KST 2027-01-01 00:05
+    eq("date: 연초 수신·연말 문자는 전년도로 보정", dt, { date: "2026-12-31", time: "23:50" });
+    const r = processSms({ text: "[신한카드] 승인 홍길동 15,000원 일시불 스타벅스", receivedAt: new Date("2026-12-19T16:00:00Z") }, { rules: RULES, cards: CARDS });
+    check("date: 날짜 없는 문자는 수신일(KST 2026-12-20)", r.status === "ok" && r.parsed?.date === "2026-12-20" && r.parsed?.time === null, r.parsed?.date);
+    const dt2 = extractDateTime("2026.11.03 09:05 스타벅스", RECEIVED);
+    eq("date: YYYY.MM.DD 형식", dt2, { date: "2026-11-03", time: "09:05" });
+  }
+
+  // --- 은행 입출금 ---
+  {
+    const r1 = processSms({ text: "[신한은행] 12/19 14:32 출금 50,000원 김철수 이체", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("bank: 출금 → expense", r1.status === "ok" && r1.parsed?.channel === "bank" && r1.parsed?.issuer === "신한은행" && r1.parsed?.kind === "expense" && r1.parsed?.amount === 50000 && r1.parsed?.merchant === "김철수", r1.parsed);
+    const r2 = processSms({ text: "[신한은행] 12/19 14:32 입금 300,000원 김철수", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("bank: 입금 → income, 카드 매칭 없음", r2.status === "ok" && r2.parsed?.kind === "income" && r2.card === null, r2.parsed);
+  }
+
+  // --- 카드 매칭 + 거래 행 초안 ---
+  {
+    const r = processSms({ text: "[네이버페이] 12/19 14:32 15,000원 결제 승인 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("matchCard: 네이버페이 → 은호네이버(이름+발급사)", r.card?.id === "c-naver" && r.card_confidence === "medium", { card: r.card?.name, conf: r.card_confidence });
+    const row = toTransactionRow(r, { ingestHash: "hash-1", bookId: null, fallbackBookId: "b-fallback" });
+    check("row: 은호네이버는 즉시결제(unsettled) + 카드 기본 가계부(은호)",
+      !!row && row.book_id === "b-eunho" && row.card_id === "c-naver" && row.is_instant_settlement === true && row.settlement_status === "unsettled" &&
+      row.source === "sms" && row.ingest_hash === "hash-1" && row.txn_date === "2026-12-19" && row.txn_time === "14:32" && row.amount === 15000, row);
+
+    const r2 = processSms({ text: "신한카드(9999)승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("matchCard: 신한 + 끝4자리 9999 → 소이신한(high)", r2.card?.id === "c-shinhan" && r2.card_confidence === "high", { card: r2.card?.name, conf: r2.card_confidence });
+    const row2 = toTransactionRow(r2, { ingestHash: "hash-2", fallbackBookId: "b-fallback" });
+    check("row: 일반 신용카드는 즉시결제 아님(none) + 카드 기본 가계부",
+      !!row2 && row2.card_id === "c-shinhan" && row2.is_instant_settlement === false && row2.settlement_status === "none" && row2.book_id === "b-soeun", row2);
+
+    const r3 = processSms({ text: "신한카드(1111)승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    check("matchCard: 같은 발급사 카드 여러 장 + 끝4자리 불일치 → medium 첫 후보", r3.card?.id === "c-shinhan" && r3.card_confidence === "medium", { card: r3.card?.name, conf: r3.card_confidence });
+
+    const r4 = processSms({ text: "신한카드(1234)승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS.filter((c) => c.id !== "c-shinhan") });
+    check("matchCard: 등록 카드 없으면 card=null", r4.card === null && r4.card_confidence === "none", r4.card);
+    const row4 = toTransactionRow(r4, { ingestHash: "hash-4", bookId: null, fallbackBookId: "b-default" });
+    check("row: 카드 미매칭 시 요청 가계부/기본 가계부로 귀속", !!row4 && row4.card_id === null && row4.book_id === "b-default" && row4.settlement_status === "none", row4);
+    const row5 = toTransactionRow(r4, { ingestHash: "hash-5", bookId: "b-requested", fallbackBookId: "b-default" });
+    check("row: 요청 bookId 우선", row5?.book_id === "b-requested", row5?.book_id);
+    check("toTransactionRow: ok 아닌 결과는 null", toTransactionRow({ status: "excluded", warnings: [] }, { ingestHash: "x" }) === null, "");
+  }
+
+  // --- SHA-256 / ingest_hash ---
+  {
+    eq("sha256: 'abc' 표준 벡터", sha256Hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    eq("sha256: '' 표준 벡터", sha256Hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    eq("sha256: 448비트 경계 문장", sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    eq("sha256: 한글 UTF-8 64자 hex", sha256Hex("가계부").length, 64);
+    const h1 = computeIngestHash("[신한카드] 승인 15,000원 일시불 스타벅스", "1522-1234");
+    const h2 = computeIngestHash("  [신한카드]   승인 15,000원  일시불 스타벅스 ", "1522-1234");
+    const h3 = computeIngestHash("[신한카드] 승인 15,000원 일시불 스타벅스", "1588-9999");
+    check("ingest_hash: 공백 차이는 같은 해시", h1 === h2 && h1.length === 64, h1);
+    check("ingest_hash: 발신자가 다르면 다른 해시", h1 !== h3, "");
+  }
+
+  // --- 가맹점 추출 직접 확인 ---
+  eq("extractMerchant: '(주)스타벅스' → 스타벅스", extractMerchant("[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스"), "스타벅스");
+
+  return results;
+}
+
+// Deno 테스트 러너(deno test)에서 실행될 때만 등록
+declare const Deno: { test?: (name: string, fn: () => void) => void } | undefined;
+if (typeof Deno !== "undefined" && Deno && typeof Deno.test === "function") {
+  for (const r of runTests()) {
+    Deno.test(r.name, () => {
+      if (!r.pass) throw new Error(r.detail || "failed");
+    });
+  }
+}
