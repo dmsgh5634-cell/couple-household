@@ -161,6 +161,14 @@ def go_view(page, view, width):
     page.wait_for_timeout(220)
 
 
+def go_home(page, width):
+    if width < 1024:
+        page.click('.bn-item[data-view="calendar"]')
+    else:
+        page.click('.sidebar [data-view="calendar"]')
+    page.wait_for_timeout(220)
+
+
 def enter_demo(page, prefix=""):
     page.click('[data-action="login-tab"][data-tab="demo"]')
     page.wait_for_timeout(100)
@@ -208,8 +216,9 @@ class MockSupabase:
         self.card_naver = "dddddddd-0000-4000-8000-000000000001"
         self.card_energy = "dddddddd-0000-4000-8000-000000000002"
         self.card_lotte = "dddddddd-0000-4000-8000-000000000003"
+        self.eunho_uid = "bbbbbbbb-1111-4111-8111-bbbbbbbbbbb2"
         self.rows = {
-            "ledger_settings": [{"id": 1, "household_name": "우리 가계부(DB)", "month_start_day": 1, "week_start_dow": 0, "currency": "KRW", "timezone": "Asia/Seoul"}],
+            "ledger_settings": [{"id": 1, "household_name": "우리 가계부(DB)", "month_start_day": 1, "week_start_dow": 0, "currency": "KRW", "timezone": "Asia/Seoul", "extra": {}}],
             "ledger_books": [
                 {"id": BOOK_SOEUN, "name": "소은가게부", "description": "부부 공용", "color": "#0f766e", "sort_order": 1, "is_default": True, "is_active": True},
                 {"id": BOOK_FIXED, "name": "고정지출", "description": "", "color": "#b45309", "sort_order": 2, "is_default": False, "is_active": True},
@@ -235,7 +244,8 @@ class MockSupabase:
                 self.make_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=15000, merchant="스타벅스", category_id=self.cat_cafe, card_id=self.card_naver, tags=["카페"], instant=True, status="unsettled", mid="eeeeeeee-0000-4000-8000-000000000001"),
                 self.make_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=8000, merchant="김밥천국", category_id=self.cat_food, asset_id=self.asset_soi, tags=["점심"], mid="eeeeeeee-0000-4000-8000-000000000002"),
                 self.make_txn(book_id=BOOK_SOEUN, date=today, kind="income", amount=3200000, merchant="급여 (소이)", category_id=self.cat_salary, asset_id=self.asset_soi, tags=["급여"], mid="eeeeeeee-0000-4000-8000-000000000003"),
-                self.make_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=42000, merchant="이마트", category_id=self.cat_mart, asset_id=self.asset_soi, tags=["장보기"], mid="eeeeeeee-0000-4000-8000-000000000004"),
+                self.make_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=42000, merchant="이마트", category_id=self.cat_mart, asset_id=self.asset_eunho, tags=["장보기"], created_by=self.eunho_uid, mid="eeeeeeee-0000-4000-8000-000000000004"),
+                self.make_txn(book_id=BOOK_SOEUN, date=today, kind="transfer", amount=100000, merchant="생활비 이체", asset_id=self.asset_eunho, to_asset_id=self.asset_soi, tags=[], mid="eeeeeeee-0000-4000-8000-000000000005"),
             ],
             "ledger_budgets": [
                 {"id": "ffffffff-0000-4000-8000-000000000001", "book_id": BOOK_SOI, "category_id": None, "budget_month": today[:7] + "-01", "amount": 650000, "memo": None},
@@ -270,7 +280,7 @@ class MockSupabase:
             "settlement_status": kw.get("status", "unsettled" if kw.get("instant") else "none"),
             "settled_date": kw.get("settled_date"), "recurring_rule_id": None, "source": kw.get("source", "manual"),
             "ingest_hash": kw.get("ingest_hash"), "raw_sms": None, "import_batch_id": kw.get("import_batch_id"),
-            "created_by": self.user_id, "created_at": kw.get("created_at") or now_iso(), "updated_at": now_iso(),
+            "created_by": kw.get("created_by") or self.user_id, "created_at": kw.get("created_at") or now_iso(), "updated_at": now_iso(),
             "installment_label": kw.get("installment_label"), "sub_currency": None, "sub_rate": None,
             "sub_amount": None, "registrant": None,
         }
@@ -724,6 +734,130 @@ def run_demo_viewport(browser, name, width, height):
     page.wait_for_timeout(200)
     r.check("내역 삭제 완료", "QA테스트식당" not in page.inner_text("#viewRoot"))
 
+    # ===== 후속 보강 3: 내역 선택 모드 (일괄 분류/태그 변경 · 일괄 삭제) =====
+    go_view(page, "calendar", width)
+    page.click('.cal-cell[data-date="2026-12-05"]'); page.wait_for_timeout(180)
+    day_cnt = page.locator("#dayPanel .tx-item").count()
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(160)
+    r.check("내역 '선택' 모드 — 선택 바 + 체크박스 행 표시",
+            page.locator("#selectBar").count() == 1 and page.locator("#dayPanel .tx-item.tx-selectable").count() == day_cnt
+            and "선택 취소" in page.inner_text("#selectBar"))
+    page.locator("#dayPanel .tx-item.tx-selectable").first.click(); page.wait_for_timeout(120)
+    r.check("내역 탭 선택 — 체크 표시 + N건 선택 표시",
+            page.locator("#dayPanel .tx-item.tx-selectable.sel").count() == 1 and "1건 선택" in page.inner_text("#selectBar"))
+    page.click('#selectBar [data-action="select-bulk-cat"]'); page.wait_for_timeout(150)
+    page.select_option('form[data-form="select-bulk-cat"] select[name="categoryId"]', label="🍚 외식"); page.wait_for_timeout(80)
+    page.click('form[data-form="select-bulk-cat"] button[type="submit"]'); page.wait_for_timeout(250)
+    sel_cat = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.date === '2026-12-05'); const c = t && s.categories.find(x => x.id === t.categoryId); return c ? (c.parent + '·' + c.name) : ''; }""")
+    r.check("선택 내역 분류 일괄 변경 → 저장 + 선택 모드 종료",
+            sel_cat == "식비·외식" and page.locator("#selectBar").count() == 0
+            and page.locator("#dayPanel .tx-item.tx-selectable").count() == 0
+            and "분류를" in page.inner_text("#toastRoot"), f"cat={sel_cat}")
+    # 빈 날짜(12월 1일)에 임시 2건 추가 → 태그 일괄 변경 → 일괄 삭제
+    page.click('.cal-cell[data-date="2026-12-01"]'); page.wait_for_timeout(160)
+    for nm, amt_keys in (("QA선택1", ["1", "1", "1", "1"]), ("QA선택2", ["2", "2", "2", "2"])):
+        page.click('#dayPanel [data-action="tx-add-date"]'); page.wait_for_timeout(180)
+        page.fill('#txEntryForm input[name="merchant"]', nm)
+        page.click(".entry-amount-display"); page.wait_for_timeout(80)
+        calc_keys(page, amt_keys)
+        page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+        page.click("#entrySaveBtn"); page.wait_for_timeout(260)
+    r.check("선택 모드 테스트용 12월 1일 임시 2건 추가", page.locator("#dayPanel .tx-item").count() == 2)
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(140)
+    page.click('#selectBar [data-action="select-all"]'); page.wait_for_timeout(140)
+    r.check("전체 선택 — 모든 내역 선택(2건)", page.locator("#dayPanel .tx-item.sel").count() == 2 and "2건 선택" in page.inner_text("#selectBar"))
+    page.click('#selectBar [data-action="select-bulk-tag"]'); page.wait_for_timeout(150)
+    page.select_option('form[data-form="select-bulk-tag"] select[name="mode"]', value="add")
+    page.fill('form[data-form="select-bulk-tag"] input[name="tags"]', "일괄태그")
+    page.click('form[data-form="select-bulk-tag"] button[type="submit"]'); page.wait_for_timeout(250)
+    sel_tags = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.transactions.filter(t => t.date === '2026-12-01' && t.bookId === '11111111-1111-4111-8111-111111111101').map(t => t.tags.join(',')); }""")
+    r.check("선택 내역 태그 일괄 추가 → 저장 반영", len(sel_tags) == 2 and all("일괄태그" in x for x in sel_tags), str(sel_tags))
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(120)
+    page.click('#selectBar [data-action="select-all"]'); page.wait_for_timeout(120)
+    page.click('#selectBar [data-action="select-bulk-delete"]'); page.wait_for_timeout(150)
+    r.check("선택 삭제 — 확인 대화상자 표시", "2건" in page.inner_text("#modalRoot") and page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(260)
+    left_d = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.filter(t => t.date === '2026-12-01' && t.bookId === '11111111-1111-4111-8111-111111111101').length")
+    r.check("선택 내역 일괄 삭제 → 0건 + 선택 모드 종료", left_d == 0 and page.locator("#selectBar").count() == 0 and "삭제했습니다" in page.inner_text("#toastRoot"), f"left={left_d}")
+    go_view(page, "daily", width)
+    page.fill('input[data-filter="daily-date"]', "2026-12-05")
+    page.dispatch_event('input[data-filter="daily-date"]', "change")
+    page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="select-mode"][data-scope="daily"]'); page.wait_for_timeout(150)
+    r.check("일일 내역 화면 선택 모드 — 선택 바 + 체크박스", page.locator("#selectBar").count() == 1 and page.locator('#viewRoot .tx-item.tx-selectable').count() >= 1)
+    page.click("#selectBar [data-action='select-mode-off']"); page.wait_for_timeout(120)
+    r.check("선택 모드 취소", page.locator("#selectBar").count() == 0 and page.locator('#viewRoot .tx-item.tx-selectable').count() == 0)
+
+    # ===== 후속 보강 5: 복합 검색 =====
+    page.click("#headerSearchBtn"); page.wait_for_timeout(200)
+    sr_fields = page.eval_on_selector_all("#viewRoot [data-search]", "els => els.map(e => e.dataset.search)")
+    r.check("검색 — 복합 필터 필드(기간·가계부·분류·태그·카드·등록자·키워드·금액)",
+            all(k in sr_fields for k in ["from", "to", "scope", "category", "tag", "card", "registrant", "q", "min", "max"]), str(sr_fields))
+
+    def res_count():
+        t = page.inner_text("#searchResults")
+        mm = re.search(r"(\d+)\s*건", t)
+        return int(mm.group(1)) if mm else -1
+
+    base_cnt = res_count()
+    page.select_option('#viewRoot [data-search="scope"]', value="all"); page.wait_for_timeout(150)
+    all_cnt = res_count()
+    r.check("복합 검색 — 가계부 '전체' 선택 시 결과 증가", all_cnt > base_cnt, f"{base_cnt} → {all_cnt}")
+    page.select_option('#viewRoot [data-search="registrant"]', value="은호"); page.wait_for_timeout(150)
+    eunho_cnt = res_count()
+    eunho_regs = page.eval_on_selector_all("#searchResults .tx-registrant", "els => Array.from(new Set(els.map(e => e.textContent.trim())))")
+    r.check("복합 검색 — 등록자=은호 필터", eunho_cnt > 0 and eunho_cnt < all_cnt and all(x == "이은호" for x in eunho_regs), f"cnt={eunho_cnt} regs={eunho_regs}")
+    page.select_option('#viewRoot [data-search="category"]', value="parent:식비"); page.wait_for_timeout(150)
+    r.check("복합 검색 — 등록자+분류(식비) 조합", res_count() > 0 and "식비" in page.inner_text("#searchResults") and "이은호" in page.inner_text("#searchResults"))
+    page.click('#viewRoot [data-action="search-reset"]'); page.wait_for_timeout(150)
+    page.select_option('#viewRoot [data-search="scope"]', value="all"); page.wait_for_timeout(120)
+    page.select_option('#viewRoot [data-search="card"]', value="cd_3"); page.wait_for_timeout(150)
+    card_rows = page.locator("#searchResults .tx-item").count()
+    card_extra_ok = page.evaluate("() => Array.from(document.querySelectorAll('#searchResults .tx-item .tx-extra')).every(e => e.textContent.includes('은호네이버'))")
+    r.check("복합 검색 — 카드 필터(은호네이버)", card_rows > 0 and card_extra_ok, f"rows={card_rows}")
+    page.select_option('#viewRoot [data-search="tag"]', label="#카페"); page.wait_for_timeout(150)
+    r.check("복합 검색 — 카드+태그(#카페) 조합", res_count() > 0 and "#카페" in page.inner_text("#searchResults"))
+    page.fill('#viewRoot [data-search="q"]', "스타벅스"); page.wait_for_timeout(200)
+    q_cnt = res_count()
+    r.check("복합 검색 — 키워드(스타벅스) 추가", q_cnt > 0 and "스타벅스" in page.inner_text("#searchResults") and q_cnt <= card_rows)
+    page.fill('#viewRoot [data-search="from"]', "2026-12-01"); page.dispatch_event('#viewRoot [data-search="from"]', "change"); page.wait_for_timeout(180)
+    r.check("복합 검색 — 기간(시작일) 필터 적용", res_count() >= 0 and "필터 적용" in page.inner_text("#searchResults"))
+    page.click('#viewRoot [data-action="search-reset"]'); page.wait_for_timeout(150)
+    r.check("복합 검색 초기화", page.input_value('#viewRoot [data-search="q"]') == "" and page.input_value('#viewRoot [data-search="card"]') == "" and page.input_value('#viewRoot [data-search="registrant"]') == "")
+
+    # ===== 후속 보강 5: 상단 TODO · 메모 =====
+    go_home(page, width)
+    page.click('.subtab-tools [data-action="quick-todo"]'); page.wait_for_timeout(150)
+    page.click('#todoSheet [data-action="todo-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="todo"] input[name="title"]', "QA할일")
+    page.fill('form[data-form="todo"] input[name="dueDate"]', "2026-12-31")
+    page.click('form[data-form="todo"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("TODO 추가 → 저장", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).todos.some(t => t.title === 'QA할일' && t.dueDate === '2026-12-31')"))
+    page.click('.subtab-tools [data-action="quick-todo"]'); page.wait_for_timeout(150)
+    r.check("TODO 시트 목록에 추가 항목 + 마감일 표시", "QA할일" in page.inner_text("#todoSheet") and "2026-12-31" in page.inner_text("#todoSheet"))
+    page.locator('#todoSheet .settings-row', has_text="QA할일").first.locator('[data-action="todo-toggle"]').click(); page.wait_for_timeout(220)
+    r.check("TODO 완료 토글", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).todos.find(t => t.title === 'QA할일').done") is True)
+    page.locator('#todoSheet .settings-row', has_text="QA할일").first.locator('[data-action="todo-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("TODO 삭제", not page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).todos.some(t => t.title === 'QA할일')"))
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    page.click('#memoSheet [data-action="memo-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="memo"] input[name="title"]', "QA메모")
+    page.fill('form[data-form="memo"] textarea[name="body"]', "부부 공유 메모 본문")
+    page.check('form[data-form="memo"] input[name="pinned"]')
+    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(220)
+    memo_saved = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.find(m => m.title === 'QA메모') || null")
+    r.check("메모 추가 → 저장(고정 포함)", bool(memo_saved) and memo_saved.get("pinned") is True and memo_saved.get("body") == "부부 공유 메모 본문")
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    page.locator('#memoSheet .settings-row', has_text="QA메모").first.locator('[data-action="memo-edit"]').click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="memo"] input[name="title"]', "QA메모2")
+    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("메모 수정", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.some(m => m.title === 'QA메모2')"))
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    page.locator('#memoSheet .settings-row', has_text="QA메모2").first.locator('[data-action="memo-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("메모 삭제", not page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.some(m => m.title === 'QA메모2')"))
+
     # --- TODO/메모 시트 ---
     go_view(page, "calendar", width)
     page.click('.subtab-tools [data-action="quick-todo"]')
@@ -776,6 +910,86 @@ def run_demo_viewport(browser, name, width, height):
     page.click('#viewRoot [data-action="stats-toggle"][data-val="include"]')
     page.wait_for_timeout(150)
 
+    # ===== 후속 보강 1: 통계 화면 강화 =====
+    kind_labels = page.eval_on_selector_all("#statsKindSeg button", "els => els.map(e => e.textContent.trim())")
+    r.check("통계 — 수입 | 지출 | 이체 탭", kind_labels == ["지출", "수입", "이체"], str(kind_labels))
+    lvl_labels = page.eval_on_selector_all('#viewRoot [data-action="stats-level"]', "els => els.map(e => e.textContent.trim())")
+    r.check("통계 — 분류그룹 | 분류 토글", lvl_labels == ["분류그룹", "분류"], str(lvl_labels))
+    share_txt = page.inner_text("#statsUserCard")
+    r.check("통계 — 사용자별 비중 2/2 + 은호·소이 각자 금액·비율 표시",
+            page.inner_text("#statsShareCount") == "2/2" and "은호" in share_txt and "소이" in share_txt
+            and page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-amt').endswith("원")
+            and "%" in page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-pct')
+            and page.inner_text('#statsUserCard .user-share[data-user="소이"] .us-amt').endswith("원")
+            and "%" in page.inner_text('#statsUserCard .user-share[data-user="소이"] .us-pct'), share_txt.replace("\n", " ")[:160])
+    donut_before = page.inner_text(".donut-center")
+    page.click('#viewRoot [data-action="stats-user"][data-user="소이"]'); page.wait_for_timeout(160)
+    r.check("사용자 토글 필터 — 소이 제외 시 1/2 + 도넛 금액 변경", page.inner_text("#statsShareCount") == "1/2" and page.inner_text(".donut-center") != donut_before)
+    page.click('#viewRoot [data-action="stats-user"][data-user="소이"]'); page.wait_for_timeout(160)
+    r.check("사용자 토글 필터 복원 — 2/2 + 도넛 원복", page.inner_text("#statsShareCount") == "2/2" and page.inner_text(".donut-center") == donut_before)
+    page.click('#viewRoot [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
+    r.check("통계 수입 탭 — 총 수입 도넛/분류", "총 수입" in page.inner_text(".donut-center") and page.locator("#viewRoot .bar-row.tap").count() >= 1)
+    page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
+    r.check("통계 이체 탭 — 총 이체 표시", "총 이체" in page.inner_text(".donut-center"))
+    page.click('#viewRoot [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(160)
+    group_rows = page.locator("#viewRoot .bar-row.tap").count()
+    page.click('#viewRoot [data-action="stats-level"][data-val="cat"]'); page.wait_for_timeout(160)
+    cat_rows = page.locator("#viewRoot .bar-row.tap").count()
+    r.check("분류그룹 ↔ 분류 토글 — 분류 항목 수 증가", group_rows > 0 and cat_rows >= group_rows, f"{group_rows} → {cat_rows}")
+    page.locator("#viewRoot .bar-row.tap").first.click(); page.wait_for_timeout(160)
+    drill_txt = page.inner_text("#statsDrillPanel") if page.locator("#statsDrillPanel").count() else ""
+    r.check("분류 항목 탭 → 해당 분류 거래 상세 목록 표시", page.locator("#statsDrillPanel").count() == 1 and page.locator("#statsDrillPanel .tx-item").count() >= 1 and "건" in drill_txt, drill_txt.replace("\n", " ")[:100])
+    page.click('#viewRoot [data-action="stats-drill-clear"]'); page.wait_for_timeout(120)
+    r.check("분류 거래 상세 닫기", page.locator("#statsDrillPanel").count() == 0)
+    page.click('#viewRoot [data-action="stats-mode"][data-val="trend"]'); page.wait_for_timeout(160)
+    trend_card = page.inner_text("#statsTrendCard")
+    r.check("추이 보기 — 최근 6개월 수입·지출·이체 그래프 + 월별 목록",
+            page.locator("#statsTrendChart .trend-bar").count() == 18 and page.locator("#statsTrendChart .trend-bar.trf").count() == 6
+            and page.locator("#statsTrendList .trend-month-row").count() == 6
+            and "수입" in trend_card and "지출" in trend_card and "이체" in trend_card)
+    r.check("추이 보기 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    page.click('#viewRoot [data-action="stats-mode"][data-val="breakdown"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="stats-level"][data-val="group"]'); page.wait_for_timeout(150)
+
+    # ===== 후속 보강 2: 태그 리포트 커스텀 그룹 / 리포트 =====
+    go_view(page, "tags", width)
+    r.check("태그 리포트 — 기본 그룹(항목·추이·카드별 3개)",
+            page.locator(".tag-group-card").count() == 1 and page.locator(".tag-report-block").count() == 3
+            and page.locator('.tag-report-block[data-metric="tag_total"]').count() == 1
+            and page.locator('.tag-report-block[data-metric="tag_trend"]').count() == 1
+            and page.locator('.tag-report-block[data-metric="tag_card"]').count() == 1)
+    r.check("태그 리포트 — 추이 그래프·카드별 본문 렌더링",
+            page.locator(".tag-trend-grid .tag-trend-col").count() == 6
+            and page.locator('.tag-report-block[data-metric="tag_card"] .bar-row').count() >= 1)
+    page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-group"] input[name="name"]', "QA그룹")
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("그룹 추가 — QA그룹 카드 생성", page.locator(".tag-group-card").count() == 2 and "QA그룹" in page.inner_text("#viewRoot"))
+    qa_group = page.locator('.tag-group-card', has_text="QA그룹").first
+    qa_gid = qa_group.get_attribute("data-group-id")
+    qa_group.locator('[data-action="tag-report-add"]').click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA추이")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', value="tag_trend")
+    page.fill('form[data-form="tag-report"] input[name="tags"]', "카페")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("리포트 추가 — QA추이(추이 지표·태그 필터) 블록 생성",
+            page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block').count() == 1
+            and "QA추이" in page.inner_text(f'.tag-group-card[data-group-id="{qa_gid}"]')
+            and page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block[data-metric="tag_trend"]').count() == 1)
+    extra_ls = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}')")
+    rep_ids = [rp["id"] for g in extra_ls.get("tagReports", {}).get("groups", []) if g.get("name") == "QA그룹" for rp in g.get("reports", [])]
+    r.check("커스텀 그룹/리포트 저장 — extra(tagReports) + localStorage fallback", len(rep_ids) == 1, str(rep_ids))
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block [data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA추이2")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("리포트 편집 — 이름 변경 반영", "QA추이2" in page.inner_text(f'.tag-group-card[data-group-id="{qa_gid}"]'))
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("리포트 삭제", page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block').count() == 0)
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-group-del"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("그룹 삭제 — 기본 그룹 1개로 복귀", page.locator(".tag-group-card").count() == 1 and "QA그룹" not in page.inner_text("#viewRoot"))
+
     # --- 더보기(설정) ---
     go_view(page, "settings", width)
     r.check("더보기 — 로그아웃/동기화 상태 카드", page.is_visible(".more-status") and page.locator('#viewRoot .more-status [data-action="logout"]').count() == 1)
@@ -801,6 +1015,89 @@ def run_demo_viewport(browser, name, width, height):
         page.click(f'[data-action="master-tab"][data-tab="{mt}"]')
         page.wait_for_timeout(150)
         r.check(f"관리 하위탭 {mt}", len(page.inner_text("#viewRoot")) > 40 and r.overflow(page) <= 0)
+
+    # ===== 후속 보강 4: 태그 속성 관리 · 태그 일괄 조정 · 기준정보 확장 =====
+    page.click('#viewRoot [data-action="master-tab"][data-tab="tags"]'); page.wait_for_timeout(160)
+    tag_rows = page.locator("#viewRoot .tag-attr-row")
+    r.check("태그 속성 관리 — 태그별 색상·즐겨찾기·순서 컨트롤",
+            tag_rows.count() >= 5
+            and page.locator('#viewRoot .tag-attr-row [data-action="tag-fav"]').count() == tag_rows.count()
+            and page.locator('#viewRoot .tag-attr-row [data-action="tag-color"]').count() == tag_rows.count()
+            and page.locator('#viewRoot .tag-attr-row [data-action="tag-move"]').count() == tag_rows.count() * 2)
+    page.locator('#viewRoot .tag-attr-row[data-tag="카페"] [data-action="tag-fav"]').click(); page.wait_for_timeout(220)
+    r.check("태그 즐겨찾기 고정 — ⭐ 배지 + extra 저장",
+            "즐겨찾기" in page.inner_text('#viewRoot .tag-attr-row[data-tag="카페"]')
+            and page.evaluate("() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1')||'{}'); return !!(ex.tagMeta && ex.tagMeta['카페'] && ex.tagMeta['카페'].favorite); }"))
+    page.locator('#viewRoot .tag-attr-row[data-tag="카페"] [data-action="tag-color"]').click(); page.wait_for_timeout(150)
+    r.check("태그 색상 선택 모달 — 팔레트 스와치 표시", page.locator('#modalRoot [data-action="tag-color-set"]').count() == 10)
+    page.click('#modalRoot [data-action="tag-color-set"][data-color="#2563eb"]'); page.wait_for_timeout(220)
+    color_ok = page.evaluate("() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1')||'{}'); return (ex.tagMeta && ex.tagMeta['카페']) ? ex.tagMeta['카페'].color : ''; }")
+    r.check("태그 색상 변경 — 선택 색상 반영", color_ok == "#2563eb", str(color_ok))
+    ord_before = page.eval_on_selector_all("#viewRoot .tag-attr-row", "els => els.map(e => e.dataset.tag)")
+    move_tag = ord_before[2]
+    page.locator(f'#viewRoot .tag-attr-row[data-tag="{move_tag}"] [data-action="tag-move"][data-dir="-1"]').click(); page.wait_for_timeout(220)
+    ord_after = page.eval_on_selector_all("#viewRoot .tag-attr-row", "els => els.map(e => e.dataset.tag)")
+    r.check("태그 표시 순서 — 위로 이동", ord_after[1] == move_tag and ord_after[2] == ord_before[1], f"{ord_before[:3]} → {ord_after[:3]}")
+    go_home(page, width)
+    open_entry(page, desktop=not mobile)
+    fav_tags = page.eval_on_selector_all('#entryFavBox [data-action="fav-tag"]', "els => els.map(e => e.dataset.tag)")
+    r.check("＋ 신규 내역 입력 즐겨찾기 칩 — 고정 태그 가장 먼저 표시", len(fav_tags) >= 1 and fav_tags[0] == "카페", str(fav_tags))
+    close_entry(page)
+    go_view(page, "settings", width)
+    page.click('[data-action="settings-tab"][data-tab="master"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="tags"]'); page.wait_for_timeout(160)
+    cafe_before = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.filter(t => (t.tags||[]).includes('카페')).length")
+    page.select_option('form[data-form="tag-bulk"] select[name="fromTag"]', value="카페")
+    page.fill('form[data-form="tag-bulk"] input[name="toTag"]', "커피")
+    page.click('form[data-form="tag-bulk"] button[type="submit"]'); page.wait_for_timeout(160)
+    r.check("태그 일괄 조정 — 영향 거래 건수 확인 대화상자", f"{cafe_before}건" in page.inner_text("#modalRoot") and cafe_before > 0, page.inner_text("#modalRoot").replace("\n", " ")[:120])
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(260)
+    bulk_stat = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return {oldN: s.transactions.filter(t => (t.tags||[]).includes('카페')).length, newN: s.transactions.filter(t => (t.tags||[]).includes('커피')).length}; }""")
+    r.check("태그 일괄 치환/병합 — 거래 태그 카페→커피 저장 반영", bulk_stat["oldN"] == 0 and bulk_stat["newN"] == cafe_before and "일괄 변경" in page.inner_text("#toastRoot"), str(bulk_stat))
+
+    # 가계부 기준정보 확장 (보조통화 · 타임존)
+    page.click('[data-action="settings-tab"][data-tab="general"]'); page.wait_for_timeout(160)
+    r.check("가계부 기준정보 — 월 시작일·주 시작일·기본/보조통화·타임존 필드", all(page.locator(f"#viewRoot #{fid}").count() == 1 for fid in ["setMonthStart", "setWeekStart", "setCurrency", "setSubCurrency", "setTimezone"]))
+    page.select_option("#setSubCurrency", value="USD")
+    page.select_option("#setTimezone", value="Asia/Tokyo")
+    page.click('form[data-form="settings-general"] button[type="submit"]'); page.wait_for_timeout(220)
+    gen_saved = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return {tz: s.settings.timezone, sub: s.settings.subCurrency, exSub: (s.settings.extra||{}).subCurrency}; }")
+    r.check("기준정보 — 보조통화·타임존 저장 반영", gen_saved["tz"] == "Asia/Tokyo" and gen_saved["sub"] == "USD" and gen_saved["exSub"] == "USD", str(gen_saved))
+    page.select_option("#setSubCurrency", value="")
+    page.select_option("#setTimezone", value="Asia/Seoul")
+    page.click('form[data-form="settings-general"] button[type="submit"]'); page.wait_for_timeout(200)
+
+    # 고정 금액 관리 — 이번 달 반영 확인 · 반영 취소
+    select_book(page, BOOK_FIXED)
+    page.click('[data-action="settings-tab"][data-tab="recurring"]'); page.wait_for_timeout(160)
+    rec_rows = page.locator('#viewRoot .settings-row[data-rec-id]').count()
+    r.check("고정 금액 관리 — 반복 규칙 목록·추가/수정/삭제", rec_rows >= 5 and page.locator('#viewRoot [data-action="rec-add"]').count() == 1 and page.locator('#viewRoot [data-action="rec-edit"]').count() == rec_rows and page.locator('#viewRoot [data-action="rec-delete"]').count() == rec_rows)
+    first_rec = page.locator('#viewRoot .settings-row[data-rec-id]').first
+    first_rec_id = first_rec.get_attribute("data-rec-id")
+    r.check("고정 금액 — 이번 달 반영됨 배지 + 반영 취소 버튼", "이번 달 반영됨" in first_rec.inner_text() and first_rec.locator('[data-action="rec-unpost"]').count() == 1)
+    first_rec.locator('[data-action="rec-unpost"]').click(); page.wait_for_timeout(220)
+    after_un = page.locator(f'#viewRoot .settings-row[data-rec-id="{first_rec_id}"]').inner_text()
+    r.check("이번 달 반영 취소 → 미반영 상태로 변경", "이번 달 반영됨" not in after_un and page.locator(f'#viewRoot .settings-row[data-rec-id="{first_rec_id}"] [data-action="rec-post"]').count() == 1)
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{first_rec_id}"] [data-action="rec-post"]').click(); page.wait_for_timeout(220)
+    r.check("이번 달 반영 → 다시 반영됨", "이번 달 반영됨" in page.locator(f'#viewRoot .settings-row[data-rec-id="{first_rec_id}"]').inner_text() and "반영했습니다" in page.inner_text("#toastRoot"))
+    select_book(page, BOOK_SOEUN)
+    page.click('[data-action="settings-tab"][data-tab="sms"]'); page.wait_for_timeout(160)
+
+    # ===== 후속 보강 4: 문자 규칙 CRUD =====
+    n_sms = page.locator('#viewRoot [data-action="sms-edit"]').count()
+    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA문자규칙")
+    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "QA패턴")
+    page.fill('form[data-form="sms-rule"] input[name="replacement"]', "QA치환")
+    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace")
+    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("문자 규칙 추가(치환)", page.locator('#viewRoot [data-action="sms-edit"]').count() == n_sms + 1 and "QA문자규칙" in page.inner_text("#viewRoot"))
+    qa_sms_row = page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first
+    qa_sms_row.locator('[data-action="sms-toggle"]').click(); page.wait_for_timeout(200)
+    r.check("문자 규칙 켜기/끄기 토글", "꺼짐" in page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.inner_text())
+    page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("문자 규칙 삭제", page.locator('#viewRoot [data-action="sms-edit"]').count() == n_sms)
 
     # 문자 규칙 테스터
     page.click('[data-action="settings-tab"][data-tab="sms"]')
@@ -895,6 +1192,33 @@ def run_demo_viewport(browser, name, width, height):
     page.click('[data-action="confirm-ok"]')
     page.wait_for_timeout(250)
     r.check("함쓰가계부 되돌리기 → 거래 -4건", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length") == before_hs)
+
+    # ===== 후속 보강 4: 데이터 관리 — JSON 백업/복원 · 2단계 전체 초기화 =====
+    go_view(page, "settings", width)
+    page.click('[data-action="settings-tab"][data-tab="data"]'); page.wait_for_timeout(160)
+    r.check("데이터 관리 탭 — JSON 백업/복원 + 전체 초기화", "JSON" in page.inner_text("#viewRoot") and page.locator('#viewRoot [data-action="json-export"]').count() == 1 and page.locator('#viewRoot [data-action="reset-all"]').count() == 1)
+    with page.expect_download(timeout=15000) as jdl_info:
+        page.click('#viewRoot [data-action="json-export"]')
+    jdl = jdl_info.value
+    jpath = Path(tempfile.gettempdir()) / f"couple_ledger_backup_{width}.json"
+    jdl.save_as(str(jpath))
+    jdata = json.loads(jpath.read_text(encoding="utf-8"))
+    demo_cnt_before = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length")
+    r.check("JSON 전체 백업 다운로드 — 거래·설정 포함", jdl.suggested_filename.endswith(".json") and len(jdata.get("transactions", [])) == demo_cnt_before and demo_cnt_before > 0 and "settings" in jdata, f"{jdl.suggested_filename} txns={len(jdata.get('transactions', []))}")
+    page.click('#viewRoot [data-action="reset-all"]'); page.wait_for_timeout(160)
+    r.check("전체 초기화 1단계 — 문구 입력 전에는 다음 단계 비활성", page.is_visible("#resetAllInput") and page.locator("#resetAllStep2Btn").count() == 1 and page.is_disabled("#resetAllStep2Btn"))
+    page.fill("#resetAllInput", "초기화"); page.wait_for_timeout(120)
+    r.check("'초기화' 입력 → 다음 단계 버튼 활성화", page.is_enabled("#resetAllStep2Btn"))
+    page.click("#resetAllStep2Btn"); page.wait_for_timeout(150)
+    r.check("전체 초기화 2단계 — 최종 확인 대화상자", "최종 확인" in page.inner_text("#modalRoot") and page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(280)
+    cleared = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return {tx: s.transactions.length, todo: s.todos.length, memo: s.memos.length, budget: s.budgets.length, rec: s.recurring.length, sms: s.smsRules.length, books: s.books.length, cats: s.categories.length}; }")
+    r.check("전체 초기화 실행 — 모든 기록 0건, 가계부·분류·기준정보는 유지", cleared["tx"] == 0 and cleared["todo"] == 0 and cleared["memo"] == 0 and cleared["budget"] == 0 and cleared["rec"] == 0 and cleared["sms"] == 0 and cleared["books"] == 4 and cleared["cats"] > 30, str(cleared))
+    page.set_input_files("#jsonRestoreFile", str(jpath)); page.wait_for_timeout(220)
+    r.check("JSON 복원 — 확인 대화상자", page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(320)
+    demo_cnt_after = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length")
+    r.check("JSON 백업 복원 → 거래 수·기록 복원", demo_cnt_after == demo_cnt_before, f"{demo_cnt_after} vs {demo_cnt_before}")
 
     # 등록자명 표시: 함쓰 등록자 '소이' 저장 행은 '이소이'로 매핑되는지 (데이터 기준) — UI는 가계부별 등록자명 표시
     # 새로고침 세션 유지 & 로그아웃
@@ -1041,6 +1365,213 @@ def run_supabase_mock(browser):
     set_row = set_posts[-1]["body"][0] if set_posts else {}
     r.check("기준정보 저장 → ledger_settings upsert(id=1, household_name)", set_row.get("id") == 1 and set_row.get("household_name") == "DB가계부2", str(set_row))
     r.check("기준정보 저장 후 문서 제목/사이드 브랜드 반영", "DB가계부2" in page.title() and "DB가계부2" in page.inner_text("#sidebar"), page.title())
+
+    # =====================================================================
+    # 후속 보강 5종 — 실제 DB(mock) 검증
+    # =====================================================================
+    # 1) 통계 강화: 사용자별 비중/필터 · 수입/지출/이체 · 추이 · 드릴다운
+    select_book(page, BOOK_SOEUN)
+    page.click('.sidebar [data-view="stats"]'); page.wait_for_timeout(220)
+    r.check("mock 통계 — 사용자별 비중 2/2 (은호·소이 금액·비율)",
+            page.inner_text("#statsShareCount") == "2/2"
+            and page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-amt') != "0원"
+            and "%" in page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-pct'),
+            page.inner_text("#statsUserCard").replace("\n", " ")[:160])
+    stat_t0 = page.inner_text(".donut-center")
+    page.click('#viewRoot [data-action="stats-user"][data-user="은호"]'); page.wait_for_timeout(160)
+    r.check("mock 사용자 필터 토글 → 1/2 + 도넛 금액 변경", page.inner_text("#statsShareCount") == "1/2" and page.inner_text(".donut-center") != stat_t0)
+    page.click('#viewRoot [data-action="stats-user"][data-user="은호"]'); page.wait_for_timeout(160)
+    page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
+    r.check("mock 통계 이체 탭 — DB 이체 100,000원", "100,000" in page.inner_text(".donut-center"), page.inner_text(".donut-center").replace("\n", " "))
+    page.click('#viewRoot [data-action="stats-mode"][data-val="trend"]'); page.wait_for_timeout(160)
+    r.check("mock 통계 추이 — 6개월 수입·지출·이체 그래프", page.locator("#statsTrendChart .trend-bar").count() == 18 and page.locator("#statsTrendList .trend-month-row").count() == 6)
+    page.click('#viewRoot [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="stats-mode"][data-val="breakdown"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="stats-level"][data-val="group"]'); page.wait_for_timeout(150)
+    page.locator("#viewRoot .bar-row.tap").first.click(); page.wait_for_timeout(150)
+    r.check("mock 통계 분류 항목 탭 → 드릴다운 거래 상세", page.locator("#statsDrillPanel").count() == 1 and page.locator("#statsDrillPanel .tx-item").count() >= 1)
+    page.click('#viewRoot [data-action="stats-drill-clear"]'); page.wait_for_timeout(120)
+
+    # 2) 복합 검색 (가계부·등록자·분류·카드·태그·키워드·기간)
+    page.click('.sidebar [data-view="search"]'); page.wait_for_timeout(220)
+    page.select_option('#viewRoot [data-search="scope"]', value="all"); page.wait_for_timeout(160)
+    page.select_option('#viewRoot [data-search="scope"]', value=BOOK_SOEUN); page.wait_for_timeout(160)
+    page.select_option('#viewRoot [data-search="registrant"]', value="은호"); page.wait_for_timeout(160)
+    eunho_txt = page.inner_text("#searchResults")
+    eunho_regs = page.eval_on_selector_all("#searchResults .tx-registrant", "els => Array.from(new Set(els.map(e => e.textContent.trim())))")
+    r.check("mock 복합 검색 — 가계부(소은가게부)+등록자(은호) 필터", "이마트" in eunho_txt and "급여" not in eunho_txt and eunho_regs == ["이은호"], f"{eunho_regs}")
+    page.select_option('#viewRoot [data-search="tag"]', value="장보기"); page.wait_for_timeout(160)
+    r.check("mock 복합 검색 — 등록자+태그(장보기) 조합", "이마트" in page.inner_text("#searchResults") and "#장보기" in page.inner_text("#searchResults"))
+    page.click('#viewRoot [data-action="search-reset"]'); page.wait_for_timeout(160)
+    page.select_option('#viewRoot [data-search="scope"]', value="all"); page.wait_for_timeout(140)
+    page.select_option('#viewRoot [data-search="card"]', value=mock.card_naver); page.wait_for_timeout(160)
+    card_search = page.inner_text("#searchResults")
+    r.check("mock 복합 검색 — 카드 필터(은호네이버)", "스타벅스" in card_search and "이마트" not in card_search, card_search.replace("\n", " ")[:160])
+    page.fill('#viewRoot [data-search="q"]', "스타벅스"); page.wait_for_timeout(200)
+    r.check("mock 복합 검색 — 키워드(스타벅스)", "스타벅스" in page.inner_text("#searchResults") and "김밥천국" not in page.inner_text("#searchResults"))
+    page.click('#viewRoot [data-action="search-reset"]'); page.wait_for_timeout(140)
+
+    # 3) 태그 리포트 커스텀 그룹/리포트 → ledger_settings.extra JSON 저장
+    page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(220)
+    r.check("mock 태그 리포트 — 기본 그룹 + 항목/추이/카드별", page.locator(".tag-group-card").count() == 1 and page.locator(".tag-report-block").count() == 3)
+    page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-group"] input[name="name"]', "QA그룹")
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(750)
+    set_posts = mock.rest("ledger_settings", "POST")
+    set_row = set_posts[-1]["body"][0] if set_posts else {}
+    ex_groups = (set_row.get("extra") or {}).get("tagReports", {}).get("groups", [])
+    r.check("mock 그룹 추가 → ledger_settings upsert(extra.tagReports)", len(set_posts) >= 1 and any(g.get("name") == "QA그룹" for g in ex_groups) and set_row.get("id") == 1, str(set_row)[:220])
+    qa_gid = page.locator('.tag-group-card', has_text="QA그룹").first.get_attribute("data-group-id")
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA추이")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', value="tag_trend")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(750)
+    set_row2 = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    qa_g = [g for g in (set_row2.get("extra") or {}).get("tagReports", {}).get("groups", []) if g.get("name") == "QA그룹"]
+    r.check("mock 리포트 추가 → extra 에 추이 리포트 저장 + 추이 그래프 렌더", bool(qa_g) and qa_g[0]["reports"][0]["metric"] == "tag_trend" and page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block[data-metric="tag_trend"]').count() == 1, str(qa_g)[:200])
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] .tag-report-block [data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA추이2")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(750)
+    r.check("mock 리포트 편집 반영", "QA추이2" in page.inner_text(f'.tag-group-card[data-group-id="{qa_gid}"]'))
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-group-del"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
+    set_row3 = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    r.check("mock 리포트/그룹 삭제 → extra 원복(기본 그룹 1개)", page.locator(".tag-group-card").count() == 1 and len(((set_row3.get("extra") or {}).get("tagReports", {}).get("groups", []))) == 1)
+    extra_ls = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}')")
+    r.check("mock extra localStorage fallback 미러링", isinstance(extra_ls.get("tagReports", {}).get("groups"), list))
+
+    # 4) 태그 속성 관리 · 즐겨찾기 칩 연동 · 태그 일괄 조정(실DB 행 업데이트)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    page.click('[data-action="settings-tab"][data-tab="master"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="tags"]'); page.wait_for_timeout(160)
+    page.locator('#viewRoot .tag-attr-row[data-tag="카페"] [data-action="tag-fav"]').click(); page.wait_for_timeout(750)
+    set_row4 = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    tm = (set_row4.get("extra") or {}).get("tagMeta", {}).get("카페", {})
+    r.check("mock 태그 즐겨찾기 고정 → extra.tagMeta.favorite 저장", tm.get("favorite") is True and "즐겨찾기" in page.inner_text('#viewRoot .tag-attr-row[data-tag="카페"]'), str(tm))
+    page.locator('#viewRoot .tag-attr-row[data-tag="카페"] [data-action="tag-color"]').click(); page.wait_for_timeout(150)
+    page.click('#modalRoot [data-action="tag-color-set"][data-color="#2563eb"]'); page.wait_for_timeout(750)
+    set_row5 = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    tm5 = (set_row5.get("extra") or {}).get("tagMeta", {}).get("카페", {})
+    r.check("mock 태그 색상 변경 → extra.tagMeta.color 저장", tm5.get("color") == "#2563eb", str(tm5))
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+    open_entry(page, desktop=True)
+    fav_info_m = page.evaluate("""() => Array.from(document.querySelectorAll('#entryFavBox [data-action="fav-tag"]')).map(e => e.dataset.tag)""")
+    r.check("mock 즐겨찾기 태그 → ＋ 입력 화면 즐겨찾기 칩 최상단 연동", fav_info_m[:1] == ["카페"], str(fav_info_m))
+    close_entry(page)
+    page.wait_for_timeout(200)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    page.click('[data-action="settings-tab"][data-tab="master"]'); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="tags"]'); page.wait_for_timeout(160)
+    req_mark = len(mock.requests)
+    page.select_option('form[data-form="tag-bulk"] select[name="fromTag"]', value="카페")
+    page.fill('form[data-form="tag-bulk"] input[name="toTag"]', "커피")
+    page.click('form[data-form="tag-bulk"] button[type="submit"]'); page.wait_for_timeout(160)
+    r.check("mock 태그 일괄 조정 — 확인 대화상자에 영향 건수 표시", "1건" in page.inner_text("#modalRoot"), page.inner_text("#modalRoot").replace("\n", " ")[:100])
+    page.click('#modalRoot [data-action="confirm-ok"]')
+    page.wait_for_function("() => document.querySelector('#toastRoot') && document.querySelector('#toastRoot').innerText.includes('태그를 일괄 변경했습니다')", timeout=10000)
+    page.wait_for_timeout(300)
+    bulk_posts = [q for q in mock.requests[req_mark:] if q["method"] == "POST" and q["path"].endswith("/ledger_transactions")]
+    bulk_rows = [x for q in bulk_posts for x in (q["body"] if isinstance(q["body"], list) else [q["body"]])]
+    r.check("mock 태그 일괄 치환 → ledger_transactions 영향 행 일괄 upsert(카페→커피)",
+            any("커피" in (x.get("tags") or []) for x in bulk_rows) and all("카페" not in (x.get("tags") or []) for x in bulk_rows)
+            and not any("카페" in (t.get("tags") or []) for t in mock.rows["ledger_transactions"])
+            and any("커피" in (t.get("tags") or []) for t in mock.rows["ledger_transactions"]), f"rows={len(bulk_rows)}")
+
+    # 5) 가계부 기준정보(보조통화·타임존) · 고정금액 · 문자규칙 CRUD
+    page.click('[data-action="settings-tab"][data-tab="general"]'); page.wait_for_timeout(160)
+    r.check("mock 기준정보 — 보조통화·타임존 필드", page.locator("#setSubCurrency").count() == 1 and page.locator("#setTimezone").count() == 1)
+    page.select_option("#setSubCurrency", value="USD")
+    page.select_option("#setTimezone", value="Asia/Tokyo")
+    page.click('form[data-form="settings-general"] button[type="submit"]'); page.wait_for_timeout(750)
+    set_row6 = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    r.check("mock 기준정보 저장 → ledger_settings.timezone + extra.subCurrency", set_row6.get("timezone") == "Asia/Tokyo" and (set_row6.get("extra") or {}).get("subCurrency") == "USD" and mock.rows["ledger_settings"][0].get("timezone") == "Asia/Tokyo", str(set_row6)[:200])
+    page.select_option("#setCurrency", value="KRW"); page.select_option("#setSubCurrency", value=""); page.select_option("#setTimezone", value="Asia/Seoul")
+    page.click('form[data-form="settings-general"] button[type="submit"]'); page.wait_for_timeout(700)
+    page.click('[data-action="settings-tab"][data-tab="recurring"]'); page.wait_for_timeout(180)
+    r.check("mock 고정 금액 — DB 규칙(월세 600,000원) 표시", "월세" in page.inner_text("#viewRoot") and "600,000원" in page.inner_text("#viewRoot"))
+    page.locator('#viewRoot .settings-row[data-rec-id="ffffffff-0000-4000-8000-000000000002"] [data-action="rec-post"]').click(); page.wait_for_timeout(750)
+    r.check("mock 고정 금액 이번 달 반영 → ledger_transactions INSERT + 반영됨 배지", any(t.get("merchant") == "월세" and t.get("recurring_rule_id") == "ffffffff-0000-4000-8000-000000000002" for t in mock.rows["ledger_transactions"]) and "이번 달 반영됨" in page.inner_text('#viewRoot .settings-row[data-rec-id="ffffffff-0000-4000-8000-000000000002"]'))
+    page.locator('#viewRoot .settings-row[data-rec-id="ffffffff-0000-4000-8000-000000000002"] [data-action="rec-unpost"]').click(); page.wait_for_timeout(750)
+    r.check("mock 고정 금액 반영 취소 → 거래 삭제", not any(t.get("merchant") == "월세" for t in mock.rows["ledger_transactions"]))
+    page.click('[data-action="settings-tab"][data-tab="sms"]'); page.wait_for_timeout(180)
+    n_sms_m = len(mock.rows["ledger_sms_rules"])
+    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA문자규칙")
+    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace")
+    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "QA패턴")
+    page.fill('form[data-form="sms-rule"] input[name="replacement"]', "QA치환")
+    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(750)
+    r.check("mock 문자 규칙 추가 → ledger_sms_rules INSERT", len(mock.rows["ledger_sms_rules"]) == n_sms_m + 1 and any(r0.get("name") == "QA문자규칙" and r0.get("rule_type") == "replace" for r0 in mock.rows["ledger_sms_rules"]))
+    page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-toggle"]').click(); page.wait_for_timeout(700)
+    r.check("mock 문자 규칙 켜기/끄기 UPDATE", any(r0.get("name") == "QA문자규칙" and r0.get("is_active") is False for r0 in mock.rows["ledger_sms_rules"]))
+    page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
+    r.check("mock 문자 규칙 삭제 → DELETE", len(mock.rows["ledger_sms_rules"]) == n_sms_m)
+
+    # 6) 내역 선택 모드 — 실DB 일괄 upsert/delete
+    select_book(page, BOOK_SOI)
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(160)
+    page.locator("#dayPanel .tx-item.tx-selectable").first.click(); page.wait_for_timeout(120)
+    page.click('#selectBar [data-action="select-bulk-cat"]'); page.wait_for_timeout(150)
+    page.select_option('form[data-form="select-bulk-cat"] select[name="categoryId"]', value=mock.cat_food)
+    page.click('form[data-form="select-bulk-cat"] button[type="submit"]'); page.wait_for_timeout(750)
+    r.check("mock 선택 모드 — 분류 일괄 변경 → ledger_transactions POST(같은 id, category_id)", any(t.get("id") == "eeeeeeee-0000-4000-8000-000000000001" and t.get("category_id") == mock.cat_food for t in mock.rows["ledger_transactions"]), str([t.get("category_id") for t in mock.rows["ledger_transactions"] if t.get("id", "").endswith("1")])[:120])
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(150)
+    page.click('#selectBar [data-action="select-all"]'); page.wait_for_timeout(150)
+    page.click('#selectBar [data-action="select-bulk-tag"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="select-bulk-tag"] input[name="tags"]', "일괄태그")
+    page.click('form[data-form="select-bulk-tag"] button[type="submit"]'); page.wait_for_timeout(750)
+    r.check("mock 선택 모드 — 태그 일괄 추가(전체 선택) → 일괄 upsert", all("일괄태그" in (t.get("tags") or []) for t in mock.rows["ledger_transactions"] if t.get("book_id") == BOOK_SOI and t.get("txn_date") == today))
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(150)
+    page.locator("#dayPanel .tx-item.tx-selectable").first.click(); page.wait_for_timeout(120)
+    sel_id_m = page.locator("#dayPanel .tx-item.tx-selectable.sel").first.get_attribute("data-id")
+    page.click('#selectBar [data-action="select-bulk-delete"]'); page.wait_for_timeout(150)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(800)
+    del_sel = [q for q in mock.rest("ledger_transactions", "DELETE") if sel_id_m in q["url"]]
+    r.check("mock 선택 모드 — 일괄 삭제 → DELETE ledger_transactions?id=in.(<ids>) + mock DB 제거", len(del_sel) >= 1 and not any(t.get("id") == sel_id_m for t in mock.rows["ledger_transactions"]), f"id={sel_id_m}")
+
+    # 7) TODO·메모 실DB CRUD + 열린 시트 실시간 반영
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(180)
+    open_todo_form(page)
+    page.fill('form[data-form="todo"] input[name="title"]', "QA메모할일")
+    page.click('form[data-form="todo"] button[type="submit"]'); page.wait_for_timeout(700)
+    qa_todo = [t for t in mock.rows["ledger_todos"] if t.get("title") == "QA메모할일"]
+    r.check("mock TODO 추가 → ledger_todos INSERT", len(qa_todo) == 1 and qa_todo[0].get("is_done") is False)
+    page.click('.subtab-tools [data-action="quick-todo"]'); page.wait_for_timeout(150)
+    page.locator('#todoSheet .settings-row', has_text="QA메모할일").first.locator('[data-action="todo-toggle"]').click(); page.wait_for_timeout(700)
+    r.check("mock TODO 완료 토글 → ledger_todos.is_done UPDATE", any(t.get("title") == "QA메모할일" and t.get("is_done") is True and t.get("done_at") for t in mock.rows["ledger_todos"]))
+    page.locator('#todoSheet .settings-row', has_text="QA메모할일").first.locator('[data-action="todo-edit"]').click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="todo"] input[name="title"]', "QA메모할일2")
+    page.click('form[data-form="todo"] button[type="submit"]'); page.wait_for_timeout(700)
+    r.check("mock TODO 수정 → ledger_todos UPDATE", any(t.get("title") == "QA메모할일2" for t in mock.rows["ledger_todos"]) and not any(t.get("title") == "QA메모할일" for t in mock.rows["ledger_todos"]))
+    page.click('.subtab-tools [data-action="quick-todo"]'); page.wait_for_timeout(150)
+    page.locator('#todoSheet .settings-row', has_text="QA메모할일2").first.locator('[data-action="todo-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(700)
+    r.check("mock TODO 삭제 → DELETE ledger_todos", not any(t.get("title") == "QA메모할일2" for t in mock.rows["ledger_todos"]))
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    page.click('#memoSheet [data-action="memo-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="memo"] input[name="title"]', "QA공유메모")
+    page.fill('form[data-form="memo"] textarea[name="body"]', "실DB 메모 본문")
+    page.check('form[data-form="memo"] input[name="pinned"]')
+    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(700)
+    memo_row = [m for m in mock.rows["ledger_memos"] if m.get("title") == "QA공유메모"]
+    r.check("mock 메모 추가 → ledger_memos INSERT(pinned)", len(memo_row) == 1 and memo_row[0].get("is_pinned") is True and memo_row[0].get("body") == "실DB 메모 본문")
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    page.locator('#memoSheet .settings-row', has_text="QA공유메모").first.locator('[data-action="memo-edit"]').click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="memo"] textarea[name="body"]', "실DB 메모 본문 수정")
+    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(700)
+    r.check("mock 메모 수정 → ledger_memos UPDATE", any(m.get("title") == "QA공유메모" and m.get("body") == "실DB 메모 본문 수정" for m in mock.rows["ledger_memos"]))
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    mock.rows["ledger_memos"].append({"id": str(uuid.uuid4()), "book_id": BOOK_SOEUN, "title": "파트너메모", "body": "은호가 추가함", "is_pinned": False, "tags": [], "created_at": now_iso(), "updated_at": now_iso()})
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(800)
+    r.check("mock 열린 메모 시트에 파트너 메모 실시간 반영", "파트너메모" in page.inner_text("#memoSheet") and page.locator("#memoSheet").count() == 1)
+    page.locator('#memoSheet .settings-row', has_text="QA공유메모").first.locator('[data-action="memo-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(700)
+    r.check("mock 메모 삭제 → DELETE ledger_memos", not any(m.get("title") == "QA공유메모" for m in mock.rows["ledger_memos"]))
 
     # --- 토큰 자동 갱신: 401 응답 시 refresh 1회 후 원래 요청 재시도 ---
     page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
@@ -1336,6 +1867,48 @@ def run_ios_ptr(browser):
     return [r, r2, r3]
 
 
+def run_reset_all_mock(browser):
+    """실DB(mock) 2단계 전체 초기화 — 별도 새 세션에서 실행해 다른 검증에 영향 없게 한다."""
+    r = Runner("supabase-reset/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    expires = int(time.time()) + 3600
+    ctx.add_init_script(f"""
+      try {{
+        localStorage.setItem('couple-ledger-supabase-config-v1', JSON.stringify({{projectUrl: '{SUPA_URL}', publishableKey: '{SUPA_KEY}'}}));
+        localStorage.setItem('couple-ledger-session-v1', JSON.stringify({{mode: 'supabase', email: 'soi@example.test', accessToken: 'AT-1', refreshToken: 'RT-1', expiresAt: {expires}}}));
+        localStorage.removeItem('couple-ledger-demo-v1');
+        localStorage.removeItem('couple-ledger-extra-v1');
+      }} catch (e) {{}}
+    """)
+    page = ctx.new_page()
+    r.attach(page, "supabase-reset")
+    page.goto(URL, wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(400)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    page.click('[data-action="settings-tab"][data-tab="data"]'); page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="reset-all"]'); page.wait_for_timeout(160)
+    r.check("reset/전체 초기화 1단계 — 문구 입력 전 비활성", page.is_disabled("#resetAllStep2Btn") and page.is_visible("#resetAllInput"))
+    page.fill("#resetAllInput", "초기화"); page.wait_for_timeout(120)
+    page.click("#resetAllStep2Btn"); page.wait_for_timeout(150)
+    r.check("reset/전체 초기화 2단계 — 최종 확인", page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1 and "최종 확인" in page.inner_text("#modalRoot"))
+    req_mark = len(mock.requests)
+    page.click('#modalRoot [data-action="confirm-ok"]')
+    page.wait_for_function("() => document.querySelector('#toastRoot') && document.querySelector('#toastRoot').innerText.includes('초기화했습니다')", timeout=10000)
+    page.wait_for_timeout(500)
+    dels = [q for q in mock.requests[req_mark:] if q["method"] == "DELETE" and q["path"].startswith("/rest/v1/")]
+    del_tables = {q["path"].split("/rest/v1/", 1)[1] for q in dels}
+    r.check("reset/실DB 전체 초기화 → ledger_* 기록 일괄 DELETE", {"ledger_transactions", "ledger_todos", "ledger_memos", "ledger_budgets", "ledger_recurring_rules", "ledger_sms_rules"} <= del_tables, str(del_tables))
+    left = {k: len(mock.rows[k]) for k in ("ledger_transactions", "ledger_todos", "ledger_memos", "ledger_budgets", "ledger_recurring_rules", "ledger_sms_rules")}
+    r.check("reset/초기화 후 DB 기록 0건 · 가계부/분류/카드/자산 유지",
+            all(v == 0 for v in left.values()) and len(mock.rows["ledger_books"]) == 4 and len(mock.rows["ledger_categories"]) == 4
+            and len(mock.rows["ledger_cards"]) == 3 and len(mock.rows["ledger_assets"]) == 2, str(left))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -1353,6 +1926,7 @@ def main() -> int:
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
         runners.extend(run_ios_ptr(browser))
+        runners.append(run_reset_all_mock(browser))
 
         # 서버측(운영 DB) 쓰기 0회 보장: mock 이외의 Supabase URL 요청이 없었는지 확인
         real_writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]

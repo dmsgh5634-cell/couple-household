@@ -67,6 +67,7 @@ def main() -> int:
     checks.append(("seed book 소이 id/sort_order", "11111111-1111-4111-8111-111111111104" in sql and "'소이'" in sql and "#be185d" in sql, ""))
     checks.append(("seed 즉시결제 3종", all(c in sql for c in ("은호네이버", "은호에너지", "은호롯데")), ""))
     checks.append(("transaction 확장 컬럼(할부/보조통화/등록자) 멱등 추가", all(k in sql for k in ("installment_label", "sub_currency", "sub_rate", "sub_amount", "registrant", "add column if not exists")), ""))
+    checks.append(("ledger_settings.extra 멱등 추가(태그 속성·태그 리포트)", "alter table public.ledger_settings" in sql and "add column if not exists extra jsonb" in sql, ""))
     checks.append(("은호네이버 ↔ 현대 네이버 매칭 주석", "현대 네이버" in sql, ""))
     checks.append(("no client screen-lock codes in SQL code", "1004" not in code and "2999" not in code, ""))
 

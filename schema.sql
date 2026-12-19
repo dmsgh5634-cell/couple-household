@@ -103,12 +103,19 @@ create table if not exists public.ledger_settings (
   week_start_dow  smallint not null default 0 check (week_start_dow between 0 and 6), -- 0=일요일 ... 6=토요일
   currency        text not null default 'KRW' check (currency ~ '^[A-Z]{3}$'),
   timezone        text not null default 'Asia/Seoul',
+  extra           jsonb not null default '{}'::jsonb, -- 태그 속성(색상·즐겨찾기·순서) · 태그 리포트 그룹 · 보조통화 등 앱 확장 설정
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
 
+-- v3(후속 보강) — 이미 만들어진 ledger_settings 에도 extra 컬럼을 멱등 추가
+-- (앱은 이 컬럼이 없는 v1 DB에서도 자동 감지해 localStorage fallback 으로 동작한다)
+alter table public.ledger_settings
+  add column if not exists extra jsonb not null default '{}'::jsonb;
+
 comment on column public.ledger_settings.month_start_day is '월 시작일(1~28). 1이면 달력 월 기준, 25이면 매월 25일~다음달 24일이 한 달.';
 comment on column public.ledger_settings.week_start_dow is '주 시작 요일. 0=일요일, 1=월요일 ... 6=토요일.';
+comment on column public.ledger_settings.extra is '앱 확장 설정 JSON: tagMeta(태그 색상·즐겨찾기·순서) · tagReports(리포트 그룹) · subCurrency(보조통화) 등.';
 
 -- -----------------------------------------------------------------------------
 -- 3. ledger_books — 가계부 (소은가게부 / 고정지출 / 은호 / 소이)

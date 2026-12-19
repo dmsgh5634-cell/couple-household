@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,16 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (3차 — 후속 보강 5종, 2026-12-19)
+
+- **통계 화면 강화**: `수입 | 지출 | 이체` 탭 + `분류그룹 | 분류` 토글 · **사용자별 비중**(은호/소이 각자 금액·비율 + `2/2` 토글 필터 — 분류·카드·자산·등록자 기준으로 사용자 판정) · 도넛 차트 + 분류별 목록(항목 탭 시 해당 분류 거래 상세 목록 드릴다운) · **`추이` 보기**(최근 6개월 월별 수입·지출·이체 변화 그래프 + 월별 목록).
+- **태그 리포트 커스텀 그룹/리포트**: `＋ 그룹 추가` / `＋ 리포트 추가` — 지표는 `항목`(태그 합계) · `추이`(월별 변화) · `카드별`(카드 지출), 편집·삭제 가능. 전용 테이블 없이 `ledger_settings.extra` JSON 에 저장하며, `extra` 컬럼이 없는 v1 DB 에서는 자동 감지해 `localStorage` fallback(`couple-ledger-extra-v1`)으로 동작합니다.
+- **달력·내역 편의 기능**: 데스크탑 달력 **주간 합계 칼럼**(일~토 주별 수입/지출/합계, 현재 주 강조) · `표기옵션`(수입/지출/합계/순수 지출·저축/종신보험 제외, 브라우저에 저장 + 기본값 복원) · 달력 하단·일일 내역 **`선택` 모드**(다중 선택 → 분류 일괄 변경 · 태그 일괄 추가/제거/교체 · 일괄 삭제 — 실제 DB에는 청크 upsert / `id=in.(...)` 삭제로 반영).
+- **더보기(설정) 핵심 관리**: **태그 속성 관리**(태그별 색상 · 즐겨찾기 고정 · ↑↓ 표시 순서, ＋ 입력 화면의 “즐겨 찾는 태그” 칩에 직접 연동) · **태그 일괄 조정**(기존 태그명을 다른 태그명으로 일괄 치환/병합 — `ledger_transactions` 영향 행 일괄 upsert + 할일/메모/태그 속성 동기화) · **고정 금액 관리**(추가·수정·삭제·이번 달 반영/반영 취소, 반영됨 배지) · **문자 인식 규칙 CRUD**(제외/치환 + 테스터) · **가계부 기준정보**(가계부명·월 시작일·주 시작일·기본/보조통화·타임존) · **데이터 관리**(JSON 전체 백업/복원 · 전체 초기화 — `초기화` 입력 1단계 + 최종 확인 2단계 안전장치).
+- **검색·TODO·메모 연동**: **복합 검색**(기간·가계부·분류·태그·카드·등록자(은호/소이/공용)·키워드·금액) · 상단 **`TODO` · `메모`** 시트의 실시간 공유(`ledger_todos`·`ledger_memos` 실DB CRUD, 목록 시트가 열린 상태에서도 동기화 시 최신 내용으로 다시 그림).
+
+> **1회 실행 SQL 안내 (v3)**: `ledger_settings.extra` 컬럼은 `schema.sql` 에 멱등 `alter table public.ledger_settings add column if not exists extra jsonb not null default '{}'::jsonb;` 로 포함되어 있습니다. 운영 DB 에 적용하려면 Supabase Dashboard → SQL Editor 에서 이 한 줄만 실행하거나 `schema.sql` 전체를 다시 실행하세요(멱등). 실행 전에도 앱은 컬럼이 없는 것을 자동 감지해 태그 속성·태그 리포트 설정을 브라우저 `localStorage` 에 저장하므로 바로 동작합니다.
 
 ## 앱 기능 (2차 — 실제 Supabase DB 연동)
 
@@ -49,6 +59,7 @@
 - 주요 테이블: `ledger_members`(허가 계정 화이트리스트), `ledger_settings`, `ledger_books`, `ledger_categories`, `ledger_assets`, `ledger_cards`, `ledger_recurring_rules`, `ledger_import_batches`, `ledger_transactions`, `ledger_budgets`, `ledger_sms_rules`, `ledger_todos`, `ledger_memos`, `ledger_ingest_logs`
 - `schema.sql` 은 여러 번 실행해도 안전(idempotent)하도록 작성되어 있으며, 기존 데이터를 drop/truncate 하는 구문은 없습니다.
 - **v2 변경**: `ledger_books` 시드에 `소이`(`11111111-1111-4111-8111-111111111104`, `sort_order 4`, `#be185d`) 추가 · `ledger_transactions` 에 `installment_label`, `sub_currency`, `sub_rate`, `sub_amount`, `registrant` 컬럼 멱등 추가 · 은호네이버(`issuer='네이버페이'`) ↔ `현대 네이버` 승인 문자 매칭 주석.
+- **v3 변경(후속 보강)**: `ledger_settings` 에 `extra jsonb not null default '{}'::jsonb` 컬럼을 멱등 추가 — 태그 속성(`tagMeta`: 색상·즐겨찾기·순서) · 태그 리포트 그룹(`tagReports`) · 보조통화(`subCurrency`) 등 앱 확장 설정을 저장합니다. `credential` 민감값은 저장하지 않습니다.
 - **운영 DB에 적용하려면**: Supabase Dashboard → SQL Editor 에서 최신 `schema.sql` 전체를 다시 실행하세요(멱등). 그러면 `소이` 가계부와 거래 확장 컬럼이 추가됩니다. 앱은 확장 컬럼이 없는 v1 DB에서도 자동으로 감지해 기본 컬럼만으로 동작합니다.
 
 ## 보안 원칙 — Supabase Auth + RLS

@@ -137,6 +137,11 @@ window.__runSuite = async (setupSql, schemaSql) => {
     // 6-1) 확장 컬럼(할부·보조통화·등록자) 저장/조회 + 소이 가계부 거래
     const extraCols = (await q("select column_name from information_schema.columns where table_schema='public' and table_name='ledger_transactions' and column_name in ('installment_label','sub_currency','sub_rate','sub_amount','registrant')")).rows.map(r => r.column_name).sort();
     ok('schema: transaction 확장 컬럼 5개 존재', JSON.stringify(extraCols) === JSON.stringify(['installment_label','registrant','sub_amount','sub_currency','sub_rate']), JSON.stringify(extraCols));
+    const setExtraCol = (await q("select column_name, data_type from information_schema.columns where table_schema='public' and table_name='ledger_settings' and column_name='extra'")).rows;
+    ok('schema: ledger_settings.extra jsonb 존재', setExtraCol.length === 1 && setExtraCol[0].data_type === 'jsonb', JSON.stringify(setExtraCol));
+    const setExtraUpd = await asRole('authenticated', U1, () => q(
+      "update public.ledger_settings set extra = jsonb_build_object('subCurrency','USD','tagReports', jsonb_build_object('groups', jsonb_build_array(jsonb_build_object('id','g1','name','그룹')))) where id = 1 returning extra"));
+    ok('member: UPDATE ledger_settings.extra jsonb', setExtraUpd.rows.length === 1 && setExtraUpd.rows[0].extra.subCurrency === 'USD' && setExtraUpd.rows[0].extra.tagReports.groups[0].name === '그룹', JSON.stringify(setExtraUpd.rows[0]));
     const extraIns = await asRole('authenticated', U1, () => q(
       `insert into public.ledger_transactions (book_id, txn_date, kind, amount, merchant, tags, installment_label, sub_currency, sub_rate, sub_amount, registrant, source)
        values ('11111111-1111-4111-8111-111111111104', '2026-12-18', 'expense', 5500, '테스트카페', array['#카페/데이트'], '할부 3/6개월', 'USD', 1350.5, 4.07, '소이', 'excel_import')
