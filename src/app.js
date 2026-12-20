@@ -191,6 +191,38 @@
   function saveSettingsExtra() {
     if (store && store.settings) saveExtraFallback(settingsExtra());
   }
+  // ---- 문자 키워드 → 가계부 자동 이동(라우팅) 규칙 (ledger_settings.extra.smsRoutes · DB 스키마 변경 없음) ----
+  function smsRoutes() {
+    var ex = settingsExtra();
+    if (!Array.isArray(ex.smsRoutes)) ex.smsRoutes = [];
+    return ex.smsRoutes;
+  }
+  function smsRoutePriorityOf(r) {
+    var n = r && r.priority != null ? Number(r.priority) : NaN;
+    return isFinite(n) ? n : 100;
+  }
+  function smsRouteBookIdOf(r) { return r ? (r.bookId || r.book_id || '') : ''; }
+  function smsRouteKeywordOf(r) { return r ? String(r.keyword || '').trim() : ''; }
+  function sortedSmsRoutes() {
+    return smsRoutes().map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) {
+      return smsRoutePriorityOf(a.r) - smsRoutePriorityOf(b.r) || (a.i - b.i);
+    }).map(function (x) { return x.r; });
+  }
+  function normalizeSmsRoutesOrder() {
+    var arr = sortedSmsRoutes();
+    arr.forEach(function (r, i) { r.priority = (i + 1) * 10; });
+    settingsExtra().smsRoutes = arr;
+    return arr;
+  }
+  function smsRouteBookName(rule) {
+    if (!rule) return '';
+    var bid = smsRouteBookIdOf(rule);
+    if (bid && store && store.books) {
+      var b = store.books.filter(function (x) { return x.id === bid; })[0];
+      if (b) return b.name;
+    }
+    return String(rule.bookName || rule.book_name || '').trim() || '가계부';
+  }
   function tagMeta() {
     var ex = settingsExtra();
     if (!ex.tagMeta || typeof ex.tagMeta !== 'object' || Array.isArray(ex.tagMeta)) ex.tagMeta = {};
@@ -1856,7 +1888,6 @@
       meta += '<span class="badge tag-dash" style="color:' + tc + ';border-color:' + tc + ';background:' + tc + '12">#' + esc(tg) + '</span>';
     });
     if (t.kind === 'transfer') meta += '<span class="badge blue">이체</span>';
-    if (t.source === 'sms') meta += '<span class="badge accent">문자</span>';
     if (t.source === 'excel_import') meta += '<span class="badge">엑셀</span>';
     if (t.source === 'recurring') meta += '<span class="badge">고정</span>';
     var extras = [];
@@ -3237,7 +3268,7 @@
     ['general', '⚙️', '기준정보', '가계부 이름·월 시작일·통화·연결 및 데이터 상태'],
     ['master', '🗂️', '분류·태그·자산·카드', '분류·태그·자산·카드 관리'],
     ['recurring', '📆', '고정 금액', '매월 반복되는 월세·보험·저축·구독'],
-    ['sms', '💬', '문자 인식 규칙', '카드·은행 문자 자동 분류 규칙과 테스터'],
+    ['sms', '💬', '문자 인식 규칙', '카드·은행 문자 자동 분류 · 가계부 자동 이동 규칙과 테스터'],
     ['excel', '📊', 'Excel 백업·복원', '내역 내보내기와 엑셀 가져오기 이력'],
     ['data', '💾', '데이터 관리', 'JSON 백업·복원과 전체 초기화']
   ];
@@ -3466,6 +3497,30 @@
         '</div></div>';
     });
     h += '</div></div>';
+
+    // 키워드 → 가계부 자동 이동(라우팅) 규칙 — ledger_settings.extra.smsRoutes (추가 SQL 불필요)
+    var routeList = sortedSmsRoutes();
+    h += '<div class="card sms-routes-card"><div class="between mb8"><div><h3>🔀 키워드 → 가계부 자동 이동</h3><p class="note">문자에 키워드(특정 상호·문구)가 들어 있으면 지정한 가계부로 자동 이동합니다. 위쪽(↑) 규칙이 먼저 적용되며, 요청 book_id·카드 기본 가계부보다 우선합니다.</p></div>' +
+      '<button type="button" class="btn sm primary" data-action="sms-route-add">＋ 자동 이동 규칙</button></div>';
+    if (!routeList.length) h += '<div class="empty">등록된 자동 이동 규칙이 없어요. 예: “스타벅스” → 은호</div>';
+    else {
+      h += '<div class="master-list">';
+      routeList.forEach(function (r, i) {
+        var kw = smsRouteKeywordOf(r);
+        var bname = smsRouteBookName(r);
+        h += '<div class="settings-row sms-route-row" data-route-id="' + esc(r.id || '') + '" data-route-keyword="' + esc(kw) + '" data-route-book="' + esc(smsRouteBookIdOf(r)) + '" data-route-priority="' + smsRoutePriorityOf(r) + '">' +
+          '<div class="sr-main"><div class="sr-title"><span class="badge accent">자동 이동</span> “' + esc(kw) + '” <span class="badge ok">→ ' + esc(bname) + '</span></div>' +
+          '<div class="sr-sub">우선순위 ' + (i + 1) + ' · 제외/치환 적용 뒤 가맹점·문자에서 “' + esc(kw) + '” 포함 시 ' + esc(bname) + ' 가계부로 자동 지정</div></div>' +
+          '<div class="sr-actions">' +
+            '<button type="button" class="icon-btn" data-action="sms-route-up" data-id="' + esc(r.id || '') + '" title="위로" aria-label="위로 이동"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-route-down" data-id="' + esc(r.id || '') + '" title="아래로" aria-label="아래로 이동"' + (i === routeList.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-route-edit" data-id="' + esc(r.id || '') + '" title="수정" aria-label="수정">✏️</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-route-delete" data-id="' + esc(r.id || '') + '" title="삭제" aria-label="삭제">🗑️</button>' +
+          '</div></div>';
+      });
+      h += '</div>';
+    }
+    h += '<p class="note mt8">설정은 ledger_settings.extra(smsRoutes)에 저장되며 별도 SQL 없이 sms-ingest Edge Function과 아래 문자 테스터가 같은 규칙을 사용합니다.</p></div>';
 
     // 문자 인식 테스터
     h += '<div class="card"><h3 class="mb8">🧪 문자 인식 테스터</h3>' +
@@ -4826,6 +4881,23 @@
     openModal(h);
   }
 
+  function openSmsRouteModal(id) {
+    var r = id ? smsRoutes().filter(function (x) { return x.id === id; })[0] : null;
+    var books = store.books.filter(function (b) { return b.active !== false; }).slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+    var curBook = r ? smsRouteBookIdOf(r) : (books.some(function (b) { return b.id === ui.bookId; }) ? ui.bookId : (books[0] ? books[0].id : ''));
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+      modalHead(r ? '자동 이동 규칙 수정' : '자동 이동 규칙 추가') +
+      '<form data-form="sms-route" data-id="' + (r ? esc(r.id) : '') + '">' +
+        '<div class="field"><label>키워드 (문자에 포함되면 자동 이동)</label><input class="input" name="keyword" maxlength="80" required value="' + esc(r ? smsRouteKeywordOf(r) : '') + '" placeholder="예: 스타벅스"></div>' +
+        '<div class="field mt8"><label>이동할 가계부</label><select class="select" name="bookId">' + optionsHtml(books.map(function (b) { return [b.id, b.name]; }), curBook) + '</select></div>' +
+        '<p class="note mt8">제외/치환 규칙을 적용한 뒤의 가맹점·문자 내용에서 키워드를 찾습니다(대소문자 무시, 포함). 위에 있는 규칙(↑)이 먼저 적용되며, 요청 book_id·카드 기본 가계부보다 우선합니다.</p>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
   function openBudgetModal(id) {
     var b = id ? store.budgets.filter(function (x) { return x.id === id; })[0] : null;
     var isTotal = b && !b.categoryId;
@@ -5117,7 +5189,25 @@
         rawText: rawText == null ? text : rawText, transformedText: normalized, reason: reason
       };
     }
-    function processText(text, rules, cards, receivedAt, ownerHint) {
+    // parser.ts 의 matchSmsRoute 와 동일: 제외/치환 적용 뒤 가맹점·치환 원문에서 키워드 우선순위 순 매칭
+    function routePriority(r) { var n = r && r.priority != null ? Number(r.priority) : NaN; return isFinite(n) ? n : 100; }
+    function matchRoute(parsed, routes) {
+      var list = (routes || []).map(function (r, i) { return { r: r, i: i }; })
+        .filter(function (x) { return x.r && x.r.active !== false && x.r.is_active !== false && typeof x.r.keyword === 'string' && x.r.keyword.trim().length > 0; })
+        .sort(function (a, b) { return (routePriority(a.r) - routePriority(b.r)) || (a.i - b.i); });
+      var merchant = String(parsed.merchant || '').toLowerCase();
+      var text = String(parsed.transformedText || '').toLowerCase();
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i].r;
+        var kw = String(r.keyword || '').trim().toLowerCase();
+        if (!kw) continue;
+        if (merchant.indexOf(kw) >= 0 || text.indexOf(kw) >= 0) {
+          return { rule: r, bookId: r.bookId || r.book_id || null, bookName: r.bookName || r.book_name || null };
+        }
+      }
+      return null;
+    }
+    function processText(text, rules, cards, receivedAt, ownerHint, routes) {
       var warnings = [];
       var raw = typeof text === 'string' ? text : '';
       var normalizedRaw = normText(raw);
@@ -5151,9 +5241,14 @@
       }
       if (parsed.reason) return { status: 'parse_failed', reason: parsed.reason, parsed: parsed, warnings: warnings };
       var matched = matchCard(parsed, cards || []);
-      return { status: 'ok', parsed: parsed, card: matched.card, confidence: matched.confidence, warnings: warnings };
+      var routeHit = matchRoute(parsed, routes || []);
+      return {
+        status: 'ok', parsed: parsed, card: matched.card, confidence: matched.confidence,
+        route: routeHit ? routeHit.rule : null, routeBookId: routeHit ? routeHit.bookId : null, routeBookName: routeHit ? routeHit.bookName : null,
+        warnings: warnings
+      };
     }
-    return { processText: processText, sha256Hex: sha256Hex };
+    return { processText: processText, sha256Hex: sha256Hex, matchRoute: matchRoute };
   })();
 
   // SHA-256 (parser.ts 의 순수 JS 구현과 동일) — Excel ingest_hash 계산용
@@ -5229,7 +5324,19 @@
     var text = input ? input.value : '';
     if (!text.trim()) { out.innerHTML = '<div class="alert warn">문자 원문을 입력해 주세요.</div>'; return; }
     var ownerInput = byId('smsTestOwner');
-    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date(), ownerInput ? ownerInput.value : '');
+    // 자동 이동 규칙은 활성 가계부를 가리키는 것만 사용(존재하지 않는 가계부 규칙은 Edge Function 과 동일하게 건너뜀)
+    var activeBookIds = {};
+    store.books.forEach(function (b) { if (b.active !== false) activeBookIds[b.id] = true; });
+    var testRoutes = smsRoutes().map(function (r) {
+      var bid = smsRouteBookIdOf(r);
+      if (!bid) {
+        var bn = String(r.bookName || r.book_name || '').trim();
+        var hit = bn ? store.books.filter(function (b) { return b.name === bn; })[0] : null;
+        if (hit) bid = hit.id;
+      }
+      return bid && activeBookIds[bid] ? { id: r.id, keyword: smsRouteKeywordOf(r), bookId: bid, priority: smsRoutePriorityOf(r), active: true } : null;
+    }).filter(Boolean);
+    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date(), ownerInput ? ownerInput.value : '', testRoutes);
     var h = '';
     if (res.status === 'excluded') {
       h += '<div class="alert warn">🚫 제외 규칙에 걸렸습니다: <b>' + esc(res.matchedRule.name || res.matchedRule.pattern) + '</b> (“' + esc(res.matchedRule.pattern) + '”) → 가계부에 기록하지 않음</div>';
@@ -5241,6 +5348,14 @@
     } else {
       var p = res.parsed;
       var card = res.card;
+      var routeHit = res.route || null;
+      var routeTargetId = routeHit ? (res.routeBookId || smsRouteBookIdOf(routeHit)) : '';
+      var routeBook = routeTargetId ? store.books.filter(function (b) { return b.id === routeTargetId; })[0] : null;
+      var defaultBookObj = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
+      var bookLine;
+      if (routeHit) bookLine = esc(routeBook ? routeBook.name : smsRouteBookName(routeHit)) + ' (자동 이동 규칙: “' + esc(routeHit.keyword) + '” 일치)';
+      else if (card && card.defaultBookId) bookLine = esc(bookName(card.defaultBookId)) + ' (카드 기본 가계부)';
+      else bookLine = esc(defaultBookObj ? defaultBookObj.name : bookName(ui.bookId)) + ' (기본 가계부)';
       h += '<div class="alert ok">✅ 인식 성공 — ' + esc(p.issuer) + (p.subCard ? ' ' + esc(p.subCard) : '') + ' · ' + esc(KIND_LABEL[p.kind]) + ' · ' + fmtWon(p.amount) + '</div>' +
         '<div class="card flat mt8"><div class="kv"><span class="k">일시</span><span class="v">' + esc(p.date + (p.time ? ' ' + p.time : '')) + '</span></div>' +
         '<div class="kv"><span class="k">구분</span><span class="v">' + esc(KIND_LABEL[p.kind]) + ' (' + esc(p.channel === 'bank' ? '은행' : '카드') + ')</span></div>' +
@@ -5252,7 +5367,8 @@
         '<div class="kv"><span class="k">카드 끝4자리</span><span class="v">' + esc(p.cardLast4 || '-') + '</span></div>' +
         '<div class="kv"><span class="k">매칭 카드</span><span class="v">' + (card ? esc(card.name) + ' (' + esc(res.confidence) + ')' : '매칭 없음 — 카드 없이 저장') + '</span></div>' +
         '<div class="kv"><span class="k">즉시결제 정산</span><span class="v">' + (card && card.instant ? '미정산(unsettled)으로 저장 → 정산판에 표시' : '해당 없음') + '</span></div>' +
-        '<div class="kv"><span class="k">귀속 가계부</span><span class="v">' + esc(card && card.defaultBookId ? bookName(card.defaultBookId) : bookName(ui.bookId) + ' (기본)') + '</span></div>' +
+        '<div class="kv sms-test-route"><span class="k">자동 이동 규칙</span><span class="v">' + (routeHit ? '“' + esc(routeHit.keyword) + '” → ' + esc(routeBook ? routeBook.name : smsRouteBookName(routeHit)) : '매칭 없음') + '</span></div>' +
+        '<div class="kv sms-test-book"><span class="k">귀속 가계부</span><span class="v">' + bookLine + '</span></div>' +
         '<div class="kv"><span class="k">치환 후 원문</span><span class="v" style="font-weight:500">' + esc(p.transformedText) + '</span></div>' +
         '</div>';
       if (res.warnings && res.warnings.length) h += '<div class="alert warn mt8">' + res.warnings.map(esc).join('<br>') + '</div>';
@@ -6861,6 +6977,34 @@
 
       case 'sms-add': openSmsRuleModal(); break;
       case 'sms-edit': openSmsRuleModal(el.dataset.id); break;
+      case 'sms-route-add': openSmsRouteModal(); break;
+      case 'sms-route-edit': openSmsRouteModal(el.dataset.id); break;
+      case 'sms-route-up':
+      case 'sms-route-down': {
+        var routeArr = normalizeSmsRoutesOrder();
+        var rIdx = -1;
+        for (var ri = 0; ri < routeArr.length; ri++) { if (routeArr[ri].id === el.dataset.id) { rIdx = ri; break; } }
+        var rNext = rIdx + (el.dataset.action === 'sms-route-up' ? -1 : 1);
+        if (rIdx >= 0 && rNext >= 0 && rNext < routeArr.length) {
+          var rTmp = routeArr[rIdx]; routeArr[rIdx] = routeArr[rNext]; routeArr[rNext] = rTmp;
+          routeArr.forEach(function (rr, i) { rr.priority = (i + 1) * 10; });
+          settingsExtra().smsRoutes = routeArr;
+          saveSettingsExtra(); persist(); renderApp();
+          toast('자동 이동 규칙 순서를 바꿨습니다', 'ok');
+        }
+        break;
+      }
+      case 'sms-route-delete': {
+        var rdelId = el.dataset.id;
+        var rdel = smsRoutes().filter(function (x) { return x.id === rdelId; })[0];
+        confirmDialog('자동 이동 규칙 삭제', '“' + esc(smsRouteKeywordOf(rdel)) + '” → ' + esc(smsRouteBookName(rdel)) + ' 규칙을 삭제할까요?', '삭제', function () {
+          var nextArr = normalizeSmsRoutesOrder().filter(function (x) { return x.id !== rdelId; });
+          nextArr.forEach(function (rr, i) { rr.priority = (i + 1) * 10; });
+          settingsExtra().smsRoutes = nextArr;
+          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('자동 이동 규칙을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
       case 'sms-toggle': {
         var sr = store.smsRules.filter(function (x) { return x.id === el.dataset.id; })[0];
         if (sr) { sr.active = !(sr.active !== false); persist(); renderApp(); toast((sr.name || sr.pattern) + (sr.active ? ' 켜짐' : ' 꺼짐')); }
@@ -7063,6 +7207,28 @@
       if (existing6) { var keepActive = existing6.active; Object.assign(existing6, obj6); existing6.active = keepActive; existing6.startMonth = existing6.startMonth || obj6.startMonth; }
       else { obj6.id = uid('rec'); store.recurring.push(obj6); }
       persist(); closeModal(); renderApp(); toast(existing6 ? '고정 금액을 수정했습니다' : '고정 금액을 추가했습니다', 'ok');
+      return;
+    }
+    if (kind === 'sms-route') {
+      var f7r = new FormData(form);
+      var rKeyword = String(f7r.get('keyword') || '').trim();
+      if (!rKeyword) { showFormError(form, '키워드를 입력해 주세요.'); return; }
+      var rBookId = String(f7r.get('bookId') || '');
+      if (!rBookId || !store.books.some(function (b) { return b.id === rBookId; })) { showFormError(form, '이동할 가계부를 선택해 주세요.'); return; }
+      var routeId = form.getAttribute('data-id');
+      var existing7r = routeId ? smsRoutes().filter(function (x) { return x.id === routeId; })[0] : null;
+      if (existing7r) {
+        existing7r.keyword = rKeyword;
+        existing7r.bookId = rBookId;
+        delete existing7r.book_id; delete existing7r.book_name; delete existing7r.bookName;
+      } else {
+        var rArr = normalizeSmsRoutesOrder();
+        var maxRP = rArr.reduce(function (m, x) { return Math.max(m, Number(x.priority) || 0); }, 0);
+        rArr.push({ id: uid('route'), keyword: rKeyword, bookId: rBookId, priority: maxRP + 10 });
+        settingsExtra().smsRoutes = rArr;
+      }
+      saveSettingsExtra(); persist(); closeModal(); renderApp();
+      toast(existing7r ? '자동 이동 규칙을 수정했습니다' : '자동 이동 규칙을 추가했습니다', 'ok');
       return;
     }
     if (kind === 'sms-rule') {

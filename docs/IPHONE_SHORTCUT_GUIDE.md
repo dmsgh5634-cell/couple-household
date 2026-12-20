@@ -192,7 +192,7 @@ values
 | 카드 매칭 | 제휴/서브 카드명 우선(`네이버` → `은호네이버`, `에너지` → `은호에너지`, `롯데` → `은호롯데`) → 발급사 일치 + `last4` 일치(높은 신뢰도) → 발급사 단일 후보 → **소유자(owner) 힌트 또는 문자 원문의 `은호`/`소이` 자동 감지로 이름이 `은호*`/`소이*` 인 카드 우선 매칭(후보 1장이면 high)** → 이름에 발급사 핵심어 포함(`은호네이버` ↔ `네이버페이`) → 가나다순 |
 | 소유자(owner) | 요청 본문 `owner`(별칭 `user`·`holder`)가 최우선 → 없으면 문자 원문에서 `이은호`/`은호`→`은호`, `이소이`/`소이`→`소이` 자동 감지(한글 단어 내부·가맹점명 오탐 방지) |
 | 즉시결제 | 매칭된 카드의 `is_instant_settlement = true` 이면 `is_instant_settlement=true`, `settlement_status='unsettled'` 로 저장 → 앱 카드 화면의 **즉시결제 정산판**에 표시 |
-| 가계부 귀속 | 요청 `book_id` → `book_name` → 카드의 `default_book_id` → 기본 가계부 |
+| 가계부 귀속 | **키워드 → 가계부 자동 이동 규칙(`ledger_settings.extra.smsRoutes`) 일치 시 그 가계부(최우선)** → 요청 `book_id` → `book_name` → 카드의 `default_book_id` → 기본 가계부. 자동 이동 규칙은 앱 `더보기 → 문자 인식 규칙 → 키워드 → 가계부 자동 이동`에서 등록·수정·순서(↑↓) 변경하며, 제외/치환 규칙 적용 뒤의 가맹점·치환 원문에서 키워드를 우선순위 순으로 찾습니다(추가 SQL 불필요 — Edge Function 재배포 필요) |
 | 중복 방지 | `ingest_hash = SHA-256(발신자 + 정규화 원문)` — 1차 조회 + `ledger_transactions_ingest_hash_uidx` unique index 2차 방어 |
 | 취소/환불 | `취소`·`환불` 문자가 오면 기록하지 않고 `ledger_ingest_logs` 에 `canceled` 로 남김(기존 거래 차감은 하지 않음) |
 | 네이버페이 충전 | `충전` 단독 문자는 `unsupported_charge` 로 스킵 |

@@ -73,6 +73,11 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def demo_sms_routes(page):
+    """데모 localStorage 의 ledger_settings.extra.smsRoutes (자동 이동 규칙) 읽기."""
+    return page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return ((s.settings || {}).extra || {}).smsRoutes || []; }")
+
+
 def make_import_fixture(path: Path, tag: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
@@ -1230,6 +1235,110 @@ def run_demo_viewport(browser, name, width, height):
     r.check("문자 테스터 — 요청 owner '은호' 가 문자 원문 '소이' 보다 우선", "은호" in override_owner_kv and "소이" not in override_owner_kv, override_owner_kv)
     page.fill('#smsTestOwner', '')
 
+    # ===== 후속 보강 9: 키워드 → 가계부 자동 이동 규칙 UI (등록·수정·삭제·우선순위 ↑↓) + 문자 테스터 미리보기 =====
+    open_settings_tab(page, "sms"); page.wait_for_timeout(160)
+    r.check("문자 인식 규칙 — 키워드→가계부 자동 이동 카드·추가 버튼 표시",
+            page.locator('#viewRoot .sms-routes-card').count() == 1 and page.locator('#viewRoot [data-action="sms-route-add"]').count() == 1
+            and "키워드 → 가계부 자동 이동" in page.inner_text('#viewRoot'))
+    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
+    route_books = page.eval_on_selector_all('form[data-form="sms-route"] select[name="bookId"] option', 'els => els.map(e => e.textContent.trim())')
+    r.check("자동 이동 규칙 모달 — 키워드 입력·가계부 선택(소은가게부/고정지출/은호/소이)",
+            page.locator('form[data-form="sms-route"] input[name="keyword"]').count() == 1 and route_books == list(BOOK_NAMES), str(route_books))
+    page.fill('form[data-form="sms-route"] input[name="keyword"]', "스타벅스")
+    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_FIXED)
+    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
+    routes_a = demo_sms_routes(page)
+    row_a = page.locator('#viewRoot .sms-route-row[data-route-keyword="스타벅스"]').first
+    r.check("자동 이동 규칙 추가 — '스타벅스' → 고정지출 행 + extra.smsRoutes 저장(priority 10)",
+            page.locator('#viewRoot .sms-route-row').count() == 1 and row_a.count() == 1 and "고정지출" in row_a.inner_text()
+            and len(routes_a) == 1 and routes_a[0].get("keyword") == "스타벅스" and routes_a[0].get("bookId") == BOOK_FIXED and routes_a[0].get("priority") == 10, str(routes_a))
+    route_a_id = routes_a[0].get("id")
+
+    # 두 번째 규칙 + ↑↓ 순서 변경
+    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-route"] input[name="keyword"]', "이마트")
+    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_SOI)
+    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
+    order1 = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword + '>' + e.dataset.routeBook)")
+    routes_b = demo_sms_routes(page)
+    route_b_id = routes_b[-1].get("id") if len(routes_b) == 2 else ""
+    r.check("자동 이동 규칙 두 번째 추가 — 추가 순서대로 우선순위(스타벅스→고정지출, 이마트→소이)",
+            order1 == [f"스타벅스>{BOOK_FIXED}", f"이마트>{BOOK_SOI}"] and [x.get("priority") for x in routes_b] == [10, 20], str(order1))
+    up_disabled_first = page.locator('#viewRoot .sms-route-row').first.locator('[data-action="sms-route-up"]').is_disabled()
+    down_disabled_last = page.locator('#viewRoot .sms-route-row').last.locator('[data-action="sms-route-down"]').is_disabled()
+    page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_b_id}"] [data-action="sms-route-up"]').click(); page.wait_for_timeout(220)
+    order2 = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword)")
+    routes2 = demo_sms_routes(page)
+    r.check("자동 이동 규칙 ↑ 정렬 — 이마트가 맨 위로 이동 + 우선순위 재부여(10/20) · 첫 행 ↑/마지막 행 ↓ 비활성",
+            order2 == ["이마트", "스타벅스"] and [x.get("keyword") for x in routes2] == ["이마트", "스타벅스"]
+            and [x.get("priority") for x in routes2] == [10, 20] and up_disabled_first and down_disabled_last,
+            str([order2, [x.get('priority') for x in routes2], up_disabled_first, down_disabled_last]))
+    page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_b_id}"] [data-action="sms-route-down"]').click(); page.wait_for_timeout(220)
+    order3 = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword)")
+    r.check("자동 이동 규칙 ↓ 정렬 — 원래 순서로 복귀", order3 == ["스타벅스", "이마트"], str(order3))
+
+    # 수정 — 스타벅스 규칙의 이동 가계부를 은호로 변경
+    page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_a_id}"] [data-action="sms-route-edit"]').click(); page.wait_for_timeout(150)
+    r.check("자동 이동 규칙 수정 모달 — 기존 키워드·가계부 값 채워짐",
+            page.input_value('form[data-form="sms-route"] input[name="keyword"]') == "스타벅스"
+            and page.input_value('form[data-form="sms-route"] select[name="bookId"]') == BOOK_FIXED)
+    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
+    routes3 = demo_sms_routes(page)
+    row_a3 = page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_a_id}"]').inner_text()
+    r.check("자동 이동 규칙 수정 — '스타벅스' → 은호 반영·저장",
+            len(routes3) == 2 and routes3[0].get("bookId") == BOOK_EUNHO and "은호" in row_a3
+            and page.locator('#viewRoot .sms-route-row').count() == 2, str(routes3))
+
+    # 문자 테스터 — 매칭된 자동 이동 가계부 미리보기
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
+    route_kv = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
+    book_kv = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
+    test_txt = page.inner_text('#smsTestResult')
+    r.check("문자 테스터 — 자동 이동 규칙 미리보기(스타벅스 → 은호) + 귀속 가계부에 자동 이동 반영",
+            "인식 성공" in test_txt and "스타벅스" in route_kv and "은호" in route_kv and "은호" in book_kv and "자동 이동 규칙" in book_kv,
+            f"route={route_kv!r} book={book_kv!r}")
+
+    # 우선순위 규칙이 테스터 결과에도 우선 적용되는지 (세 번째 규칙: 스타벅스 → 소이, 맨 위로 이동)
+    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-route"] input[name="keyword"]', "스타벅스")
+    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_SOI)
+    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
+    routes4 = demo_sms_routes(page)
+    route_c_id = routes4[-1].get("id") if len(routes4) == 3 else ""
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    kv_before_up = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
+    for _ in range(2):
+        page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_c_id}"] [data-action="sms-route-up"]').click(); page.wait_for_timeout(200)
+    order_c = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeId)")
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    kv_after_up = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
+    r.check("문자 테스터 — 우선순위(↑)상 먼저 일치하는 규칙의 가계부(은호 → 소이) 미리보기",
+            "은호" in kv_before_up and "소이" in kv_after_up and len(order_c) == 3 and order_c[0] == route_c_id,
+            f"before={kv_before_up!r} after={kv_after_up!r} order={order_c}")
+    for _ in range(2):
+        page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_c_id}"] [data-action="sms-route-down"]').click(); page.wait_for_timeout(200)
+    order_d = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword)")
+    r.check("자동 이동 규칙 ↓ 정렬 — 원래 순서(스타벅스→은호, 이마트→소이, 스타벅스→소이) 복귀",
+            order_d == ["스타벅스", "이마트", "스타벅스"], str(order_d))
+    r.check("문자 인식 규칙 화면(자동 이동 규칙 포함) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 삭제 — 확인 대화상자 후 3개 모두 제거
+    delete_confirm_ok = True
+    for rid in [route_c_id, route_b_id, route_a_id]:
+        row_del = page.locator(f'#viewRoot .sms-route-row[data-route-id="{rid}"]')
+        if row_del.count():
+            row_del.locator('[data-action="sms-route-delete"]').click(); page.wait_for_timeout(150)
+            if page.locator('[data-action="confirm-ok"]').count() != 1:
+                delete_confirm_ok = False
+                break
+            page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    routes_after = demo_sms_routes(page)
+    r.check("자동 이동 규칙 삭제 — 확인 대화상자 후 모두 제거 + extra.smsRoutes 비움",
+            delete_confirm_ok and len(routes_after) == 0 and page.locator('#viewRoot .sms-route-row').count() == 0, str(routes_after))
+
     # --- Excel 백업 내보내기 ---
     open_settings_tab(page, "excel")
     page.wait_for_timeout(180)
@@ -1351,6 +1460,66 @@ def run_demo_viewport(browser, name, width, height):
 # =============================================================================
 # 2) Supabase 실제 DB 연동 (전부 네트워크 mock)
 # =============================================================================
+def run_sms_badge(browser, name, width, height):
+    """내역 목록(달력 하단·일일)에서 source==='sms' 거래의 초록 '문자' 배지 제거 + 분류 없음/시간/카드명 유지 검증 (데모)."""
+    r = Runner(f"smsbadge-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"smsbadge-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    info = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const card = s.cards.find(c => c.active !== false) || s.cards[0];
+      const pad = n => String(n).padStart(2, '0');
+      const now = new Date();
+      const date = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const t = {id: 'tx_qa_sms', bookId: '11111111-1111-4111-8111-111111111101', date, time: '14:32', kind: 'expense', amount: 15000, categoryId: null, assetId: null, toAssetId: null, cardId: card ? card.id : null, merchant: 'QA문자스타벅스', memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'sms', ingestHash: 'qa-sms-hash', rawSms: '[신한카드] 승인 QA 15,000원 일시불 12/19 14:32 QA문자스타벅스', importBatchId: null, createdAt: new Date().toISOString()};
+      s.transactions.push(t);
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+      return {date, cardName: card ? card.name : '', cardId: card ? card.id : null};
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(450)
+    select_book(page, BOOK_SOEUN)
+    page.click(".mn-label"); page.wait_for_timeout(180)
+
+    def sms_row_info(selector):
+        return page.evaluate("""(sel) => {
+          const r = document.querySelector(sel);
+          if (!r) return null;
+          const badges = Array.from(r.querySelectorAll('.badge')).map(b => b.textContent.trim());
+          const cat = r.querySelector('.badge.cat-solid');
+          const extra = r.querySelector('.tx-extra');
+          const title = r.querySelector('.tx-title');
+          return {
+            badges: badges,
+            cat: cat ? cat.textContent.trim() : '',
+            extra: extra ? extra.textContent.trim() : '',
+            title: title ? title.textContent.trim() : '',
+            accentSms: Array.from(r.querySelectorAll('.badge.accent')).some(b => b.textContent.trim() === '문자')
+          };
+        }""", selector)
+
+    def check_row(label, selector):
+        ci = sms_row_info(selector)
+        r.check(f"{label} — source='sms' 거래 행 표시", ci is not None, str(ci))
+        r.check(f"{label} — 초록 '문자' 배지 없음", bool(ci) and "문자" not in ci["badges"] and not ci["accentSms"], str(ci and ci["badges"]))
+        r.check(f"{label} — '분류 없음' 배지·시간·카드명·가맹점 표시 유지",
+                bool(ci) and ci["cat"] == "분류 없음" and "14:32" in ci["extra"]
+                and (not info["cardName"] or info["cardName"] in ci["extra"]) and "QA문자스타벅스" in ci["title"],
+                str(ci))
+
+    check_row("달력 하단 내역", '#dayPanel .tx-item[data-id="tx_qa_sms"]')
+    r.check("달력 하단 내역(문자 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    go_view(page, "daily", width); page.wait_for_timeout(220)
+    check_row("일일 탭", '#viewRoot .tx-item[data-id="tx_qa_sms"]')
+    r.check("일일 탭(문자 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
 def run_supabase_mock(browser):
     r = Runner("supabase-mock/", ignore_net_console=True)
     mock = MockSupabase()
@@ -1659,6 +1828,22 @@ def run_supabase_mock(browser):
     page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
     r.check("mock 문자 규칙 삭제 → DELETE", len(mock.rows["ledger_sms_rules"]) == n_sms_m)
+
+    # 자동 이동 규칙 — 추가 SQL 없이 ledger_settings.extra.smsRoutes 저장(POST upsert)
+    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-route"] input[name="keyword"]', "QA자동이동")
+    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_SOI)
+    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(750)
+    route_posts = [q for q in mock.rest("ledger_settings", "POST") if isinstance(q["body"], list) and (q["body"][0].get("extra") or {}).get("smsRoutes")]
+    saved_routes = (route_posts[-1]["body"][0]["extra"]["smsRoutes"] if route_posts else [])
+    r.check("mock 자동 이동 규칙 추가 → ledger_settings.extra.smsRoutes 저장(추가 SQL 없음)",
+            any(x.get("keyword") == "QA자동이동" and x.get("bookId") == BOOK_SOI for x in saved_routes)
+            and "QA자동이동" in page.inner_text('#viewRoot'), str(saved_routes)[:200])
+    page.locator('#viewRoot .sms-route-row', has_text="QA자동이동").first.locator('[data-action="sms-route-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
+    set_posts = [q for q in mock.rest("ledger_settings", "POST") if isinstance(q["body"], list)]
+    last_extra = (set_posts[-1]["body"][0].get("extra") or {}) if set_posts else {}
+    r.check("mock 자동 이동 규칙 삭제 → ledger_settings.extra.smsRoutes 비움", not (last_extra.get("smsRoutes") or []), str(last_extra.get("smsRoutes")))
 
     # 6) 내역 선택 모드 — 실DB 일괄 upsert/delete
     select_book(page, BOOK_SOI)
@@ -3358,6 +3543,8 @@ def main() -> int:
         runners = []
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_demo_viewport(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_sms_badge(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_ui7(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):

@@ -37,6 +37,23 @@ export interface CardRecord {
   is_active?: boolean | null;
 }
 
+/**
+ * 키워드 → 가계부 자동 이동(라우팅) 규칙.
+ * ledger_settings.extra.smsRoutes(JSON)에 저장되며 별도 SQL 테이블/컬럼 변경이 필요 없다.
+ *   { id, keyword, bookId, priority }  (스네이크 표기 book_id/book_name/active 도 허용)
+ */
+export interface SmsRouteRule {
+  id?: string | null;
+  keyword: string;
+  bookId?: string | null;
+  book_id?: string | null;
+  bookName?: string | null;
+  book_name?: string | null;
+  priority?: number | null;
+  is_active?: boolean | null;
+  active?: boolean | null;
+}
+
 export type Channel = "card" | "bank";
 
 export interface ParsedSms {
@@ -67,6 +84,9 @@ export interface ProcessResult {
   parsed?: ParsedSms;
   card?: CardRecord | null;
   card_confidence?: "high" | "medium" | "none";
+  /** 자동 이동 규칙 매칭 결과 — book_id 결정에서 요청 book_id·카드 default_book_id 보다 우선한다. */
+  route?: SmsRouteRule | null;
+  route_book_id?: string | null;
   warnings: string[];
 }
 
@@ -430,6 +450,56 @@ function applyReplace(text: string, rule: SmsRule): { text: string; warning?: st
 }
 
 // -----------------------------------------------------------------------------
+// 5-B. 키워드 → 가계부 자동 이동(라우팅) 규칙
+// -----------------------------------------------------------------------------
+
+function routeRulePriority(rule: SmsRouteRule): number {
+  const n = rule.priority == null ? NaN : Number(rule.priority);
+  return Number.isFinite(n) ? n : 100;
+}
+
+function routeRuleActive(rule: SmsRouteRule): boolean {
+  return rule.is_active !== false && rule.active !== false;
+}
+
+/** 규칙에 저장된 이동 대상 가계부 id (앱 camelCase bookId · DB snake_case book_id 모두 허용) */
+export function routeRuleBookId(rule: SmsRouteRule): string | null {
+  const v = rule.bookId ?? rule.book_id ?? null;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/** 규칙에 저장된 이동 대상 가계부 이름 (bookId 가 없을 때 이름으로 찾기 위한 보조값) */
+export function routeRuleBookName(rule: SmsRouteRule): string | null {
+  const v = rule.bookName ?? rule.book_name ?? null;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/**
+ * 라우팅 규칙 매칭 — 제외/치환 규칙 적용 뒤의 가맹점(merchant, 가맹점 치환 반영)과
+ * 치환 후 원문(transformed_text)에서 키워드를 찾는다(대소문자 무시, 포함).
+ * 우선순위(priority) 낮은 순으로 보며, 동률이면 입력 배열 순서를 따른다.
+ */
+export function matchSmsRoute(
+  parsed: Pick<ParsedSms, "merchant" | "transformed_text">,
+  routes: SmsRouteRule[] | null | undefined,
+): { rule: SmsRouteRule; book_id: string | null; book_name: string | null } | null {
+  const list = (routes ?? [])
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => !!r && routeRuleActive(r) && typeof r.keyword === "string" && r.keyword.trim().length > 0)
+    .sort((a, b) => (routeRulePriority(a.r) - routeRulePriority(b.r)) || (a.i - b.i));
+  const merchant = (parsed.merchant ?? "").toLowerCase();
+  const text = (parsed.transformed_text ?? "").toLowerCase();
+  for (const { r } of list) {
+    const kw = r.keyword.trim().toLowerCase();
+    if (!kw) continue;
+    if (merchant.includes(kw) || text.includes(kw)) {
+      return { rule: r, book_id: routeRuleBookId(r), book_name: routeRuleBookName(r) };
+    }
+  }
+  return null;
+}
+
+// -----------------------------------------------------------------------------
 // 6. 카드 소유자(owner) 힌트 & 카드 매칭
 // -----------------------------------------------------------------------------
 
@@ -617,7 +687,7 @@ export function processSms(
     user?: string | null;
     holder?: string | null;
   },
-  ctx: { rules?: SmsRule[] | null; cards?: CardRecord[] | null } = {},
+  ctx: { rules?: SmsRule[] | null; cards?: CardRecord[] | null; routes?: SmsRouteRule[] | null } = {},
 ): ProcessResult {
   const warnings: string[] = [];
   const rawText = typeof input.text === "string" ? input.text : "";
@@ -679,11 +749,15 @@ export function processSms(
   }
 
   const matched = matchCard(parsed, ctx.cards ?? []);
+  // 5) 키워드 → 가계부 자동 이동(라우팅) 규칙 — 제외/치환 적용 뒤의 가맹점·치환 원문에서 매칭
+  const routeHit = matchSmsRoute(parsed, ctx.routes ?? null);
   return {
     status: "ok",
     parsed,
     card: matched.card,
     card_confidence: matched.confidence,
+    route: routeHit ? routeHit.rule : null,
+    route_book_id: routeHit ? routeHit.book_id : null,
     warnings,
   };
 }
@@ -697,6 +771,8 @@ export function toTransactionRow(
   opts: {
     ingestHash: string;
     bookId?: string | null;
+    /** 라우팅 규칙이 지정한 가계부 id — 요청 book_id/카드 기본 가계부보다 우선 */
+    routeBookId?: string | null;
     fallbackBookId?: string | null;
     memo?: string | null;
     tags?: string[];
@@ -706,7 +782,9 @@ export function toTransactionRow(
   const p = result.parsed;
   const card = result.card ?? null;
   const isInstant = !!(card && card.is_instant_settlement === true);
-  const bookId = opts.bookId ?? (card && card.default_book_id ? card.default_book_id : null) ?? opts.fallbackBookId ?? null;
+  // book_id 우선순위: route 규칙 > 요청 book_id(bookId) > 카드 default_book_id > 기본 가계부(fallbackBookId)
+  const routeBookId = opts.routeBookId ?? result.route_book_id ?? null;
+  const bookId = routeBookId ?? opts.bookId ?? (card && card.default_book_id ? card.default_book_id : null) ?? opts.fallbackBookId ?? null;
   return {
     book_id: bookId,
     txn_date: p.date,

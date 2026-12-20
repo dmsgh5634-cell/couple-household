@@ -11,10 +11,12 @@ import {
   extractDateTime,
   extractMerchant,
   matchCard,
+  matchSmsRoute,
   processSms,
   sha256Hex,
   toTransactionRow,
   type CardRecord,
+  type SmsRouteRule,
   type SmsRule,
 } from "./parser.ts";
 
@@ -481,6 +483,163 @@ export function runTests(): TestResult[] {
     const row5 = toTransactionRow(r4, { ingestHash: "hash-5", bookId: "b-requested", fallbackBookId: "b-default" });
     check("row: 요청 bookId 우선", row5?.book_id === "b-requested", row5?.book_id);
     check("toTransactionRow: ok 아닌 결과는 null", toTransactionRow({ status: "excluded", warnings: [] }, { ingestHash: "x" }) === null, "");
+  }
+
+  // --- 키워드 → 가계부 자동 이동(라우팅) 규칙: 우선순위·치환 후 매칭·book_id 우선순위 ---
+  {
+    const STARBUCKS_SMS = "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스";
+    const NAVER_SMS = "[네이버페이] 12/19 14:32 15,000원 결제 승인 스타벅스";
+
+    // 1) 기본 매칭 — 키워드가 가맹점/치환 후 원문에 포함되면 route_book_id 반환
+    const routeFixed: SmsRouteRule = { id: "rt-starbucks", keyword: "스타벅스", bookId: "b-fixed", priority: 10 };
+    const r1 = processSms({ text: STARBUCKS_SMS, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS, routes: [routeFixed] });
+    check(
+      "route: 키워드 '스타벅스' → route/route_book_id 일치",
+      r1.status === "ok" && r1.route?.id === "rt-starbucks" && r1.route_book_id === "b-fixed" && r1.card?.id === "c-shinhan",
+      { route: r1.route, routeBookId: r1.route_book_id, card: r1.card?.name },
+    );
+
+    // 2) book_id 우선순위: route 규칙 > 요청 book_id > 카드 default_book_id > 기본 가계부(fallback)
+    const rowRoute = toTransactionRow(r1, { ingestHash: "h-route-1", bookId: "b-requested", fallbackBookId: "b-default" });
+    check(
+      "route 우선순위: route 규칙 > 요청 book_id > 카드 default_book_id > 기본 가계부",
+      !!rowRoute && rowRoute.book_id === "b-fixed" && rowRoute.card_id === "c-shinhan",
+      rowRoute?.book_id,
+    );
+    const rNoRoute = processSms({ text: STARBUCKS_SMS, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    const rowRequested = toTransactionRow(rNoRoute, { ingestHash: "h-route-2", bookId: "b-requested", fallbackBookId: "b-default" });
+    check(
+      "route 없음: 요청 book_id > 카드 default_book_id",
+      rowRequested?.book_id === "b-requested",
+      rowRequested?.book_id,
+    );
+    const rowCardDefault = toTransactionRow(rNoRoute, { ingestHash: "h-route-3", fallbackBookId: "b-default" });
+    check(
+      "route/요청 book_id 없음: 카드 default_book_id(소이신한→b-soeun)",
+      rowCardDefault?.book_id === "b-soeun",
+      rowCardDefault?.book_id,
+    );
+    const rNoCard = processSms(
+      { text: "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED },
+      { rules: RULES, cards: CARDS.filter((c) => c.id !== "c-shinhan") },
+    );
+    const rowDefault = toTransactionRow(rNoCard, { ingestHash: "h-route-4", fallbackBookId: "b-default" });
+    check(
+      "route/요청/card default 없음: 기본 가계부(fallbackBookId)",
+      rowDefault?.book_id === "b-default",
+      rowDefault?.book_id,
+    );
+    const rowExplicitRoute = toTransactionRow(rNoRoute, { ingestHash: "h-route-5", routeBookId: "b-route-explicit", bookId: "b-requested", fallbackBookId: "b-default" });
+    check(
+      "toTransactionRow: opts.routeBookId 가 요청 bookId 보다 우선",
+      rowExplicitRoute?.book_id === "b-route-explicit",
+      rowExplicitRoute?.book_id,
+    );
+
+    // 3) 여러 규칙 — 우선순위(priority) 낮은 순으로 먼저 일치한 규칙 선택, 비활성/비일치 건너뜀
+    const multiRoutes: SmsRouteRule[] = [
+      { id: "rt-low", keyword: "스타벅스", bookId: "b-low", priority: 30 },
+      { id: "rt-off", keyword: "스타벅스", bookId: "b-off", priority: 5, is_active: false },
+      { id: "rt-nomatch", keyword: "이마트", bookId: "b-nomatch", priority: 1 },
+      { id: "rt-high", keyword: "스타벅스", bookId: "b-high", priority: 10 },
+    ];
+    const rMulti = processSms({ text: STARBUCKS_SMS, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS, routes: multiRoutes });
+    check(
+      "route 우선순위: priority 낮은 순 · 비활성/비일치 규칙 건너뜀 → rt-high(b-high)",
+      rMulti.status === "ok" && rMulti.route?.id === "rt-high" && rMulti.route_book_id === "b-high",
+      { route: rMulti.route?.id, book: rMulti.route_book_id },
+    );
+    // 스네이크 표기(book_id, active) 도 동일하게 동작
+    const snakeRoutes: SmsRouteRule[] = [
+      { id: "rt-snake", keyword: "스타벅스", book_id: "b-snake", priority: 5 },
+      { id: "rt-disabled", keyword: "스타벅스", book_id: "b-disabled", priority: 1, active: false },
+    ];
+    const rSnake = processSms({ text: STARBUCKS_SMS, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS, routes: snakeRoutes });
+    check(
+      "route: 스네이크 표기(book_id·active) 허용 → b-snake",
+      rSnake.route?.id === "rt-snake" && rSnake.route_book_id === "b-snake",
+      { route: rSnake.route?.id, book: rSnake.route_book_id },
+    );
+
+    // 4) 제외/치환 규칙 적용 뒤 매칭
+    const replaceRules: SmsRule[] = [
+      { id: "r-star-replace", name: "스타벅스→카페 스타벅스", rule_type: "replace", match_mode: "contains", pattern: "스타벅스", replacement: "카페 스타벅스", target_field: "raw", priority: 5, is_active: true },
+    ];
+    const rAfterReplace = processSms(
+      { text: STARBUCKS_SMS, receivedAt: RECEIVED },
+      { rules: [...RULES, ...replaceRules], cards: CARDS, routes: [{ id: "rt-replaced", keyword: "카페 스타벅스", bookId: "b-soi", priority: 10 }] },
+    );
+    check(
+      "route: 원문 치환 후 문구('카페 스타벅스') 매칭",
+      rAfterReplace.status === "ok" && rAfterReplace.parsed?.merchant === "카페 스타벅스" && rAfterReplace.route?.id === "rt-replaced" && rAfterReplace.route_book_id === "b-soi",
+      { merchant: rAfterReplace.parsed?.merchant, route: rAfterReplace.route?.id, book: rAfterReplace.route_book_id },
+    );
+    // 치환으로 사라진 키워드는 매칭되지 않아야 한다(치환 전 원문이 아니라 치환 후 기준)
+    const replaceAwayRules: SmsRule[] = [
+      { id: "r-star-away", name: "스타벅스→커피", rule_type: "replace", match_mode: "contains", pattern: "스타벅스", replacement: "커피", target_field: "raw", priority: 5, is_active: true },
+    ];
+    const rReplacedAway = processSms(
+      { text: STARBUCKS_SMS, receivedAt: RECEIVED },
+      { rules: [...RULES, ...replaceAwayRules], cards: CARDS, routes: [{ id: "rt-gone", keyword: "스타벅스", bookId: "b-eunho", priority: 10 }] },
+    );
+    check(
+      "route: 치환으로 사라진 키워드('스타벅스'→'커피')는 매칭되지 않음(치환 후 매칭)",
+      rReplacedAway.status === "ok" && rReplacedAway.parsed?.merchant === "커피" && rReplacedAway.route_book_id === null,
+      { merchant: rReplacedAway.parsed?.merchant, route: rReplacedAway.route?.id, book: rReplacedAway.route_book_id },
+    );
+    // 가맹점 치환(target_field=merchant) 뒤의 가맹점 문구로도 매칭
+    const merchantReplaceRules: SmsRule[] = [
+      { id: "r-merchant", name: "스타벅스→별다방", rule_type: "replace", match_mode: "contains", pattern: "스타벅스", replacement: "별다방", target_field: "merchant", priority: 5, is_active: true },
+    ];
+    const rMerchantRoute = processSms(
+      { text: STARBUCKS_SMS, receivedAt: RECEIVED },
+      { rules: [...RULES, ...merchantReplaceRules], cards: CARDS, routes: [{ id: "rt-merchant", keyword: "별다방", bookId: "b-soi", priority: 10 }] },
+    );
+    check(
+      "route: 가맹점 치환 규칙 적용 뒤 가맹점('별다방')으로 매칭",
+      rMerchantRoute.status === "ok" && rMerchantRoute.parsed?.merchant === "별다방" && rMerchantRoute.route?.id === "rt-merchant" && rMerchantRoute.route_book_id === "b-soi",
+      { merchant: rMerchantRoute.parsed?.merchant, route: rMerchantRoute.route?.id, book: rMerchantRoute.route_book_id },
+    );
+    // 제외 규칙은 라우팅 규칙보다 먼저 — 제외되면 route 결과 없음
+    const rExcluded = processSms(
+      { text: "[신한카드] 승인 홍길동 12/19 14:32 39,900원 일시불 (주)코웨이 정수기렌탈", receivedAt: RECEIVED },
+      { rules: RULES, cards: CARDS, routes: [{ id: "rt-rental", keyword: "정수기", bookId: "b-fixed", priority: 10 }] },
+    );
+    check(
+      "route: 제외 규칙에 걸린 문자는 라우팅되지 않음(excluded)",
+      rExcluded.status === "excluded" && rExcluded.route === undefined,
+      { status: rExcluded.status, route: rExcluded.route },
+    );
+
+    // 5) matchSmsRoute 직접 호출 — 대소문자 무시, 빈 키워드/비활성 규칙 무시
+    const directRoute = matchSmsRoute(
+      { merchant: "Starbucks Gangnam", transformed_text: "... Starbucks Gangnam" },
+      [{ id: "rt-case", keyword: "starbucks", bookId: "b-case", priority: 10 }],
+    );
+    check(
+      "matchSmsRoute: 영문 키워드 대소문자 무시 매칭",
+      directRoute?.rule?.id === "rt-case" && directRoute.book_id === "b-case",
+      directRoute,
+    );
+    check(
+      "matchSmsRoute: 빈 키워드·비활성 규칙만 있으면 null",
+      matchSmsRoute({ merchant: "스타벅스", transformed_text: "스타벅스" }, [
+        { keyword: "  ", bookId: "b-empty", priority: 1 },
+        { keyword: "스타벅스", bookId: "b-off", priority: 2, is_active: false },
+      ]) === null,
+      "",
+    );
+    // 네이버페이 결제 → 은호네이버(카드 default b-eunho)지만 route 규칙이 있으면 route 가 우선
+    const rNaverRoute = processSms(
+      { text: NAVER_SMS, receivedAt: RECEIVED },
+      { rules: RULES, cards: CARDS, routes: [{ id: "rt-soi", keyword: "스타벅스", bookId: "b-soi", priority: 10 }] },
+    );
+    const rowNaverRoute = toTransactionRow(rNaverRoute, { ingestHash: "h-route-naver", bookId: null, fallbackBookId: "b-default" });
+    check(
+      "route: 카드 기본 가계부(은호)보다 라우팅 규칙(b-soi) 우선",
+      rNaverRoute.card?.id === "c-naver" && rowNaverRoute?.book_id === "b-soi" && rowNaverRoute.card_id === "c-naver",
+      { card: rNaverRoute.card?.name, book: rowNaverRoute?.book_id },
+    );
   }
 
   // --- SHA-256 / ingest_hash ---

@@ -85,6 +85,7 @@ def main() -> int:
         ("타이밍 세이프 비교", "timingSafeEqual" in index_src),
         ("service_role 클라이언트", "SUPABASE_SERVICE_ROLE_KEY" in index_src),
         ("ledger_sms_rules 조회", "ledger_sms_rules" in index_src),
+        ("ledger_settings.extra 자동 이동 규칙(smsRoutes) 조회", "ledger_settings" in index_src and "extra" in index_src and "smsRoutes" in index_src),
         ("ledger_cards 조회", "ledger_cards" in index_src),
         ("ledger_transactions INSERT", 'from("ledger_transactions").insert' in index_src),
         ("ingest_hash 중복 방지(1차 조회+23505)", "ingest_hash" in index_src and "23505" in index_src),
@@ -92,6 +93,11 @@ def main() -> int:
         ("processSms 호출", "processSms" in index_src),
         ("owner 필드 수신(owner/user/holder 별칭)", all(k in index_src for k in ("payload.owner", "payload.user", "payload.holder"))),
         ("owner 를 processSms 로 전달", "processSms({ text, sender, receivedAt: safeReceivedAt, owner }" in index_src),
+        ("라우팅 규칙을 processSms 로 전달(routes)", "extractRouteRules" in index_src and "{ rules, cards, routes }" in index_src),
+        ("book_id 우선순위: route 규칙 > 요청 book_id/book_name > 카드 default_book_id > 기본",
+         all(k in index_src for k in ("routeBookId", "bookSource", "bodyBookId", "default_book_id", "is_default"))
+         and index_src.index("if (routeBookId)") < index_src.index("else if (bodyBookId")
+         < index_src.index("card?.default_book_id") < index_src.index("books.find((b) => b.is_default)")),
         ("GET 헬스체크", 'req.method === "GET"' in index_src),
         ("Deno.serve 핸들러", "Deno.serve" in index_src),
     ]
@@ -112,6 +118,8 @@ def main() -> int:
         ("parser.ts: owner 힌트 정규화(이은호→은호, 이소이→소이)", all(k in parser_src for k in ("normalizeOwnerHint", "이은호", "이소이"))),
         ("parser.ts: 문자 원문 owner 자동 감지(은호/소이 경계 규칙)", all(k in parser_src for k in ("detectOwnerFromText", "resolveOwnerHint"))),
         ("parser.ts: matchCard owner 우선 매칭(은호*/소이*)", all(k in parser_src for k in ("cardMatchesOwner", "parsed.owner"))),
+        ("parser.ts: 키워드→가계부 라우팅 규칙(matchSmsRoute·SmsRouteRule·route_book_id)", all(k in parser_src for k in ("SmsRouteRule", "matchSmsRoute", "route_book_id", "transformed_text"))),
+        ("parser.ts: toTransactionRow route 우선 적용", "opts.routeBookId ?? result.route_book_id" in parser_src and "routeBookId ?? opts.bookId" in parser_src),
     ]
     for name, ok in owner_checks:
         print(f"[{'OK' if ok else 'FAIL'}] {name}")

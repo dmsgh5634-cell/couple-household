@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 `문자` 배지 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,13 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (9차 — 문자 키워드 가계부 자동 이동 · 내역 '문자' 배지 제거, 2026-12-20)
+- **키워드 → 가계부 자동 이동 규칙**: `더보기 → 문자 인식 규칙` 화면에 `🔀 키워드 → 가계부 자동 이동` 카드를 추가했습니다. 키워드(예: 특정 상호·문구)와 이동할 가계부(`소은가게부` / `고정지출` / `은호` / `소이`)를 등록·수정·삭제하고 `↑`/`↓`로 우선순위를 정렬할 수 있습니다. 설정은 **추가 SQL 없이** `ledger_settings.extra.smsRoutes`(JSON)에 저장되며(extra 컬럼이 없는 v1 DB 는 자동으로 localStorage fallback), `sms-ingest` Edge Function 이 같은 규칙을 우선순위 순으로 매칭해 `book_id` 를 자동 지정합니다.
+- **`book_id` 결정 우선순위**: **route(자동 이동) 규칙 > 요청 `book_id`/`book_name` > 카드 `default_book_id` > 기본 가계부(`소은가게부`)**. 매칭은 제외(exclude)/치환(replace) 규칙을 적용한 뒤의 가맹점·치환 원문을 기준으로 하며(대소문자 무시, 포함), 삭제·비활성된 가계부를 가리키는 규칙은 건너뜁니다.
+- **문자 테스터 미리보기**: 앱 내 인라인 `문자 인식 테스터`가 자동 이동 규칙을 같은 로직으로 미리 적용해 `자동 이동 규칙`(일치 키워드 → 가계부)과 `귀속 가계부`(예: `은호 (자동 이동 규칙: “스타벅스” 일치)`)를 표시합니다.
+- **내역 목록의 초록색 `문자` 배지 제거**: 달력 하단·일일 탭 등 거래 행에서 `source === 'sms'` 일 때 표시하던 초록색 `문자` 배지를 삭제했습니다. `분류 없음`·태그 배지·시간·카드명·메모 등 나머지 표시는 그대로 유지됩니다.
+- **배포 메모**: 이번 변경은 `supabase/functions/sms-ingest/parser.ts`·`index.ts` 수정을 포함하므로 `supabase functions deploy sms-ingest --no-verify-jwt` 재배포가 필요합니다. DB 스키마 변경(1회 실행 SQL)은 없습니다(`ledger_settings.extra` 는 기존 v3 컬럼 사용).
 
 ## 앱 기능 (8차 — 카드별 리포트 집계·내역 팝업 및 시간칸 추가 보정, 2026-12-20)
 - **카드별 리포트 집계 수정**: `보고서 → 카드별` 리포트가 태그 유무와 무관하게 **카드가 지정된**(`cardId` 또는 직접입력 카드명 `cardText`) 해당 기간 지출 **전체**를 카드별로 집계합니다. 태그가 비어 있어 빈 화면(`카드로 결제한 태그 지출이 없어요.`)이 나오던 문제를 고쳤고, `태그 필터`를 직접 입력한 경우에만 해당 필터를 적용합니다. 카드 없는 지출·수입은 제외하며, 지출이 없을 때는 `카드로 결제한 지출이 없어요.`(필터 결과 없음은 `선택한 태그 필터에 해당하는 카드 지출이 없어요.`)를 표시합니다.
