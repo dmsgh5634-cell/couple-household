@@ -29,6 +29,15 @@
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
 
+## 앱 기능 (6차 — 실기기 iOS 피드백 8종 수정, 2026-12-20)
+- **카드 선택 팝업 키보드 방지**: `내역 수정`·`+ 신규 내역`의 카드 선택을 `<button>` 트리거로 바꾸고 열기 전 `activeElement.blur()` 처리. 카드명 직접 입력은 팝업 안 `직접 입력` 버튼 → 입력칸으로 분리(iOS 키보드가 팝업을 가리지 않음).
+- **시간(선택) 칸 넘침 수정**: `날짜 | 시간` 2열 그리드 `minmax(0,1fr)` + `input[type=date/time]` 에 `width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box` 적용.
+- **분류 선택 팝업 편집 모드 확장**: `편집` 시 분류 그룹 `↑/↓`, 항목 `↑/↓` 순서 변경(`ledger_categories.sort_order`)과 팝업 안 `+ 분류 추가`(기존 그룹 선택 또는 새 그룹 입력 + 분류 이름·구분)를 지원합니다(데모 `localStorage` / Supabase `ledger_categories` 정합).
+- **보고서 탭·순서 편집**: 하단 탭·헤딩을 `보고서`로 통일하고 상단 `분류별 | 카드별 | 태그별` 세그먼트 탭으로 해당 유형만 표시. `순서 편집` 모드에서 카드 `↑/↓` 순서를 바꾸며 `extra.tagReports` + `localStorage` 에 저장합니다.
+- **상단 줄 고정**: 모바일 포함 `.topbar` `position: sticky; top: 0; z-index: 30; background: #ffffff; border-bottom: 1px solid var(--line); padding-top: calc(10px + env(safe-area-inset-top, 0px)); padding-bottom: 8px`, `html, body` 흰 배경, `body{overflow-x: clip}`.
+- **오른쪽 스와이프 뒤로가기**: `더보기` 하위 화면에서 오른쪽 스와이프(`dx >= 48 && dx > |dy| * 1.4`) 시 `‹ 더보기` 복귀. `input/select/textarea`·가로 스크롤 컨테이너·달력 스와이프 영역은 제외합니다.
+- **통계 상단 컴팩트 + 사용자별 비중 제거**: 5줄 필터 카드를 3줄(약 113px)로 축소하고 `사용자별 비중` 카드를 삭제했습니다.
+
 ## 앱 기능 (5차 — 실기기 iOS 피드백 반영, 2026-12-20)
 - **iOS 상단 상태바/다이나믹 아일랜드 안전영역**: `.topbar` 상단에 `padding-top: max(12px, calc(env(safe-area-inset-top) + 8px))` 적용, 흰 배경(`#ffffff`)이 `safe-area-inset-top`까지 채움 — `theme-color`도 `#ffffff`로 통일하고 `backdrop-filter`·`filter`·`opacity`·`mask-image` 없음 검증을 추가했습니다.
 - **태그 리포트 `분류별` 보기 + 제목·유형 일치**: 기본 그룹에 `분류별` 리포트를 추가(대분류 비중 막대 · 소분류 집계 카드 · 비중/합계 · 최근 6개월 추이, 선택 시 `카드 태그 제외`)하고, 기존 `localStorage`/`extra`에 제목과 지표가 뒤바뀌어 저장된 기본 리포트를 자동 보정합니다.

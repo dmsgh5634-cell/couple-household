@@ -8,7 +8,7 @@
      - 상단 슬림 헤더(가계부 드롭다운 4개·검색) · 연월 바(‹ 26년 12월 › · 기간) ·
        서브 탭(달력·일일·자산·카드·예산 + TODO·메모) · 월 요약 1줄 바(표기옵션)
      - 컴팩트 달력 + 날짜 선택 시 달력 바로 아래 선택 날짜 내역 즉시 표시(컴팩트 거래 행)
-     - 하단 5칸 내비(홈·통계·중앙 +·태그보고서·더보기)
+     - 하단 5칸 내비(홈·통계·중앙 +·보고서·더보기)
      - 390x844 한 화면 배치 · 탭 잘림/가로 넘침 0 · 데스크탑 1280 호환
      - 풀스크린 + 신규 내역 입력: 날짜 화살표 · 지출/수입/이체 전환 · 할부 토글 ·
        즐겨 찾는 태그 칩 · 커스텀 계산기 키패드(사칙연산 =, OK) · 내용 포커스 시 키패드 숨김/복귀
@@ -558,7 +558,7 @@ def run_demo_viewport(browser, name, width, height):
     if mobile:
         # --- 6. 하단 5칸 내비게이션 ---
         bn_texts = page.eval_on_selector_all(".bottom-nav .bn-item", "els => els.map(e => e.textContent.trim())")
-        r.check("하단 5칸 내비 — 홈·통계·태그보고서·더보기 + 중앙 원형 +", bn_texts == ["🏠홈", "📊통계", "🏷️태그보고서", "☰더보기"] and page.is_visible(".bn-plus") and "＋" in page.inner_text(".bn-plus"), str(bn_texts))
+        r.check("하단 5칸 내비 — 홈·통계·보고서·더보기 + 중앙 원형 +", bn_texts == ["🏠홈", "📊통계", "🏷️보고서", "☰더보기"] and page.is_visible(".bn-plus") and "＋" in page.inner_text(".bn-plus"), str(bn_texts))
         bn_fit = page.evaluate("""() => Array.from(document.querySelectorAll('.bottom-nav .bn-lbl')).map(b => b.scrollWidth <= b.clientWidth + 1)""")
         r.check("하단 탭 라벨 잘림 없음", all(bn_fit), str(bn_fit))
         bn_style = page.evaluate("""() => { const n = document.querySelector('.bottom-nav'); const p = document.querySelector('.bn-plus'); const cs = getComputedStyle(n); const nr = n.getBoundingClientRect(), pr = p.getBoundingClientRect(); return {pos: cs.position, plusRadius: getComputedStyle(p).borderRadius, protrude: Math.round(nr.top - pr.top), w: Math.round(nr.width), bottom: Math.round(nr.bottom)}; }""")
@@ -605,7 +605,7 @@ def run_demo_viewport(browser, name, width, height):
             page.wait_for_timeout(180)
             txt = page.inner_text("#viewRoot")
             r.check(f"서브 탭 {v} 렌더링 · 넘침 0", len(txt) > 40 and r.overflow(page) <= 0 and "active" in (page.get_attribute(f'.subtab-btn[data-view="{v}"]', "class") or ""), f"len={len(txt)} overflow={r.overflow(page)}")
-        for v, needle in [("stats", "통계"), ("tags", "태그 리포트"), ("settings", "더보기")]:
+        for v, needle in [("stats", "통계"), ("tags", "보고서"), ("settings", "더보기")]:
             page.click(f'.bn-item[data-view="{v}"]')
             page.wait_for_timeout(200)
             txt = page.inner_text("#viewRoot")
@@ -976,18 +976,9 @@ def run_demo_viewport(browser, name, width, height):
     r.check("통계 — 수입 | 지출 | 이체 탭", kind_labels == ["지출", "수입", "이체"], str(kind_labels))
     lvl_labels = page.eval_on_selector_all('#viewRoot [data-action="stats-level"]', "els => els.map(e => e.textContent.trim())")
     r.check("통계 — 분류그룹 | 분류 토글", lvl_labels == ["분류그룹", "분류"], str(lvl_labels))
-    share_txt = page.inner_text("#statsUserCard")
-    r.check("통계 — 사용자별 비중 2/2 + 은호·소이 각자 금액·비율 표시",
-            page.inner_text("#statsShareCount") == "2/2" and "은호" in share_txt and "소이" in share_txt
-            and page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-amt').endswith("원")
-            and "%" in page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-pct')
-            and page.inner_text('#statsUserCard .user-share[data-user="소이"] .us-amt').endswith("원")
-            and "%" in page.inner_text('#statsUserCard .user-share[data-user="소이"] .us-pct'), share_txt.replace("\n", " ")[:160])
-    donut_before = page.inner_text(".donut-center")
-    page.click('#viewRoot [data-action="stats-user"][data-user="소이"]'); page.wait_for_timeout(160)
-    r.check("사용자 토글 필터 — 소이 제외 시 1/2 + 도넛 금액 변경", page.inner_text("#statsShareCount") == "1/2" and page.inner_text(".donut-center") != donut_before)
-    page.click('#viewRoot [data-action="stats-user"][data-user="소이"]'); page.wait_for_timeout(160)
-    r.check("사용자 토글 필터 복원 — 2/2 + 도넛 원복", page.inner_text("#statsShareCount") == "2/2" and page.inner_text(".donut-center") == donut_before)
+    r.check("통계 — 사용자별 비중 카드 완전 삭제", page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot") and page.locator('#viewRoot [data-action="stats-user"]').count() == 0)
+    top_stats = page.evaluate("""() => { const c = document.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); return {h: Math.round(r.height), rows: rows.length}; }""")
+    r.check("통계 상단 필터 컴팩트 2~3줄", bool(top_stats) and top_stats["rows"] <= 3 and top_stats["h"] <= 130, str(top_stats))
     page.click('#viewRoot [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
     r.check("통계 수입 탭 — 총 수입 도넛/분류", "총 수입" in page.inner_text(".donut-center") and page.locator("#viewRoot .bar-row.tap").count() >= 1)
     page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
@@ -1012,19 +1003,26 @@ def run_demo_viewport(browser, name, width, height):
     page.click('#viewRoot [data-action="stats-mode"][data-val="breakdown"]'); page.wait_for_timeout(150)
     page.click('#viewRoot [data-action="stats-level"][data-val="group"]'); page.wait_for_timeout(150)
 
-    # ===== 후속 보강 2: 태그 리포트 커스텀 그룹 / 리포트 =====
+    # ===== 후속 보강 2: 보고서(태그 리포트) 상단 유형 탭 · 커스텀 그룹/리포트 =====
     go_view(page, "tags", width)
-    r.check("태그 리포트 — 기본 그룹(항목·추이·카드별·분류별 4개)",
-            page.locator(".tag-group-card").count() == 1 and page.locator(".tag-report-block").count() == 4
+    tabs0 = page.eval_on_selector_all('.report-tabbar [data-action="tag-report-tab"]', "els => els.map(e => [e.dataset.tab, e.textContent.trim(), e.classList.contains('active')])")
+    r.check("보고서 — 상단 분류별 | 카드별 | 태그별 세그먼트 탭(기본 분류별)", tabs0 == [["category", "분류별", True], ["card", "카드별", False], ["tag", "태그별", False]], str(tabs0))
+    r.check("보고서 — 분류별 탭: 분류별 리포트만 표시",
+            page.locator(".tag-group-card").count() == 1 and page.locator(".tag-report-block").count() == 1
+            and page.locator('.tag-report-block[data-metric="category"]').count() == 1
+            and page.locator(".tag-report-block").first.get_attribute("data-metric") == "category"
+            and page.locator('.tag-report-block[data-metric="category"] .cat-report-card').count() >= 1)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="card"]'); page.wait_for_timeout(180)
+    r.check("보고서 — 카드별 탭: 카드별 리포트만 표시",
+            page.locator(".tag-report-block").count() == 1 and page.locator('.tag-report-block[data-metric="tag_card"]').count() == 1
+            and page.locator('.tag-report-block[data-metric="tag_card"] .bar-row').count() >= 1)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="tag"]'); page.wait_for_timeout(180)
+    r.check("보고서 — 태그별 탭: 항목·추이 리포트 + 추이 그래프 렌더",
+            page.locator(".tag-report-block").count() == 2
             and page.locator('.tag-report-block[data-metric="tag_total"]').count() == 1
             and page.locator('.tag-report-block[data-metric="tag_trend"]').count() == 1
-            and page.locator('.tag-report-block[data-metric="tag_card"]').count() == 1
-            and page.locator('.tag-report-block[data-metric="category"]').count() == 1
-            and page.locator('.tag-report-block[data-metric="category"] .cat-report-card').count() >= 1)
-    r.check("태그 리포트 — 추이 그래프·카드별 본문 렌더링",
-            page.locator(".tag-trend-svg .tag-trend-point").count() == 6
-            and page.locator(".tag-trend-svg .tag-trend-lbl").count() == 6
-            and page.locator('.tag-report-block[data-metric="tag_card"] .bar-row').count() >= 1)
+            and page.locator(".tag-trend-svg .tag-trend-point").count() == 6
+            and page.locator(".tag-trend-svg .tag-trend-lbl").count() == 6)
     page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(150)
     page.fill('form[data-form="tag-group"] input[name="name"]', "QA그룹")
     page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(220)
@@ -1053,6 +1051,24 @@ def run_demo_viewport(browser, name, width, height):
     page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-group-del"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
     r.check("그룹 삭제 — 기본 그룹 1개로 복귀", page.locator(".tag-group-card").count() == 1 and "QA그룹" not in page.inner_text("#viewRoot"))
+    # 보고서 카드 순서 편집 (태그별 탭: 항목·추이)
+    order_before = page.eval_on_selector_all('.tag-group-card[data-group-id="tg_default"] .tag-report-block', "els => els.map(e => e.dataset.reportId)")
+    page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(180)
+    r.check("보고서 순서 편집 모드 — 각 카드 ↑/↓ 버튼 표시",
+            page.locator('.tag-report-block .tag-report-move-btn').count() == len(order_before) * 2
+            and page.locator('.tag-report-block [data-action="tag-report-up"]').first.is_disabled()
+            and page.locator('.tag-report-block [data-action="tag-report-down"]').last.is_disabled())
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block [data-action="tag-report-down"]').first.click(); page.wait_for_timeout(220)
+    order_after = page.eval_on_selector_all('.tag-group-card[data-group-id="tg_default"] .tag-report-block', "els => els.map(e => e.dataset.reportId)")
+    saved_order = page.evaluate("""() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}'); const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const g = (ex.tagReports?.groups || []).find(x => x.id === 'tg_default'); const g2 = ((s.settings.extra || {}).tagReports?.groups || []).find(x => x.id === 'tg_default'); return {ls: (g?.reports || []).map(r => r.id), store: (g2?.reports || []).map(r => r.id)}; }""")
+    r.check("보고서 순서 변경 — ↓ 시 카드 순서 스왑 + extra/localStorage 저장",
+            len(order_before) == 2 and order_after == [order_before[1], order_before[0]]
+            and saved_order["ls"][:2] == order_after and saved_order["store"][:2] == order_after, f"{order_before}->{order_after} saved={saved_order}")
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block [data-action="tag-report-up"]').nth(1).click(); page.wait_for_timeout(220)
+    order_back = page.eval_on_selector_all('.tag-group-card[data-group-id="tg_default"] .tag-report-block', "els => els.map(e => e.dataset.reportId)")
+    r.check("보고서 순서 ↑로 원래 순서 복원", order_back == order_before, str(order_back))
+    page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(150)
+    r.check("보고서 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # --- 더보기(설정) — 세로 폴더형 메뉴 + ‹ 더보기 뒤로가기 + 연결·데이터 상태 위치 ---
     go_view(page, "settings", width)
@@ -1476,18 +1492,12 @@ def run_supabase_mock(browser):
     # =====================================================================
     # 후속 보강 5종 — 실제 DB(mock) 검증
     # =====================================================================
-    # 1) 통계 강화: 사용자별 비중/필터 · 수입/지출/이체 · 추이 · 드릴다운
+    # 1) 통계: 상단 컴팩트 필터 · 수입/지출/이체 · 추이 · 드릴다운 (사용자별 비중 카드 삭제 확인)
     select_book(page, BOOK_SOEUN)
     page.click('.sidebar [data-view="stats"]'); page.wait_for_timeout(220)
-    r.check("mock 통계 — 사용자별 비중 2/2 (은호·소이 금액·비율)",
-            page.inner_text("#statsShareCount") == "2/2"
-            and page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-amt') != "0원"
-            and "%" in page.inner_text('#statsUserCard .user-share[data-user="은호"] .us-pct'),
-            page.inner_text("#statsUserCard").replace("\n", " ")[:160])
-    stat_t0 = page.inner_text(".donut-center")
-    page.click('#viewRoot [data-action="stats-user"][data-user="은호"]'); page.wait_for_timeout(160)
-    r.check("mock 사용자 필터 토글 → 1/2 + 도넛 금액 변경", page.inner_text("#statsShareCount") == "1/2" and page.inner_text(".donut-center") != stat_t0)
-    page.click('#viewRoot [data-action="stats-user"][data-user="은호"]'); page.wait_for_timeout(160)
+    r.check("mock 통계 — 사용자별 비중 카드 삭제 + 상단 필터 3줄 컴팩트",
+            page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot")
+            and page.evaluate("""() => { const c = document.querySelector('#statsTopCard'); const rows = c ? Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')) : []; return !!c && rows.length <= 3 && Math.round(c.getBoundingClientRect().height) <= 130; }"""))
     page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
     r.check("mock 통계 이체 탭 — DB 이체 100,000원", "100,000" in page.inner_text(".donut-center"), page.inner_text(".donut-center").replace("\n", " "))
     page.click('#viewRoot [data-action="stats-mode"][data-val="trend"]'); page.wait_for_timeout(160)
@@ -1518,9 +1528,11 @@ def run_supabase_mock(browser):
     r.check("mock 복합 검색 — 키워드(스타벅스)", "스타벅스" in page.inner_text("#searchResults") and "김밥천국" not in page.inner_text("#searchResults"))
     page.click('#viewRoot [data-action="search-reset"]'); page.wait_for_timeout(140)
 
-    # 3) 태그 리포트 커스텀 그룹/리포트 → ledger_settings.extra JSON 저장
+    # 3) 보고서 상단 유형 탭 · 커스텀 그룹/리포트 → ledger_settings.extra JSON 저장
     page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(220)
-    r.check("mock 태그 리포트 — 기본 그룹 + 항목/추이/카드별/분류별", page.locator(".tag-group-card").count() == 1 and page.locator(".tag-report-block").count() == 4 and page.locator('.tag-report-block[data-metric="category"]').count() == 1)
+    r.check("mock 보고서 — 분류별 탭 기본 표시(분류별 1개)", page.locator(".tag-group-card").count() == 1 and page.locator(".tag-report-block").count() == 1 and page.locator('.tag-report-block[data-metric="category"]').count() == 1)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="tag"]'); page.wait_for_timeout(180)
+    r.check("mock 보고서 — 태그별 탭 항목·추이 2개 표시", page.locator(".tag-report-block").count() == 2 and page.locator('.tag-report-block[data-metric="tag_total"]').count() == 1 and page.locator('.tag-report-block[data-metric="tag_trend"]').count() == 1)
     page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(150)
     page.fill('form[data-form="tag-group"] input[name="name"]', "QA그룹")
     page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(750)
@@ -1548,6 +1560,25 @@ def run_supabase_mock(browser):
     r.check("mock 리포트/그룹 삭제 → extra 원복(기본 그룹 1개)", page.locator(".tag-group-card").count() == 1 and len(((set_row3.get("extra") or {}).get("tagReports", {}).get("groups", []))) == 1)
     extra_ls = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}')")
     r.check("mock extra localStorage fallback 미러링", isinstance(extra_ls.get("tagReports", {}).get("groups"), list))
+
+    # 3-b) 분류 선택 팝업 편집 모드 — 분류 추가·그룹/항목 순서 변경이 실제 DB(mock) ledger_categories 로 저장
+    open_entry(page, desktop=True)
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(220)
+    page.click('#txPickerModal [data-action="picker-edit"]'); page.wait_for_timeout(200)
+    page.click('#txPickerModal [data-action="picker-cat-add"]'); page.wait_for_timeout(180)
+    page.fill('#pickerCatAddNewGroup', 'QA피커그룹'); page.fill('#pickerCatAddName', 'QA피커분류'); page.wait_for_timeout(80)
+    page.click('#txPickerModal [data-action="picker-cat-add-save"]'); page.wait_for_timeout(800)
+    cat_posts = mock.rest('ledger_categories', 'POST')
+    added_rows = [row for p in cat_posts for row in (p["body"] if isinstance(p["body"], list) else [p["body"]]) if row.get("parent_name") == 'QA피커그룹' and row.get("name") == 'QA피커분류']
+    r.check("mock 분류 선택 팝업 '+ 분류 추가' → ledger_categories upsert(새 그룹·분류명)", len(added_rows) == 1 and added_rows[0].get("kind") == "expense" and added_rows[0].get("sort_order", 0) > 0, str(added_rows)[:200])
+    pre_reorder_posts = len(mock.rest('ledger_categories', 'POST'))
+    page.locator('#txPickerModal .picker-group-item [data-action="picker-group-down"]').first.click(); page.wait_for_timeout(800)
+    reorder_posts = mock.rest('ledger_categories', 'POST')[pre_reorder_posts:]
+    reorder_rows = [row for p in reorder_posts for row in (p["body"] if isinstance(p["body"], list) else [p["body"]])]
+    r.check("mock 분류 그룹 ↓ 순서 변경 → ledger_categories upsert(sort_order 갱신)", len(reorder_rows) >= 2 and all("sort_order" in row for row in reorder_rows), str(reorder_rows)[:200])
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(150)
+    close_entry(page)
+    r.check("mock 분류 편집 popup 닫기 후 입력 화면 복귀", page.locator("#txPickerModal").count() == 0 and page.locator("#txEntry").count() == 0)
 
     # 4) 태그 속성 관리 · 즐겨찾기 칩 연동 · 태그 일괄 조정(실DB 행 업데이트)
     page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
@@ -2037,7 +2068,9 @@ def run_ui7(browser, name, width, height):
       const meta = sel => { const m = document.querySelector(sel); return m ? (m.getAttribute('content') || '') : null; };
       return {bg: cs.backgroundColor, bgi: cs.backgroundImage, bf: cs.backdropFilter, wbf: cs.getPropertyValue('-webkit-backdrop-filter'), filter: cs.filter, op: cs.opacity, mask: cs.maskImage || cs.webkitMaskImage, fs: cs.getPropertyValue('-webkit-font-smoothing'), descBlur: desc, h: Math.round(h.height), z: cs.zIndex, selW: Math.round(bs.width), pt: cs.paddingTop, pl: cs.paddingLeft, pr: cs.paddingRight, top: Math.round(r.top), hdrTop: Math.round(h.top), anc: anc,
         cssBase: /\\.topbar\\{padding:max\\(12px,\\s*calc\\(env\\(safe-area-inset-top\\) \\+ 8px\\)\\) 12px 0/.test(styles),
-        cssTop: /\\.topbar\\{[^}]*padding-top:max\\(12px,\\s*calc\\(env\\(safe-area-inset-top\\) \\+ 8px\\)\\) !important/.test(styles),
+        cssTop: /\\.topbar\\{[^}]*padding-top:calc\\(10px \\+ env\\(safe-area-inset-top, 0px\\)\\) !important/.test(styles),
+        cssSticky: /\\.topbar\\{[^}]*position:sticky !important;top:0 !important/.test(styles),
+        pos: cs.position, borderBottom: cs.borderBottomWidth, htmlBg: getComputedStyle(document.documentElement).backgroundColor, bodyBg: getComputedStyle(document.body).backgroundColor, bodyOverflowX: getComputedStyle(document.body).overflowX,
         viewport: meta('meta[name="viewport"]'), theme: meta('meta[name="theme-color"]'), statusBar: meta('meta[name="apple-mobile-web-app-status-bar-style"]'), capable: meta('meta[name="apple-mobile-web-app-capable"]')};
     }""")
     r.check("2) 헤더 불투명(#fff)·background-image 없음 + backdrop-filter/filter/opacity/mask 없음",
@@ -2047,10 +2080,13 @@ def run_ui7(browser, name, width, height):
             all(a["filter"] == "none" and a["bf"] == "none" and a["op"] == "1" and a["mask"] in ("none", "") for a in hd["anc"]), str(hd["anc"]))
     r.check("2) 헤더 -webkit-font-smoothing: antialiased + 레이어 z-index", str(hd["fs"]).lower() == "antialiased" and hd["z"] != "auto", str(hd))
     exp_lr = "12px" if width < 1024 else "26px"
-    r.check("2) iOS safe-area 패딩 — .topbar padding-top: max(12px, env(safe-area-inset-top)+8px) (기본 12px) + 좌우 여백 유지",
-            hd["cssBase"] and hd["cssTop"] and hd["pt"] == "12px" and hd["pl"] == exp_lr and hd["pr"] == exp_lr, str({k: hd[k] for k in ("cssBase", "cssTop", "pt", "pl", "pr")}))
-    r.check("2) safe-area 배경 — .topbar 흰 배경이 화면 최상단(0)부터 덮고 첫 줄(가계부 칩)이 12px 아래에서 시작",
-            hd["top"] == 0 and hd["hdrTop"] >= 12 and hd["bg"] == "rgb(255, 255, 255)", str({k: hd[k] for k in ("top", "hdrTop", "bg")}))
+    r.check("2) iOS safe-area 패딩 — .topbar padding-top: calc(10px + env(safe-area-inset-top, 0px)) (기본 10px) + 좌우 여백 유지",
+            hd["cssTop"] and hd["pt"] == "10px" and hd["pl"] == exp_lr and hd["pr"] == exp_lr, str({k: hd[k] for k in ("cssTop", "pt", "pl", "pr")}))
+    r.check("2) 상단 줄 고정 — .topbar position:sticky top:0 z-index 30 + 흰 배경 + 하단 구분선(모바일 포함)",
+            hd["cssSticky"] and hd["pos"] == "sticky" and hd["z"] == "30" and hd["bg"] == "rgb(255, 255, 255)" and hd["borderBottom"] == "1px"
+            and hd["htmlBg"] == "rgb(255, 255, 255)" and hd["bodyBg"] == "rgb(255, 255, 255)" and hd["bodyOverflowX"] in ("clip", "visible"), str({k: hd[k] for k in ("cssSticky", "pos", "z", "bg", "borderBottom", "htmlBg", "bodyBg", "bodyOverflowX")}))
+    r.check("2) safe-area 배경 — .topbar 흰 배경이 화면 최상단(0)부터 덮고 첫 줄(가계부 칩)이 10px 아래에서 시작",
+            hd["top"] == 0 and hd["hdrTop"] >= 10 and hd["bg"] == "rgb(255, 255, 255)", str({k: hd[k] for k in ("top", "hdrTop", "bg")}))
     r.check("2) 메타태그 — viewport-fit=cover · theme-color #ffffff · apple status-bar default · web-app-capable yes",
             "viewport-fit=cover" in (hd["viewport"] or "") and hd["theme"] == "#ffffff" and hd["statusBar"] == "default" and hd["capable"] == "yes", str({k: hd[k] for k in ("viewport", "theme", "statusBar", "capable")}))
 
@@ -2069,8 +2105,13 @@ def run_ui7(browser, name, width, height):
     page.locator(f'.book-chip[data-book="{BOOK_SOEUN}"]').click(); page.wait_for_timeout(150)
     r.check("3) 칩 원터치 전환(소은가게부 복귀)", page.input_value("#bookSelect") == BOOK_SOEUN and "active" in (page.get_attribute(f'.book-chip[data-book="{BOOK_SOEUN}"]', "class") or ""))
 
-    # ---------- 4) 태그 리포트 ----------
+    # ---------- 4) 보고서 (상단 유형 탭 · 카드 순서 편집) ----------
     go_view(page, "tags", width)
+    tabs_ui7 = page.eval_on_selector_all('.report-tabbar [data-action="tag-report-tab"]', "els => els.map(e => [e.dataset.tab, e.textContent.trim(), e.classList.contains('active')])")
+    r.check("4) 보고서 상단 세그먼트 탭 — 분류별 | 카드별 | 태그별 (기본 분류별)", tabs_ui7 == [["category", "분류별", True], ["card", "카드별", False], ["tag", "태그별", False]], str(tabs_ui7))
+    r.check("4) 분류별 탭 기본 표시 — 분류별 리포트 1개만", page.eval_on_selector_all(".tag-report-block", "els => els.map(e => e.dataset.metric)") == ["category"])
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="tag"]'); page.wait_for_timeout(180)
+    r.check("4) 태그별 탭 — 항목·추이 리포트만 표시", page.eval_on_selector_all(".tag-report-block", "els => els.map(e => e.dataset.metric)") == ["tag_total", "tag_trend"])
     total_block = page.locator('.tag-report-block[data-metric="tag_total"]').first
     total_card = total_block.locator(".tag-total-card").first
     tc_txt = total_card.inner_text() if total_card.count() else ""
@@ -2090,8 +2131,8 @@ def run_ui7(browser, name, width, height):
     lbls = [x["text"] for x in inside]
     r.check("4) 추이 탭 — n월 라벨 6개가 카드 둥근 테두리 안에 여유 있게 안착",
             lbls == exp_lbls and len(inside) == 6 and all(x["inside"] for x in inside), str(inside))
-    # 기본 4개 리포트 — 제목·배지·유형·본문 렌더 일치
-    meta_rep = page.evaluate("""() => Array.from(document.querySelectorAll('.tag-report-block')).map(b => ({
+    # 기본 4개 리포트 — 제목·배지·유형·본문 렌더 일치 (탭별로 수집)
+    meta_js = """() => Array.from(document.querySelectorAll('.tag-report-block')).map(b => ({
       id: b.dataset.reportId, metric: b.dataset.metric,
       name: (b.querySelector('.tr-name')?.childNodes[0]?.textContent || '').trim(),
       badge: (b.querySelector('.tr-name .badge.accent')?.textContent || '').trim(),
@@ -2100,7 +2141,13 @@ def run_ui7(browser, name, width, height):
       catCards: b.querySelectorAll('.cat-report-card').length,
       bars: b.querySelectorAll('.bar-row').length,
       empty: b.querySelectorAll('.empty').length
-    }))""")
+    }))"""
+    meta_rep = page.evaluate(meta_js)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="card"]'); page.wait_for_timeout(180)
+    r.check("4) 카드별 탭 — 카드별 리포트만 표시", page.eval_on_selector_all(".tag-report-block", "els => els.map(e => e.dataset.metric)") == ["tag_card"])
+    meta_rep += page.evaluate(meta_js)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="category"]'); page.wait_for_timeout(180)
+    meta_rep += page.evaluate(meta_js)
     label_map = {"tag_total": "항목", "tag_trend": "추이", "tag_card": "카드별", "category": "분류별"}
     by_id = {m["id"]: m for m in meta_rep}
     r.check("4) 기본 그룹 4개 리포트 — 항목·추이·카드별·분류별 제목과 배지가 서로 일치(뒤바뀜 없음)",
@@ -2182,7 +2229,7 @@ def run_ui7(browser, name, width, height):
     page.locator(f'.tag-group-card[data-group-id="{qa_cat_gid}"] [data-action="tag-group-del"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
     r.check("4) QA 분류별 리포트·그룹 삭제 → 기본 그룹 1개 복귀", page.locator(".tag-group-card").count() == 1 and "QA분류그룹" not in page.inner_text("#viewRoot"))
-    r.check("4) 태그 리포트 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    r.check("4) 보고서 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # ---------- 1) 달력 하단 일별 내역: 왼쪽 스와이프 삭제 · 편집 순서 변경 ----------
     go_home(page, width)
@@ -2288,11 +2335,17 @@ def run_ui7(browser, name, width, height):
     r.check("7) 카드 ⭐ 토글 → 기본 즐겨찾기에 은호현백 추가 저장", "은호현백" in pf_cards, str(pf_cards))
     page.locator('#txPickerModal .pick-card', has_text="은호삼성").first.click(); page.wait_for_timeout(100)
     page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(180)
-    r.check("5) 카드 목록 선택 → 카드 입력칸에 은호삼성 반영", page.input_value('#txEditForm input[name="cardName"]') == "은호삼성")
-    page.fill('#txEditForm input[name="cardName"]', "은호네이버"); page.wait_for_timeout(150)
-    r.check("5) 카드 텍스트 직접 입력 → 일치 카드(은호네이버) 자동 연결", page.input_value('#txEditForm select[name="cardId"]') == "cd_3")
-    page.fill('#txEditForm input[name="cardName"]', "현대체크"); page.wait_for_timeout(150)
-    r.check("5) 카드 텍스트 직접 입력(목록에 없는 이름) 허용", page.input_value('#txEditForm input[name="cardName"]') == "현대체크")
+    r.check("5) 카드 목록 선택 → 카드 선택 필드 label·hidden 카드명에 은호삼성 반영", page.input_value('#txEditForm input[name="cardName"]') == "은호삼성" and "은호삼성" in page.inner_text('#txEditForm .tx-pick-field[data-picker="card"] .tx-pick-label'))
+    page.click('#txEditForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(200)
+    page.click('#txPickerModal [data-action="picker-direct"]'); page.wait_for_timeout(200)
+    page.fill('#pickerDirectInput', "은호네이버"); page.wait_for_timeout(100)
+    page.click('#txPickerModal [data-action="picker-direct-apply"]'); page.wait_for_timeout(220)
+    r.check("5) 팝업 안 직접 입력 → 일치 카드(은호네이버) 자동 연결", page.locator("#txPickerModal").count() == 0 and page.input_value('#txEditForm select[name="cardId"]') == "cd_3" and page.input_value('#txEditForm input[name="cardName"]') == "은호네이버")
+    page.click('#txEditForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(200)
+    page.click('#txPickerModal [data-action="picker-direct"]'); page.wait_for_timeout(200)
+    page.fill('#pickerDirectInput', "현대체크"); page.wait_for_timeout(100)
+    page.click('#txPickerModal [data-action="picker-direct-apply"]'); page.wait_for_timeout(220)
+    r.check("5) 팝업 안 직접 입력(목록에 없는 이름) 허용", page.input_value('#txEditForm input[name="cardName"]') == "현대체크" and "현대체크" in page.inner_text('#txEditForm .tx-pick-field[data-picker="card"] .tx-pick-label'))
     page.click('#txEditForm button[type="submit"]'); page.wait_for_timeout(300)
     saved = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); const c = t && t.categoryId ? s.categories.find(x => x.id === t.categoryId) : null; return t ? {bookId: t.bookId, amount: t.amount, cardText: t.cardText || '', cardId: t.cardId || '', cat: c ? (c.parent + '·' + c.name) : '', extraCard: ((s.settings.extra || {}).cardText || {})[id] || ''} : null; }""", edit_id)
     r.check("5) 수정 저장 → 금액·분류·카드 직접입력·은호 가계부 이동 반영(현황 UI 닫힘)",
@@ -2336,7 +2389,7 @@ def run_ui7(browser, name, width, height):
 
     # ---------- 7) + 신규 내역 모달에서도 2단 픽커 사용 ----------
     open_entry(page, desktop=not mobile)
-    r.check("7) + 신규 내역 — 분류/카드 입력칸이 픽커 필드로 구성", page.locator('#txEntryForm .tx-pick-field[data-picker="category"]').count() == 1 and page.locator('#txEntryForm .tx-card-combo input[name="cardName"]').count() == 1 and page.evaluate("() => { const s = document.querySelector('#txEntryForm select[name=\"categoryId\"]'); return !!s && (s.getBoundingClientRect().width <= 2 || parseFloat(getComputedStyle(s).opacity) === 0); }"))
+    r.check("7) + 신규 내역 — 분류/카드 입력칸이 픽커 필드로 구성(카드명 입력칸 숨김)", page.locator('#txEntryForm .tx-pick-field[data-picker="category"]').count() == 1 and page.locator('#txEntryForm .tx-pick-field[data-picker="card"]').count() == 1 and page.locator('#txEntryForm input[name="cardName"][type="hidden"]').count() == 1 and page.evaluate("() => { const s = document.querySelector('#txEntryForm select[name=\"categoryId\"]'); return !!s && (s.getBoundingClientRect().width <= 2 || parseFloat(getComputedStyle(s).opacity) === 0); }"))
     page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(180)
     egroups = page.eval_on_selector_all("#txPickerModal .picker-group-btn", "els => els.map(e => e.textContent.trim())")
     r.check("7) + 신규 내역 분류 픽커 — 즐겨찾기 + 동적 그룹", egroups[0].endswith("즐겨찾기") and "식비" in egroups, str(egroups))
@@ -2464,12 +2517,15 @@ def run_ui7(browser, name, width, height):
     }""")
     page.reload(wait_until="load"); page.wait_for_timeout(450)
     go_view(page, "tags", width)
-    fixed = page.evaluate("""() => Array.from(document.querySelectorAll('.tag-report-block')).map(b => ({
-      id: b.dataset.reportId, metric: b.dataset.metric,
-      name: (b.querySelector('.tr-name')?.childNodes[0]?.textContent || '').trim(),
-      badge: (b.querySelector('.tr-name .badge.accent')?.textContent || '').trim(),
-      svg: b.querySelectorAll('.tag-trend-svg').length, cards: b.querySelectorAll('.tag-total-card').length, catCards: b.querySelectorAll('.cat-report-card').length
-    }))""")
+    fixed = []
+    for tab_key in ("category", "card", "tag"):
+        page.click(f'#viewRoot [data-action="tag-report-tab"][data-tab="{tab_key}"]'); page.wait_for_timeout(160)
+        fixed += page.evaluate("""() => Array.from(document.querySelectorAll('.tag-report-block')).map(b => ({
+          id: b.dataset.reportId, metric: b.dataset.metric,
+          name: (b.querySelector('.tr-name')?.childNodes[0]?.textContent || '').trim(),
+          badge: (b.querySelector('.tr-name .badge.accent')?.textContent || '').trim(),
+          svg: b.querySelectorAll('.tag-trend-svg').length, cards: b.querySelectorAll('.tag-total-card').length, catCards: b.querySelectorAll('.cat-report-card').length
+        }))""")
     fmap = {m["id"]: m for m in fixed}
     r.check("4-b) 뒤바뀐 저장 기본 리포트 보정 — 항목=항목 배지·리스트 카드, 추이=추이 배지·차트, 분류별 자동 추가",
             fmap.get("tr_items", {}).get("metric") == "tag_total" and fmap["tr_items"]["badge"] == "항목" and fmap["tr_items"]["cards"] >= 1 and fmap["tr_items"]["svg"] == 0
@@ -2477,7 +2533,7 @@ def run_ui7(browser, name, width, height):
             and fmap.get("tr_category", {}).get("metric") == "category" and fmap["tr_category"]["badge"] == "분류별" and fmap["tr_category"]["catCards"] >= 1, str(fixed))
     norm_extra = page.evaluate("() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}'); const g = (ex.tagReports?.groups || [])[0]; return g ? g.reports.map(r => r.name + ':' + r.metric) : []; }")
     r.check("4-b) 보정된 기본 리포트 설정이 extra/localStorage에 정리 저장", norm_extra[:3] == ["항목:tag_total", "추이:tag_trend", "분류별:category"], str(norm_extra))
-    r.check("4-b) 보정 후 태그 리포트 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    r.check("4-b) 보정 후 보고서 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # ---------- 9) 분류/카드 2단 팝업 — 좌측 그룹 20개+에서도 세로 잘림 없음 ----------
     page.evaluate("""() => {
@@ -2518,6 +2574,170 @@ def run_ui7(browser, name, width, height):
     return r
 
 
+def run_feedback8(browser, name, width, height):
+    """실기기 피드백 8종 검증 (데모 모드, 운영 DB 접근 없음)."""
+    r = Runner(f"fb8-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"fb8-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    mobile = width < 1024
+    go_home(page, width)
+
+    # ---------- 1) 카드 선택 팝업 열릴 때 키보드 안 나오게 · 직접 입력은 팝업 안에서만 ----------
+    page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(200)
+    page.locator("#dayPanel .tx-item").first.click(); page.wait_for_timeout(230)
+    card_trig = page.evaluate("""() => { const m = document.querySelector('#txEditModal'); const btn = m.querySelector('.tx-pick-field[data-picker="card"]'); const vis = Array.from(m.querySelectorAll('input.tx-card-text, input[name="cardName"]')).filter(i => i.offsetParent !== null).length; return {isButton: !!btn && btn.tagName === 'BUTTON', visCardText: vis, hiddenCard: m.querySelectorAll('input[name="cardName"][type="hidden"]').length}; }""")
+    r.check("1) 내역 수정 — 카드 선택 트리거가 <button> 이고 직접입력 텍스트 입력칸 없음(숨김)", card_trig["isButton"] and card_trig["visCardText"] == 0 and card_trig["hiddenCard"] == 1, str(card_trig))
+    page.click('#txEditForm input[name="merchant"]'); page.wait_for_timeout(80)
+    active_before = page.evaluate("() => document.activeElement && document.activeElement.tagName")
+    page.click('#txEditForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(220)
+    pick_open = page.evaluate("""() => { const ae = document.activeElement; const modal = document.querySelector('#txPickerModal'); return {activeTag: ae ? ae.tagName : '', activeId: ae ? (ae.id || '') : '', inPickerInput: !!(ae && ae.closest && ae.closest('#txPickerModal') && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)), picker: !!modal, visibleInputs: modal ? Array.from(modal.querySelectorAll('input, textarea')).filter(i => i.offsetParent !== null).map(i => i.id || i.name) : []}; }""")
+    r.check("1) 카드 영역 탭 → 열기 전 입력칸 blur + 팝업 열림 시 포커스가 입력칸이 아님(iOS 키보드 미노출)", active_before == "INPUT" and pick_open["picker"] and not pick_open["inPickerInput"] and pick_open["activeTag"] in ("BODY", "BUTTON", "DIV", ""), str(pick_open))
+    r.check("1) 카드 팝업 — 열린 직후 직접입력칸 미표시(별도 '직접 입력' 버튼으로만 노출)", pick_open["visibleInputs"] == [] and page.locator('#txPickerModal [data-action="picker-direct"]').count() == 1, str(pick_open))
+    page.click('#txPickerModal [data-action="picker-direct"]'); page.wait_for_timeout(200)
+    r.check("1) '직접 입력' 버튼 → 팝업 안에 카드명 입력칸 표시 + 포커스", page.locator("#pickerDirectInput").is_visible() and page.evaluate("() => document.activeElement && document.activeElement.id === 'pickerDirectInput'"))
+    page.fill("#pickerDirectInput", "현대체크"); page.wait_for_timeout(100)
+    page.click('#txPickerModal [data-action="picker-direct-apply"]'); page.wait_for_timeout(220)
+    direct_apply = page.evaluate("""() => ({picker: !!document.querySelector('#txPickerModal'), label: (document.querySelector('#txEditForm .tx-pick-field[data-picker="card"] .tx-pick-label') || {}).textContent || '', hidden: (document.querySelector('#txEditForm input[name="cardName"]') || {}).value || '', cardId: (document.querySelector('#txEditForm select[name="cardId"]') || {}).value || ''})""")
+    r.check("1) 팝업 안 직접 입력 확인 → 카드 선택 필드·hidden에 반영되고 팝업 닫힘(목록에 없으면 직접입력 카드명으로 저장)", (not direct_apply["picker"]) and direct_apply["label"] == "현대체크" and direct_apply["hidden"] == "현대체크" and direct_apply["cardId"] == "", str(direct_apply))
+
+    # ---------- 2) 내역 수정 → 시간(선택) 칸 오른쪽 튀어나옴 수정 ----------
+    dt_geom = page.evaluate("""() => { const f = document.querySelector('#txEditForm'); const wrap = f.querySelector('.tx-datetime'); const d = f.querySelector('input[name="dateInput"]'); const t = f.querySelector('input[name="time"]'); const rc = e => { const r = e.getBoundingClientRect(); return {l: Math.round(r.left), r: Math.round(r.right), w: Math.round(r.width)}; }; const cs = getComputedStyle(t); const cols = getComputedStyle(wrap).gridTemplateColumns.split(' ').filter(Boolean); return {form: rc(f), wrap: rc(wrap), date: rc(d), time: rc(t), cols: cols.map(parseFloat), css: {minWidth: cs.minWidth, maxWidth: cs.maxWidth, boxSizing: cs.boxSizing, width: cs.width}, overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+    col_w = (dt_geom["wrap"]["w"] - 8) / 2
+    r.check("2) 날짜|시간(선택) 2열 — minmax(0,1fr) 2컬럼 + 시간 입력칸이 부모/폼 너비를 넘지 않음",
+            len(dt_geom["cols"]) == 2 and all(abs(c - col_w) <= 1.5 for c in dt_geom["cols"])
+            and dt_geom["time"]["r"] <= dt_geom["wrap"]["r"] + 1 and dt_geom["time"]["r"] <= dt_geom["form"]["r"] + 1
+            and dt_geom["css"]["minWidth"] == "0px" and dt_geom["css"]["maxWidth"] == "100%" and dt_geom["css"]["boxSizing"] == "border-box"
+            and dt_geom["overflow"] <= 0, str(dt_geom))
+    r.check("2) 시간 입력칸 computed width = 100% 컬럼 폭(오른쪽 튀어나옴 0)", abs(dt_geom["time"]["w"] - col_w) <= 1.5, str(dt_geom["time"]))
+
+    # ---------- 3) 분류 선택 팝업 편집 모드 확장 ----------
+    page.click('#txEditForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(220)
+    page.click('#txPickerModal [data-action="picker-edit"]'); page.wait_for_timeout(200)
+    edit_ui = page.evaluate("""() => ({groups: document.querySelectorAll('#txPickerModal .picker-group-item').length, groupTools: document.querySelectorAll('#txPickerModal .picker-group-tools [data-action^="picker-group-"]').length, addBtn: document.querySelectorAll('#txPickerModal [data-action="picker-cat-add"]').length, itemTools: document.querySelectorAll('#txPickerModal .pick-order-btn').length})""")
+    r.check("3) 분류 선택 편집 모드 — 그룹 ↑/↓ 도구 + '+ 분류 추가' 버튼 + 항목 정렬 도구 표시", edit_ui["groups"] >= 5 and edit_ui["groupTools"] == edit_ui["groups"] * 2 and edit_ui["addBtn"] == 1, str(edit_ui))
+    groups_before = page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.textContent.trim()).filter(t => !t.includes('즐겨찾기'))")
+    page.locator('#txPickerModal .picker-group-item [data-action="picker-group-down"]').first.click(); page.wait_for_timeout(240)
+    groups_after = page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.textContent.trim()).filter(t => !t.includes('즐겨찾기'))")
+    g_store_after = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const m = {}; s.categories.forEach(c => { const so = Number(c.sortOrder) || 0; if (m[c.parent] == null || so < m[c.parent]) m[c.parent] = so; }); return m; }""")
+    r.check("3) 그룹 ↓ 클릭 → 분류 그룹 순서 스왑 + sortOrder 저장(localStorage)", len(groups_before) >= 2 and groups_after[0] == groups_before[1] and groups_after[1] == groups_before[0] and g_store_after.get(groups_after[0]) < g_store_after.get(groups_after[1]), f"{groups_before[:4]} -> {groups_after[:4]}")
+    page.locator('#txPickerModal .picker-group-item [data-action="picker-group-up"]').nth(1).click(); page.wait_for_timeout(240)
+    groups_restored = page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.textContent.trim()).filter(t => !t.includes('즐겨찾기'))")
+    r.check("3) 그룹 ↑ 클릭 → 원래 그룹 순서 복원", groups_restored[:2] == groups_before[:2], str(groups_restored[:4]))
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(200)
+    item_before = page.eval_on_selector_all('#txPickerModal .pick-card-name', "els => els.map(e => e.textContent.trim())")
+    page.locator('#txPickerModal .pick-order-btn[data-action="picker-item-down"]').first.click(); page.wait_for_timeout(220)
+    item_after = page.eval_on_selector_all('#txPickerModal .pick-card-name', "els => els.map(e => e.textContent.trim())")
+    item_store = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.categories.filter(c => c.parent === '식비').sort((a,b)=>(a.sortOrder||0)-(b.sortOrder||0)).map(c => c.name); }""")
+    r.check("3) 항목 ↓ 클릭 → 분류 항목 순서 스왑 + sortOrder 저장(localStorage)", len(item_before) >= 2 and item_after[0] == item_before[1] and item_after[1] == item_before[0] and item_store[0] in item_after[0] and item_store[1] in item_after[1], f"{item_before[:3]} -> {item_after[:3]} / {item_store[:3]}")
+    page.click('#txPickerModal [data-action="picker-cat-add"]'); page.wait_for_timeout(180)
+    r.check("3) '+ 분류 추가' 폼 — 그룹 선택·새 그룹 이름·분류 이름 입력칸", page.locator('#pickerCatAddGroup').count() == 1 and page.locator('#pickerCatAddNewGroup').count() == 1 and page.locator('#pickerCatAddName').count() == 1)
+    page.fill('#pickerCatAddNewGroup', 'QA피드백그룹'); page.fill('#pickerCatAddName', 'QA피드백분류'); page.wait_for_timeout(80)
+    page.click('#txPickerModal [data-action="picker-cat-add-save"]'); page.wait_for_timeout(260)
+    added = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const c = s.categories.find(x => x.parent === 'QA피드백그룹' && x.name === 'QA피드백분류'); return {cat: c ? {id: c.id, kind: c.kind} : null, pickerGroups: Array.from(document.querySelectorAll('#txPickerModal .picker-group-btn')).map(e => e.textContent.trim()), items: Array.from(document.querySelectorAll('#txPickerModal .pick-card-name')).map(e => e.textContent.trim()), selected: (document.querySelector('#txPickerModal .pick-card.sel .pick-card-name') || {}).textContent || ''}; }""")
+    r.check("3) 새 그룹+분류 저장 → store.categories 저장·픽커에 새 그룹/항목 표시·선택됨", bool(added["cat"]) and "QA피드백그룹" in added["pickerGroups"] and any("QA피드백분류" in t for t in added["items"]) and "QA피드백분류" in added["selected"], str(added))
+    page.click('#txPickerModal [data-action="picker-cat-add"]'); page.wait_for_timeout(160)
+    page.select_option('#pickerCatAddGroup', value='식비'); page.fill('#pickerCatAddName', 'QA외식추가'); page.wait_for_timeout(80)
+    page.click('#txPickerModal [data-action="picker-cat-add-save"]'); page.wait_for_timeout(260)
+    added2 = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.categories.some(c => c.parent === '식비' && c.name === 'QA외식추가'); }")
+    r.check("3) 기존 그룹 선택+분류 이름 저장 → 해당 그룹에 추가 저장", added2 is True)
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(150)
+    page.click('#txEditModal .modal-close'); page.wait_for_timeout(150)
+
+    # ---------- 4) 보고서 순서 수정 + 상단 분류별 | 카드별 | 태그별 탭 ----------
+    go_view(page, "tags", width)
+    tabs_fb = page.eval_on_selector_all('.report-tabbar [data-action="tag-report-tab"]', "els => els.map(e => e.textContent.trim())")
+    r.check("4) 보고서 상단 유형 세그먼트 탭 — 분류별 | 카드별 | 태그별", tabs_fb == ["분류별", "카드별", "태그별"], str(tabs_fb))
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="tag"]'); page.wait_for_timeout(180)
+    before_ord = page.eval_on_selector_all('.tag-group-card[data-group-id="tg_default"] .tag-report-block', "els => els.map(e => e.dataset.reportId)")
+    page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(180)
+    r.check("4) 보고서 순서 편집 모드 — 카드 ↑/↓ 버튼 표시", page.locator('.tag-report-block .tag-report-move-btn').count() == 4)
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block [data-action="tag-report-down"]').first.click(); page.wait_for_timeout(220)
+    after_ord = page.eval_on_selector_all('.tag-group-card[data-group-id="tg_default"] .tag-report-block', "els => els.map(e => e.dataset.reportId)")
+    extra_ord = page.evaluate("""() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}'); const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const g = (ex.tagReports?.groups || []).find(x => x.id === 'tg_default'); const g2 = ((s.settings.extra || {}).tagReports?.groups || []).find(x => x.id === 'tg_default'); return {ls: (g?.reports || []).map(r => r.id), store: (g2?.reports || []).map(r => r.id)}; }""")
+    r.check("4) ↓ 클릭 → 보고서 카드 순서 스왑 + extra/localStorage 저장", after_ord == [before_ord[1], before_ord[0]] and extra_ord["ls"][:2] == after_ord and extra_ord["store"][:2] == after_ord, f"{before_ord}->{after_ord} {extra_ord}")
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block [data-action="tag-report-up"]').nth(1).click(); page.wait_for_timeout(220)
+    back_ord = page.eval_on_selector_all('.tag-group-card[data-group-id="tg_default"] .tag-report-block', "els => els.map(e => e.dataset.reportId)")
+    r.check("4) ↑ 클릭 → 원래 순서 복원", back_ord == before_ord, str(back_ord))
+    page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(150)
+
+    # ---------- 5) 상단 줄 고정 (sticky) ----------
+    sticky = page.evaluate("""() => { const t = document.querySelector('.topbar'); const cs = getComputedStyle(t); const anc = ['.main-col', '.app-shell'].map(sel => { const e = document.querySelector(sel); const c = getComputedStyle(e); return {sel, ox: c.overflowX, oy: c.overflowY}; }); return {pos: cs.position, top: cs.top, z: cs.zIndex, bg: cs.backgroundColor, bb: cs.borderBottomWidth, pt: cs.paddingTop, pb: cs.paddingBottom, htmlBg: getComputedStyle(document.documentElement).backgroundColor, bodyBg: getComputedStyle(document.body).backgroundColor, bodyOx: getComputedStyle(document.body).overflowX, bodyOy: getComputedStyle(document.body).overflowY, anc}; }""")
+    r.check("5) .topbar sticky top:0 z-index 30 · 흰 배경 · 하단 구분선 · padding-top calc(10px + safe-area)", sticky["pos"] == "sticky" and sticky["top"] == "0px" and sticky["z"] == "30" and sticky["bg"] == "rgb(255, 255, 255)" and sticky["bb"] == "1px" and sticky["pt"] == "10px" and sticky["pb"] == "8px", str(sticky))
+    r.check("5) html/body 배경 #ffffff · 상위 래퍼 overflow hidden 없음(sticky 차단 없음)", sticky["htmlBg"] == "rgb(255, 255, 255)" and sticky["bodyBg"] == "rgb(255, 255, 255)" and sticky["bodyOx"] in ("clip", "visible") and sticky["bodyOy"] == "visible" and all(a["ox"] in ("visible", "clip") and a["oy"] == "visible" for a in sticky["anc"]), str({k: sticky[k] for k in ("htmlBg", "bodyBg", "bodyOx", "bodyOy", "anc")}))
+    go_home(page, width)
+    go_view(page, "daily", width)
+    page.evaluate("window.scrollTo(0, 600)"); page.wait_for_timeout(220)
+    sc = page.evaluate("() => ({sy: Math.round(window.scrollY), top: Math.round(document.querySelector('.topbar').getBoundingClientRect().top), chipsTop: Math.round(document.querySelector('.book-tabs .book-chip').getBoundingClientRect().top), h: Math.round(document.querySelector('.topbar').getBoundingClientRect().height)})")
+    r.check("5) 스크롤 시 .topbar가 상단 y=0에 고정 + 가계부 칩 줄 유지", sc["sy"] > 100 and abs(sc["top"]) <= 1 and sc["chipsTop"] >= 0 and sc["h"] > 40, str(sc))
+    page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(150)
+
+    # ---------- 6) 하단 탭 이름 변경 · 상단 헤딩 보고서 ----------
+    if mobile:
+        bn6 = page.eval_on_selector_all(".bottom-nav .bn-item", "els => els.map(e => e.textContent.trim())")
+        r.check("6) 하단 탭 라벨 '태그보고서' → '보고서'", bn6 == ["🏠홈", "📊통계", "🏷️보고서", "☰더보기"], str(bn6))
+    else:
+        sb6 = page.eval_on_selector_all('#sidebar .side-item[data-view="tags"]', "els => els.map(e => e.textContent.trim())")
+        r.check("6) 사이드바 메뉴 라벨 '보고서'", bool(sb6) and "보고서" in sb6[0] and "태그" not in sb6[0], str(sb6))
+    go_view(page, "tags", width)
+    h3 = page.inner_text("#viewRoot .card h3")
+    r.check("6) 보고서 상단 타이틀/헤딩 '보고서'로 통일", "보고서" in h3 and "태그 리포트" not in h3, h3)
+
+    # ---------- 7) 오른쪽 스와이프 뒤로가기 (더보기 하위 화면) ----------
+    go_view(page, "settings", width)
+    page.click('.settings-folder-item[data-tab="general"]'); page.wait_for_timeout(220)
+    r.check("7) 더보기 하위(기준정보) 화면 진입", page.locator("#viewRoot .settings-back").count() == 1)
+
+    def _back_drag(el_sel, dx, dy=0, steps=10, center=False):
+        loc = page.locator(el_sel).first
+        if center:
+            loc.evaluate("e => e.scrollIntoView({block: 'center'})"); page.wait_for_timeout(120)
+        b = loc.bounding_box()
+        x0 = b["x"] + min(14, max(4, b["width"] / 2 - 2)); y0 = b["y"] + b["height"] / 2
+        page.mouse.move(x0, y0); page.mouse.down()
+        for i in range(1, steps + 1):
+            page.mouse.move(x0 + dx * i / steps, y0 + dy * i / steps)
+        page.mouse.up(); page.wait_for_timeout(280)
+        page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(80)
+
+    _back_drag("#viewRoot .settings-subtitle", -120)
+    r.check("7) 왼쪽 스와이프(반대 방향)는 뒤로 가기 없음", page.locator("#viewRoot .settings-back").count() == 1)
+    _back_drag("#viewRoot .settings-subtitle", 30)
+    r.check("7) 작은 오른쪽 이동(<48px)은 뒤로 가기 없음", page.locator("#viewRoot .settings-back").count() == 1)
+    _back_drag("#viewRoot .settings-subtitle", 12, 130)
+    r.check("7) 세로 스크롤 제스처는 뒤로 가기 없음", page.locator("#viewRoot .settings-back").count() == 1)
+    _back_drag("#setName", 160, center=True)
+    r.check("7) input 위에서 시작한 오른쪽 스와이프는 뒤로 가기 없음", page.locator("#viewRoot .settings-back").count() == 1)
+    _back_drag("#viewRoot .settings-subtitle", 160)
+    r.check("7) 더보기 하위 화면 오른쪽 스와이프(dx>=48, dx>|dy|*1.4) → ‹ 더보기 뒤로 가기(폴더 메뉴 복귀)", page.locator("#viewRoot .settings-folder-list .settings-folder-item").count() == 6 and page.locator("#viewRoot .settings-back").count() == 0 and "돌아왔" in page.inner_text("#toastRoot"))
+    page.wait_for_timeout(320)
+    page.click('.settings-folder-item[data-tab="general"]'); page.wait_for_timeout(200)
+    page.click("#viewRoot .settings-back"); page.wait_for_timeout(180)
+    r.check("7) '‹ 더보기' 버튼 뒤로가기 정상 유지", page.locator("#viewRoot .settings-folder-list .settings-folder-item").count() == 6)
+
+    # ---------- 8) 통계 상단 필터 컴팩트 + 사용자별 비중 카드 제거 ----------
+    go_view(page, "stats", width)
+    st = page.evaluate("""() => { const v = document.querySelector('#viewRoot'); const c = v.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); const rowTops = [...new Set(rows.map(x => Math.round(x.getBoundingClientRect().top)))].sort((a,b)=>a-b); const segs = Array.from(c.querySelectorAll('.seg')); const segsFit = segs.every(s => Array.from(s.querySelectorAll('button')).every(b => b.scrollWidth <= b.clientWidth + 1)); return {h: Math.round(r.height), rows: rows.length, rowTops: rowTops.length, hasUserCard: !!v.querySelector('#statsUserCard'), hasUserText: v.innerText.includes('사용자별 비중'), userBtns: v.querySelectorAll('[data-action="stats-user"]').length, segsFit, kind: !!c.querySelector('#statsKindSeg'), toggle: c.querySelectorAll('[data-action="stats-toggle"]').length, level: c.querySelectorAll('[data-action="stats-level"]').length, mode: c.querySelectorAll('[data-action="stats-mode"]').length, overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+    r.check("8) 통계 — 상단 필터 카드 2~3줄 컴팩트(높이 130px 이하) · 버튼 글자 잘림 없음", bool(st) and st["rows"] <= 3 and st["rowTops"] <= 3 and st["h"] <= 130 and st["segsFit"] and st["overflow"] <= 0, str(st))
+    r.check("8) 통계 — '사용자별 비중' 카드·버튼 완전 삭제", bool(st) and not st["hasUserCard"] and not st["hasUserText"] and st["userBtns"] == 0, str(st))
+    r.check("8) 통계 — 분류/추이 · 지출/수입/이체 · 분류그룹/분류 · 저축 포함/제외 컨트롤 유지", bool(st) and st["mode"] == 2 and st["kind"] and st["level"] == 2 and st["toggle"] == 2, str(st))
+    donut0 = page.inner_text(".donut-center")
+    page.click('#statsTopCard [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
+    donut_income = page.inner_text(".donut-center")
+    page.click('#statsTopCard [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(160)
+    page.click('#statsTopCard [data-action="stats-toggle"][data-val="exclude"]'); page.wait_for_timeout(160)
+    donut_excl = page.inner_text(".donut-center")
+    page.click('#statsTopCard [data-action="stats-toggle"][data-val="include"]'); page.wait_for_timeout(150)
+    r.check("8) 통계 컴팩트 필터 동작 — 수입 탭·저축 제외 토글 시 도넛 금액 변경", "총 수입" in donut_income and donut_excl != donut0 and page.inner_text(".donut-center") == donut0, f"{donut0!r} / {donut_income!r} / {donut_excl!r}")
+
+    r.check(f"fb8 {name} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -2534,6 +2754,8 @@ def main() -> int:
             runners.append(run_demo_viewport(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_ui7(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_feedback8(browser, name, w, h))
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
         runners.extend(run_ios_ptr(browser))

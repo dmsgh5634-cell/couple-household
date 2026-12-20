@@ -696,6 +696,8 @@
     statsUsers: { '소이': true, '은호': true },
     statsDrill: null,
     tagPeriod: 'month',
+    tagReportTab: 'category',
+    tagReportEdit: false,
     cardBoardFilter: 'all',
     select: { on: false, scope: 'day', ids: [] },
     dayEdit: false,
@@ -1460,7 +1462,7 @@
       body =
         '<ul class="login-list">' +
           '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계/순수 지출 요약</span></li>' +
-          '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 태그 리포트</span></li>' +
+          '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 보고서</span></li>' +
           '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
           '<li><span>📱</span><span>모바일 390px / 데스크탑 1280px 반응형 PWA (단일 HTML 파일)</span></li>' +
         '</ul>' +
@@ -1632,7 +1634,7 @@
   var NAV_GROUPS = [
     { title: '기록', items: [['calendar', '📅', '달력'], ['daily', '📋', '일일 내역'], ['search', '🔎', '검색']] },
     { title: '자산과 계획', items: [['assets', '🏦', '자산'], ['cards', '💳', '카드'], ['budgets', '🎯', '예산']] },
-    { title: '분석', items: [['stats', '📊', '통계'], ['tags', '🏷️', '태그 리포트']] },
+    { title: '분석', items: [['stats', '📊', '통계'], ['tags', '🏷️', '보고서']] },
     { title: '관리', items: [['settings', '⚙️', '더보기 · 설정']] }
   ];
 
@@ -1717,7 +1719,7 @@
     h += '<button type="button" class="bn-item' + (homeActive ? ' active' : '') + '" data-action="nav" data-view="calendar"><span class="ic">🏠</span><span class="bn-lbl">홈</span></button>';
     h += '<button type="button" class="bn-item' + (v === 'stats' ? ' active' : '') + '" data-action="nav" data-view="stats"><span class="ic">📊</span><span class="bn-lbl">통계</span></button>';
     h += '<div class="bn-center"><button type="button" class="bn-plus" id="navQuickAdd" data-action="quick-tx" aria-label="신규 내역 추가" title="신규 내역">＋</button></div>';
-    h += '<button type="button" class="bn-item' + (v === 'tags' ? ' active' : '') + '" data-action="nav" data-view="tags"><span class="ic">🏷️</span><span class="bn-lbl">태그보고서</span></button>';
+    h += '<button type="button" class="bn-item' + (v === 'tags' ? ' active' : '') + '" data-action="nav" data-view="tags"><span class="ic">🏷️</span><span class="bn-lbl">보고서</span></button>';
     h += '<button type="button" class="bn-item' + (v === 'settings' ? ' active' : '') + '" data-action="nav" data-view="settings"><span class="ic">☰</span><span class="bn-lbl">더보기</span></button>';
     byId('bottomNav').innerHTML = h;
   }
@@ -2499,7 +2501,7 @@
   }
 
   // ===========================================================================
-  // 14. 뷰: 통계 (수입/지출/이체 · 분류그룹/분류 · 사용자별 비중/필터 · 도넛+목록 드릴다운 · 추이)
+  // 14. 뷰: 통계 (수입/지출/이체 · 분류그룹/분류 · 도넛+목록 드릴다운 · 추이)
   // ===========================================================================
   function statsKindLabel(k) { return KIND_LABEL[k] || k; }
   function statsUserAllowed(t) {
@@ -2540,21 +2542,22 @@
       if (kind === 'expense' && !savingsOn && isSavingsTxn(t)) return false;
       return true;
     });
-    var byUser = { '은호': 0, '소이': 0, '공용': 0 };
-    base.forEach(function (t) { var o = ownerOfTxn(t); byUser[o] = (byUser[o] || 0) + t.amount; });
-    var baseTotal = base.reduce(function (s, t) { return s + t.amount; }, 0);
     var filtered = base.filter(statsUserAllowed);
     var total = filtered.reduce(function (s, t) { return s + t.amount; }, 0);
 
-    // --- 상단 월 이동 + 탭/토글 ---
+    // --- 상단 월 이동 + 컴팩트 필터 (2~3줄) ---
     var h = '';
-    h += '<div class="card">' +
-      '<div class="between wrap mb8">' +
-        '<div class="row"><button type="button" class="btn sm" data-action="month-prev">‹</button><b class="nowrap">' + esc(monthLabel(ui.month)) + ' 통계</b><button type="button" class="btn sm" data-action="month-next">›</button></div>' +
-        '<span class="note">' + esc(bookName(ui.bookId)) + ' · ' + esc(range.from) + ' ~ ' + esc(range.to) + '</span>' +
+    h += '<div class="card stats-top-card" id="statsTopCard">' +
+      '<div class="stats-top-row stats-head-row">' +
+        '<div class="month-nav" role="group" aria-label="월 이동">' +
+          '<button type="button" class="mn-btn" data-action="month-prev" aria-label="이전 달">‹</button>' +
+          '<b class="stats-month-lbl nowrap">' + esc(monthLabel(ui.month)) + ' 통계</b>' +
+          '<button type="button" class="mn-btn" data-action="month-next" aria-label="다음 달">›</button>' +
+        '</div>' +
+        '<span class="note stats-book-note">' + esc(bookName(ui.bookId)) + '</span>' +
       '</div>' +
-      '<div class="stats-toolbar">' +
-        '<div class="stats-row">' +
+      '<div class="stats-toolbar compact">' +
+        '<div class="stats-row stats-row-kinds">' +
           '<div class="seg" role="tablist" aria-label="통계 보기">' +
             '<button type="button" class="' + (mode === 'breakdown' ? 'active' : '') + '" data-action="stats-mode" data-val="breakdown">분류</button>' +
             '<button type="button" class="' + (mode === 'trend' ? 'active' : '') + '" data-action="stats-mode" data-val="trend">추이</button>' +
@@ -2565,7 +2568,7 @@
             }).join('') +
           '</div>' +
         '</div>' +
-        '<div class="stats-row">' +
+        '<div class="stats-row stats-row-savings">' +
           '<div class="seg" role="tablist" aria-label="분류 단위">' +
             '<button type="button" class="' + (level === 'group' ? 'active' : '') + '" data-action="stats-level" data-val="group">분류그룹</button>' +
             '<button type="button" class="' + (level === 'cat' ? 'active' : '') + '" data-action="stats-level" data-val="cat">분류</button>' +
@@ -2576,32 +2579,6 @@
           '</div>' +
         '</div>' +
       '</div>' +
-    '</div>';
-
-    // --- 사용자별 비중 & 토글 필터 ---
-    var users = ['은호', '소이'];
-    if (byUser['공용'] > 0) users.push('공용');
-    var namedSelected = 0;
-    ['은호', '소이'].forEach(function (u) { if ((ui.statsUsers || {})[u] !== false) namedSelected += 1; });
-    var USER_COLOR = { '은호': '#4338ca', '소이': '#be185d', '공용': '#64748b' };
-    h += '<div class="card" id="statsUserCard">' +
-      '<div class="user-share-head">' +
-        '<h3>사용자별 비중 <span class="muted small">' + esc(statsKindLabel(kind)) + ' 기준</span></h3>' +
-        '<span class="share-count" id="statsShareCount" title="선택된 사용자 / 2">' + namedSelected + '/2</span>' +
-      '</div>' +
-      '<div class="user-share-row">' +
-        users.map(function (u) {
-          var amt = byUser[u] || 0;
-          var pct = baseTotal > 0 ? round1(amt / baseTotal * 100) : 0;
-          var on = u === '공용' ? true : ((ui.statsUsers || {})[u] !== false);
-          return '<button type="button" class="user-share' + (on ? ' active' : '') + '" data-action="stats-user" data-user="' + esc(u) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
-            '<span class="us-name"><span class="dot" style="background:' + USER_COLOR[u] + '"></span>' + esc(u) + '</span>' +
-            '<span class="us-amt">' + fmtWon(amt) + '</span>' +
-            '<span class="us-pct">' + pct + '%' + (u === '공용' ? ' · 항상 포함' : '') + '</span>' +
-          '</button>';
-        }).join('') +
-      '</div>' +
-      '<p class="note mt8">사용자 칩을 탭하면 도넛·목록·추이에서 해당 사용자를 빼거나 더합니다. (분류·카드·자산·등록자 기준으로 판정)</p>' +
     '</div>';
 
     if (mode === 'trend') {
@@ -2654,7 +2631,7 @@
             '</div>';
           }).join('') +
         '</div>' +
-        '<p class="note mt8">추이는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 사용자 필터 기준입니다. 지출은 ' + (ui.statsIncludeSavings ? '저축·종신보험 포함' : '저축·종신보험 제외') + ' 합계이며, 변화율은 선택한 탭(' + esc(statsKindLabel(kind)) + ') 기준 전월 대비입니다.</p>' +
+        '<p class="note mt8">추이는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') 기준입니다. 지출은 ' + (ui.statsIncludeSavings ? '저축·종신보험 포함' : '저축·종신보험 제외') + ' 합계이며, 변화율은 선택한 탭(' + esc(statsKindLabel(kind)) + ') 기준 전월 대비입니다.</p>' +
       '</div>';
       h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다.</p>';
       return h;
@@ -2969,18 +2946,53 @@
     return h;
   }
 
+  var TAG_REPORT_TABS = [['category', '분류별'], ['card', '카드별'], ['tag', '태그별']];
+  function tagReportTabOf(rp) {
+    var m = rp && rp.metric;
+    if (m === 'category' || m === 'tag_category') return 'category';
+    if (m === 'tag_card') return 'card';
+    return 'tag';
+  }
+  function moveTagReport(groupId, reportId, dir) {
+    var cfg = tagReportsConfig();
+    var g = cfg.groups.filter(function (x) { return x.id === groupId; })[0];
+    if (!g) return false;
+    var tab = ui.tagReportTab || 'category';
+    var visible = (g.reports || []).filter(function (rp) { return tagReportTabOf(rp) === tab; });
+    var vi = -1;
+    for (var i = 0; i < visible.length; i++) { if (visible[i].id === reportId) { vi = i; break; } }
+    var vj = vi + dir;
+    if (vi < 0 || vj < 0 || vj >= visible.length) return false;
+    var aId = visible[vi].id, bId = visible[vj].id;
+    var ai = -1, bi = -1;
+    (g.reports || []).forEach(function (rp, idx) { if (rp.id === aId) ai = idx; if (rp.id === bId) bi = idx; });
+    if (ai < 0 || bi < 0) return false;
+    var tmp = g.reports[ai]; g.reports[ai] = g.reports[bi]; g.reports[bi] = tmp;
+    saveSettingsExtra();
+    persist();
+    return true;
+  }
+
   function viewTags() {
     var cfg = tagReportsConfig();
     var groups = cfg.groups.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
     var PERIOD_LABEL = { month: '이번 달', '3m': '최근 3개월', all: '전체' };
+    var tab = ui.tagReportTab || 'category';
     var h = '<div class="card">' +
-      '<div class="between wrap mb8"><h3>🏷️ 태그 리포트 <span class="muted small">' + esc(bookName(ui.bookId)) + '</span></h3>' +
-      '<button type="button" class="btn sm primary" data-action="tag-group-add">＋ 그룹 추가</button></div>' +
-      '<p class="note">그룹을 만들고 그 안에 리포트(항목 · 추이 · 카드별 · 분류별)를 추가·편집·삭제합니다. 설정은 ledger_settings.extra에 저장되며, extra 컬럼이 없는 v1 DB에서는 브라우저(localStorage)에 보관됩니다.</p>' +
+      '<div class="between wrap mb8"><h3>🏷️ 보고서 <span class="muted small">' + esc(bookName(ui.bookId)) + '</span></h3>' +
+      '<div class="row"><button type="button" class="btn sm' + (ui.tagReportEdit ? ' primary' : '') + '" data-action="tag-report-edit-toggle">' + (ui.tagReportEdit ? '순서 편집 중' : '순서 편집') + '</button>' +
+      '<button type="button" class="btn sm primary" data-action="tag-group-add">＋ 그룹 추가</button></div></div>' +
+      '<div class="report-tabbar"><div class="seg" role="tablist" aria-label="보고서 유형">' +
+        TAG_REPORT_TABS.map(function (t) {
+          return '<button type="button" class="' + (tab === t[0] ? 'active' : '') + '" role="tab" aria-selected="' + (tab === t[0] ? 'true' : 'false') + '" data-action="tag-report-tab" data-tab="' + t[0] + '">' + t[1] + '</button>';
+        }).join('') +
+      '</div></div>' +
+      '<p class="note">유형 탭에서 선택한 보고서만 봅니다. “순서 편집”으로 카드 순서를 바꾸고, 그룹 안에 리포트(항목 · 추이 · 카드별 · 분류별)를 추가·편집·삭제합니다. 설정은 ledger_settings.extra에 저장되며, extra 컬럼이 없는 v1 DB에서는 브라우저(localStorage)에 보관됩니다.</p>' +
     '</div>';
-    if (!groups.length) h += '<div class="card"><div class="empty">태그 리포트 그룹이 없어요. “＋ 그룹 추가”로 만들어 보세요.</div></div>';
+    if (!groups.length) h += '<div class="card"><div class="empty">보고서 그룹이 없어요. “＋ 그룹 추가”로 만들어 보세요.</div></div>';
     groups.forEach(function (g) {
-      var reports = (g.reports || []);
+      var allReports = (g.reports || []);
+      var reports = allReports.filter(function (rp) { return tagReportTabOf(rp) === tab; });
       h += '<div class="card tag-group-card" data-group-id="' + esc(g.id) + '">' +
         '<div class="tag-group-head">' +
           '<div class="tg-name">📁 ' + esc(g.name) + ' <span class="badge">' + reports.length + ' 리포트</span></div>' +
@@ -2990,8 +3002,8 @@
             '<button type="button" class="btn xs danger" data-action="tag-group-del" data-id="' + esc(g.id) + '">그룹 삭제</button>' +
           '</div>' +
         '</div>';
-      if (!reports.length) h += '<div class="empty">이 그룹에 리포트가 없어요.</div>';
-      reports.forEach(function (rp) {
+      if (!reports.length) h += '<div class="tag-report-empty-note">이 유형(' + esc((TAG_REPORT_TABS.filter(function (t) { return t[0] === tab; })[0] || ['', ''])[1]) + ')의 보고서가 없어요.</div>';
+      reports.forEach(function (rp, ri) {
         var list = tagReportList(rp);
         list._reportTags = (rp.tags || []).filter(Boolean);
         var body = '';
@@ -3008,6 +3020,10 @@
               ((rp.tags || []).length ? ' <span class="muted small">#' + esc(rp.tags.join(' #')) + '</span>' : '') +
             '</div>' +
             '<div class="row">' +
+              (ui.tagReportEdit ? '<span class="tr-order-tools">' +
+                '<button type="button" class="btn xs tag-report-move-btn" data-action="tag-report-up" data-group="' + esc(g.id) + '" data-id="' + esc(rp.id) + '"' + (ri === 0 ? ' disabled' : '') + ' aria-label="위로">↑</button>' +
+                '<button type="button" class="btn xs tag-report-move-btn" data-action="tag-report-down" data-group="' + esc(g.id) + '" data-id="' + esc(rp.id) + '"' + (ri === reports.length - 1 ? ' disabled' : '') + ' aria-label="아래로">↓</button>' +
+              '</span>' : '') +
               '<button type="button" class="btn xs" data-action="tag-report-edit" data-group="' + esc(g.id) + '" data-id="' + esc(rp.id) + '">편집</button>' +
               '<button type="button" class="btn xs danger" data-action="tag-report-del" data-group="' + esc(g.id) + '" data-id="' + esc(rp.id) + '">삭제</button>' +
             '</div>' +
@@ -3024,7 +3040,7 @@
     var g = groupId ? cfg.groups.filter(function (x) { return x.id === groupId; })[0] : null;
     openModal(
       '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
-        modalHead(g ? '태그 리포트 그룹 편집' : '태그 리포트 그룹 추가') +
+        modalHead(g ? '보고서 그룹 편집' : '보고서 그룹 추가') +
         '<form data-form="tag-group" data-id="' + (g ? esc(g.id) : '') + '">' +
           '<div class="field"><label>그룹 이름</label><input class="input" name="name" maxlength="40" required value="' + esc(g ? g.name : '') + '" placeholder="예: 항목 · 추이 · 카드별"></div>' +
           '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
@@ -3039,14 +3055,15 @@
     if (!g) return;
     var rp = reportId ? (g.reports || []).filter(function (x) { return x.id === reportId; })[0] : null;
     var tagOpts = allTags().map(function (tg) { return '<option value="' + esc(tg) + '"></option>'; }).join('');
+    var defMetric = ui.tagReportTab === 'category' ? 'category' : (ui.tagReportTab === 'card' ? 'tag_card' : 'tag_total');
     openModal(
       '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
-        modalHead(rp ? '태그 리포트 편집' : '태그 리포트 추가') +
+        modalHead(rp ? '보고서 편집' : '보고서 추가') +
         '<form data-form="tag-report" data-group="' + esc(groupId) + '" data-id="' + (rp ? esc(rp.id) : '') + '">' +
           '<div class="stack">' +
             '<div class="field"><label>리포트 이름</label><input class="input" name="name" maxlength="40" required value="' + esc(rp ? rp.name : '') + '" placeholder="예: 항목 / 추이 / 카드별 / 분류별"></div>' +
             '<div class="form-grid two">' +
-              '<div class="field"><label>지표</label><select class="select" name="metric">' + optionsHtml([['tag_total', '항목 — 태그 합계'], ['tag_trend', '추이 — 월별 변화'], ['tag_card', '카드별 — 카드 지출'], ['category', '분류별 — 대분류·소분류 집계']], rp ? rp.metric : 'tag_total') + '</select></div>' +
+              '<div class="field"><label>지표</label><select class="select" name="metric">' + optionsHtml([['tag_total', '항목 — 태그 합계'], ['tag_trend', '추이 — 월별 변화'], ['tag_card', '카드별 — 카드 지출'], ['category', '분류별 — 대분류·소분류 집계']], rp ? rp.metric : defMetric) + '</select></div>' +
               '<div class="field"><label>기간</label><select class="select" name="period">' + optionsHtml([['month', '이번 달'], ['3m', '최근 3개월'], ['all', '전체']], rp ? (rp.period || 'month') : 'month') + '</select></div>' +
             '</div>' +
             '<div class="field"><label>태그 필터 (쉼표 구분 · 비우면 전체 태그)</label><input class="input" name="tags" list="tagReportTagList" value="' + esc(rp && rp.tags ? rp.tags.join(', ') : '') + '" placeholder="예: 카페, 배달"><datalist id="tagReportTagList">' + tagOpts + '</datalist></div>' +
@@ -3396,7 +3413,7 @@
         modalHead('전체 메뉴') +
         '<div class="sheet-group-title">기록</div><div class="sheet-grid">' + btn('calendar', '📅', '달력') + btn('daily', '📋', '일일 내역') + btn('search', '🔎', '검색') + '</div>' +
         '<div class="sheet-group-title">자산과 계획</div><div class="sheet-grid">' + btn('assets', '🏦', '자산') + btn('cards', '💳', '카드') + btn('budgets', '🎯', '예산') + '</div>' +
-        '<div class="sheet-group-title">분석</div><div class="sheet-grid">' + btn('stats', '📊', '통계') + btn('tags', '🏷️', '태그 리포트') + '</div>' +
+        '<div class="sheet-group-title">분석</div><div class="sheet-grid">' + btn('stats', '📊', '통계') + btn('tags', '🏷️', '보고서') + '</div>' +
         '<div class="sheet-group-title">관리</div><div class="sheet-grid">' + btn('settings', '⚙️', '설정 · 관리') + '</div>' +
         '<p class="note mt12">설정 안에서 기준정보 · 분류·태그·자산·카드 · 고정 금액 · 문자 규칙 · Excel 백업을 관리합니다.</p>' +
       '</div></div>'
@@ -3452,12 +3469,14 @@
       (byParent[c.parent] = byParent[c.parent] || []).push(c);
     });
     var parents = Object.keys(byParent).sort(function (a, b) {
-      return (byParent[a][0].sortOrder || 0) - (byParent[b][0].sortOrder || 0) || a.localeCompare(b);
+      var ma = Math.min.apply(null, byParent[a].map(function (c) { return Number(c.sortOrder) || 0; }));
+      var mb = Math.min.apply(null, byParent[b].map(function (c) { return Number(c.sortOrder) || 0; }));
+      return ma - mb || a.localeCompare(b);
     });
     return parents.map(function (p) {
       return {
         key: p, label: p,
-        items: byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name); }).map(function (c) {
+        items: byParent[p].slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name); }).map(function (c) {
           return { key: c.id, value: c.id, name: c.name, group: p, kind: c.kind, emoji: PARENT_EMOJI[p] || '📌' };
         })
       };
@@ -3499,12 +3518,76 @@
     return txPicker.type === 'category' ? pickerCategoryGroups(kind) : pickerCardGroups();
   }
   function pickerFavKey(item) { return txPicker && txPicker.type === 'category' ? item.value : item.name; }
+  function pickerFormCategoryKind() {
+    if (!txPicker) return '';
+    var form = byId(txPicker.formId);
+    if (!form) return '';
+    var kin = form.querySelector('input[name="kind"]');
+    return kin ? kin.value : '';
+  }
+  function movePickerCategoryGroup(dir, groupKey) {
+    if (!txPicker || txPicker.type !== 'category') return false;
+    var groups = pickerCategoryGroups(pickerFormCategoryKind());
+    var keys = groups.map(function (g) { return g.key; });
+    var baseKey = groupKey || txPicker.group;
+    var idx = keys.indexOf(baseKey);
+    var swap = idx + dir;
+    if (idx < 0 || swap < 0 || swap >= keys.length) return false;
+    txPicker.group = baseKey;
+    var keyA = keys[idx], keyB = keys[swap];
+    var catsA = store.categories.filter(function (c) { return c.parent === keyA; }).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+    var catsB = store.categories.filter(function (c) { return c.parent === keyB; }).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+    var slots = catsA.concat(catsB).map(function (c) { return Number(c.sortOrder) || 0; }).sort(function (a, b) { return a - b; });
+    var first = dir === 1 ? catsB : catsA;
+    var second = dir === 1 ? catsA : catsB;
+    var ptr = 0;
+    first.forEach(function (c) { c.sortOrder = slots[ptr++]; });
+    second.forEach(function (c) { c.sortOrder = slots[ptr++]; });
+    persist();
+    return true;
+  }
+  function movePickerCategoryItem(catId, dir) {
+    if (!txPicker || txPicker.type !== 'category') return false;
+    var c = catById(catId);
+    if (!c) return false;
+    var sibs = store.categories.filter(function (x) { return x.parent === c.parent && x.active !== false; })
+      .sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name); });
+    var i = -1;
+    for (var k = 0; k < sibs.length; k++) { if (sibs[k].id === catId) { i = k; break; } }
+    var j = i + dir;
+    if (i < 0 || j < 0 || j >= sibs.length) return false;
+    var tmp = sibs[i]; sibs[i] = sibs[j]; sibs[j] = tmp;
+    var base = Math.min.apply(null, sibs.map(function (x) { return Number(x.sortOrder) || 0; }));
+    sibs.forEach(function (x, idx) { x.sortOrder = base + idx; });
+    persist();
+    return true;
+  }
+  function pickerCatAddFormHtml() {
+    var parents = [], minSort = {};
+    store.categories.forEach(function (c) {
+      if (c.active === false || c.kind === 'transfer') return;
+      if (parents.indexOf(c.parent) < 0) parents.push(c.parent);
+      var so = Number(c.sortOrder) || 0;
+      if (minSort[c.parent] == null || so < minSort[c.parent]) minSort[c.parent] = so;
+    });
+    parents.sort(function (a, b) { return (minSort[a] || 0) - (minSort[b] || 0) || a.localeCompare(b); });
+    return '<div class="picker-cat-add-form" id="pickerCatAddForm">' +
+      '<div class="field"><label>그룹 선택</label><select class="select" id="pickerCatAddGroup">' +
+        parents.map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + '</option>'; }).join('') +
+      '</select></div>' +
+      '<div class="field"><label>또는 새 그룹 이름</label><input type="text" class="input" id="pickerCatAddNewGroup" maxlength="40" placeholder="예: 반려동물" autocomplete="off"></div>' +
+      '<div class="field"><label>분류 이름</label><input type="text" class="input" id="pickerCatAddName" maxlength="40" placeholder="예: 사료·용품" autocomplete="off"></div>' +
+      '<div class="field"><label>구분</label><select class="select" id="pickerCatAddKind"><option value="expense">지출</option><option value="income">수입</option></select></div>' +
+      '<div class="row"><button type="button" class="btn sm" data-action="picker-cat-add-cancel">취소</button><button type="button" class="btn sm primary" data-action="picker-cat-add-save">저장</button></div>' +
+    '</div>';
+  }
   function openTxPicker(type, form) {
     if (!form) return;
+    if (document.activeElement && document.activeElement.blur) { try { document.activeElement.blur(); } catch (e) { /* ignore */ } }
     if (!form.id) form.id = 'txFormAuto';
     var selName = type === 'category' ? 'categoryId' : 'cardId';
     var sel = form.querySelector('select[name="' + selName + '"]');
-    txPicker = { type: type, formId: form.id, selected: sel ? sel.value : '', group: 'fav', edit: false };
+    txPicker = { type: type, formId: form.id, selected: sel ? sel.value : '', group: 'fav', edit: false, directOpen: false, directValue: '', catAddOpen: false };
     var ex = byId('txPickerBackdrop');
     if (ex) ex.remove();
     var wrap = document.createElement('div');
@@ -3530,25 +3613,46 @@
     var tabs = [{ key: 'fav', label: '즐겨찾기', items: favItems }].concat(groups);
     var cur = tabs.filter(function (g) { return g.key === txPicker.group; })[0] || tabs[0];
     txPicker.group = cur.key;
+    var groupKeys = groups.map(function (g) { return g.key; });
     var title = txPicker.type === 'category' ? '분류 선택' : '카드 선택';
     var h = '<div class="picker-head"><h2>' + title + '</h2><button type="button" class="modal-close" data-action="picker-close" aria-label="닫기">✕</button></div>';
+    if (txPicker.type === 'card' && txPicker.directOpen) {
+      h += '<div class="picker-direct-bar"><input type="text" class="input" id="pickerDirectInput" name="pickerDirectName" maxlength="40" placeholder="카드 이름 직접 입력" autocomplete="off" value="' + esc(txPicker.directValue || '') + '"><button type="button" class="btn sm primary" data-action="picker-direct-apply">확인</button></div>';
+    }
     h += '<div class="picker-body">';
     h += '<div class="picker-groups" role="tablist" aria-label="' + title + ' 그룹">';
     tabs.forEach(function (g) {
-      h += '<button type="button" class="picker-group-btn' + (g.key === cur.key ? ' active' : '') + '" role="tab" aria-selected="' + (g.key === cur.key ? 'true' : 'false') + '" data-action="picker-group" data-group="' + esc(g.key) + '">' + (g.key === 'fav' ? '⭐ ' : '') + esc(g.label) + '</button>';
+      var btnHtml = '<button type="button" class="picker-group-btn' + (g.key === cur.key ? ' active' : '') + '" role="tab" aria-selected="' + (g.key === cur.key ? 'true' : 'false') + '" data-action="picker-group" data-group="' + esc(g.key) + '">' + (g.key === 'fav' ? '⭐ ' : '') + esc(g.label) + '</button>';
+      var canMove = txPicker.edit && txPicker.type === 'category' && g.key !== 'fav';
+      if (canMove) {
+        var gi = groupKeys.indexOf(g.key);
+        h += '<div class="picker-group-item">' + btnHtml +
+          '<span class="picker-group-tools">' +
+            '<button type="button" class="picker-order-btn" data-action="picker-group-up" data-group="' + esc(g.key) + '"' + (gi <= 0 ? ' disabled' : '') + ' aria-label="그룹 위로">↑</button>' +
+            '<button type="button" class="picker-order-btn" data-action="picker-group-down" data-group="' + esc(g.key) + '"' + (gi < 0 || gi >= groups.length - 1 ? ' disabled' : '') + ' aria-label="그룹 아래로">↓</button>' +
+          '</span>' +
+        '</div>';
+      } else {
+        h += btnHtml;
+      }
     });
     h += '</div>';
     h += '<div class="picker-items-wrap">';
-    if (txPicker.edit) h += '<div class="picker-edit-hint">⭐ 를 눌러 즐겨찾기에 추가·해제하세요</div>';
+    if (txPicker.edit) h += '<div class="picker-edit-hint">' + (txPicker.type === 'category' ? '⭐ 즐겨찾기 · ↑↓ 로 그룹/분류 순서 변경' : '⭐ 를 눌러 즐겨찾기에 추가·해제하세요') + '</div>';
+    if (txPicker.edit && txPicker.type === 'category') {
+      h += '<button type="button" class="btn sm primary picker-cat-add-btn" data-action="picker-cat-add">＋ 분류 추가</button>';
+      if (txPicker.catAddOpen) h += pickerCatAddFormHtml();
+    }
     if (!cur.items.length) {
       h += '<div class="picker-empty">' + (cur.key === 'fav' ? '⭐ 북마크를 눌러 즐겨찾기에 추가해 보세요.' : '항목이 없습니다.') + '</div>';
     } else {
       h += '<div class="picker-grid">';
-      cur.items.forEach(function (it) {
+      cur.items.forEach(function (it, idxIt) {
         var fav = pickerFavHas(txPicker.type, pickerFavKey(it));
         var sel = txPicker.selected && txPicker.selected === it.value;
         var pill = txPicker.type === 'category' ? (it.kind === 'income' ? '수입' : '지출') : '카드';
         var nm = txPicker.type === 'category' ? (it.emoji + ' ' + it.name) : it.name;
+        var canItemMove = txPicker.edit && txPicker.type === 'category' && cur.key !== 'fav';
         h += '<div class="pick-card' + (sel ? ' sel' : '') + '" role="button" tabindex="0" data-action="picker-pick" data-value="' + esc(it.value) + '" aria-pressed="' + (sel ? 'true' : 'false') + '">' +
           '<div class="pick-card-top">' +
             '<button type="button" class="pick-star' + (fav ? ' on' : '') + '" data-action="picker-fav" data-key="' + esc(pickerFavKey(it)) + '" aria-label="즐겨찾기" aria-pressed="' + (fav ? 'true' : 'false') + '">' + (fav ? '★' : '☆') + '</button>' +
@@ -3556,13 +3660,17 @@
             '<span class="pick-pill">' + pill + '</span>' +
           '</div>' +
           '<div class="pick-card-name">' + esc(nm) + '</div>' +
+          (canItemMove ? '<div class="pick-order-tools">' +
+            '<button type="button" class="pick-order-btn" data-action="picker-item-up" data-id="' + esc(it.value) + '"' + (idxIt === 0 ? ' disabled' : '') + ' aria-label="분류 위로">↑</button>' +
+            '<button type="button" class="pick-order-btn" data-action="picker-item-down" data-id="' + esc(it.value) + '"' + (idxIt === cur.items.length - 1 ? ' disabled' : '') + ' aria-label="분류 아래로">↓</button>' +
+          '</div>' : '') +
         '</div>';
       });
       h += '</div>';
     }
     h += '</div></div>';
     h += '<div class="picker-foot">';
-    h += '<div class="row"><button type="button" class="btn sm" data-action="picker-edit">' + (txPicker.edit ? '편집 중' : '편집') + '</button>' + (txPicker.type === 'card' ? '<button type="button" class="btn sm" data-action="picker-direct">직접 입력</button>' : '') + '</div>';
+    h += '<div class="row"><button type="button" class="btn sm" data-action="picker-edit">' + (txPicker.edit ? '편집 중' : '편집') + '</button>' + (txPicker.type === 'card' ? '<button type="button" class="btn sm' + (txPicker.directOpen ? ' primary' : '') + '" data-action="picker-direct">직접 입력</button>' : '') + '</div>';
     h += '<button type="button" class="btn primary picker-done" data-action="picker-done"' + (txPicker.selected ? '' : ' disabled') + '>선택 완료</button>';
     h += '</div>';
     el.innerHTML = h;
@@ -3578,6 +3686,19 @@
         var c = catSel && catSel.value ? catById(catSel.value) : null;
         lbl.textContent = c ? ((PARENT_EMOJI[c.parent] || '📌') + ' ' + c.parent + ' · ' + c.name) : '분류 선택';
       }
+    }
+    var cardBtn = form.querySelector('.tx-pick-field[data-picker="card"]');
+    if (cardBtn) {
+      var cardSel = form.querySelector('select[name="cardId"]');
+      var cardNm = form.querySelector('input[name="cardName"]');
+      var clbl = cardBtn.querySelector('.tx-pick-label');
+      var cName = '';
+      if (cardNm && cardNm.value) cName = String(cardNm.value).trim();
+      else if (cardSel && cardSel.value) {
+        if (cardSel.value.indexOf('newcard:') === 0) cName = cardSel.value.slice(8);
+        else { var cObj = cardById(cardSel.value); cName = cObj ? cObj.name : ''; }
+      }
+      if (clbl) clbl.textContent = cName || '카드 선택';
     }
     var bookSel = form.querySelector('select[name="bookId"]');
     if (bookSel) {
@@ -3613,7 +3734,10 @@
       var ksel = form.querySelector('select[name="cardId"]');
       var nmInput = form.querySelector('input[name="cardName"]');
       var pickName = '';
-      if (val && val.indexOf('newcard:') === 0) {
+      var directOnly = !!(val && val.indexOf('direct:') === 0);
+      if (directOnly) {
+        pickName = val.slice(7);
+      } else if (val && val.indexOf('newcard:') === 0) {
         pickName = val.slice(8);
         if (ksel && !ksel.querySelector('option[value="' + val.replace(/"/g, '\\"') + '"]')) {
           var opt = document.createElement('option'); opt.value = val; opt.textContent = pickName; ksel.appendChild(opt);
@@ -3622,7 +3746,7 @@
         var cc = cardById(val);
         pickName = cc ? cc.name : val;
       }
-      if (ksel) ksel.value = val;
+      if (ksel) ksel.value = directOnly ? '' : val;
       if (nmInput) nmInput.value = pickName;
     }
     if (form.id === 'txEntryForm' && txEntry) txEntry.extraTouched = true;
@@ -3763,7 +3887,8 @@
         '<div class="form-grid two tx-datetime mt8">' +
           '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml(t ? t.assetId : '', '자산 없음') + '</select></div>' +
           '<div class="field field-card"><label>카드</label>' +
-            '<div class="tx-card-combo"><input type="text" class="input tx-card-text" name="cardName" maxlength="40" placeholder="카드 선택 · 직접 입력" autocomplete="off" value="' + esc(cardText) + '"><button type="button" class="tx-card-pick" data-action="open-picker" data-picker="card" aria-label="카드 목록에서 선택">▾</button></div>' +
+            '<button type="button" class="tx-pick-field tx-card-pickfield" data-action="open-picker" data-picker="card" aria-label="카드 선택"><span class="tx-pick-label">' + esc(cardText || '카드 선택') + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
+            '<input type="hidden" name="cardName" value="' + esc(cardText) + '">' +
             '<select class="select native-hidden" name="cardId" aria-hidden="true" tabindex="-1">' + cardOptionsHtml(t ? t.cardId : '') + '</select>' +
           '</div>' +
         '</div>' +
@@ -4023,7 +4148,8 @@
             '<div class="entry-two">' +
               '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml('', '자산 없음') + '</select></div>' +
               '<div class="field entry-field-card"><label>카드</label>' +
-                '<div class="tx-card-combo"><input type="text" class="input tx-card-text" name="cardName" maxlength="40" placeholder="카드 선택 · 직접 입력" autocomplete="off"><button type="button" class="tx-card-pick" data-action="open-picker" data-picker="card" aria-label="카드 목록에서 선택">▾</button></div>' +
+                '<button type="button" class="tx-pick-field tx-card-pickfield" data-action="open-picker" data-picker="card" aria-label="카드 선택"><span class="tx-pick-label">카드 선택</span><span class="chev" aria-hidden="true">⌄</span></button>' +
+                '<input type="hidden" name="cardName" value="">' +
                 '<select class="select native-hidden" name="cardId" aria-hidden="true" tabindex="-1">' + cardOptionsHtml('') + '</select></div>' +
             '</div>' +
             '<div class="field entry-field-transfer hide"><label>이체 도착 계좌</label><select class="select" name="toAssetId">' + assetOptionsHtml('', '도착 계좌 선택') + '</select></div>' +
@@ -5969,6 +6095,7 @@
         break;
       // ---- 분류·카드 2단 선택 팝업 ----
       case 'open-picker': {
+        if (document.activeElement && document.activeElement.blur) { try { document.activeElement.blur(); } catch (e) { /* ignore */ } }
         var pf = el.closest('form');
         if (pf) openTxPicker(el.dataset.picker === 'card' ? 'card' : 'category', pf);
         break;
@@ -5979,7 +6106,7 @@
         break;
       }
       case 'picker-group':
-        if (txPicker) { txPicker.group = el.dataset.group || 'fav'; txPicker.edit = false; renderTxPicker(); }
+        if (txPicker) { txPicker.group = el.dataset.group || 'fav'; txPicker.catAddOpen = false; txPicker.directOpen = false; renderTxPicker(); }
         break;
       case 'picker-pick':
         if (txPicker) { txPicker.selected = el.dataset.value || ''; renderTxPicker(); }
@@ -5988,13 +6115,80 @@
         if (txPicker) { togglePickerFav(txPicker.type, el.dataset.key || ''); renderTxPicker(); }
         break;
       case 'picker-edit':
-        if (txPicker) { txPicker.edit = !txPicker.edit; renderTxPicker(); }
+        if (txPicker) { txPicker.edit = !txPicker.edit; if (!txPicker.edit) txPicker.catAddOpen = false; renderTxPicker(); }
         break;
+      case 'picker-group-up':
+        if (movePickerCategoryGroup(-1, el.dataset.group || '')) { renderTxPicker(); toast('분류 그룹 순서를 변경했습니다', 'ok'); }
+        break;
+      case 'picker-group-down':
+        if (movePickerCategoryGroup(1, el.dataset.group || '')) { renderTxPicker(); toast('분류 그룹 순서를 변경했습니다', 'ok'); }
+        break;
+      case 'picker-item-up':
+        if (movePickerCategoryItem(el.dataset.id || '', -1)) renderTxPicker();
+        break;
+      case 'picker-item-down':
+        if (movePickerCategoryItem(el.dataset.id || '', 1)) renderTxPicker();
+        break;
+      case 'picker-cat-add':
+        if (txPicker) { txPicker.catAddOpen = !txPicker.catAddOpen; renderTxPicker(); }
+        break;
+      case 'picker-cat-add-cancel':
+        if (txPicker) { txPicker.catAddOpen = false; renderTxPicker(); }
+        break;
+      case 'picker-cat-add-save': {
+        if (!txPicker || txPicker.type !== 'category') break;
+        var pgSel = byId('pickerCatAddGroup');
+        var pgNew = byId('pickerCatAddNewGroup');
+        var pName = byId('pickerCatAddName');
+        var pKind = byId('pickerCatAddKind');
+        var newParent = pgNew ? String(pgNew.value || '').trim() : '';
+        var parentName = newParent || (pgSel ? String(pgSel.value || '').trim() : '');
+        var catNameNew = pName ? String(pName.value || '').trim() : '';
+        var catKindNew = pKind ? String(pKind.value || 'expense') : 'expense';
+        if (!parentName || !catNameNew) { toast('그룹과 분류 이름을 입력해 주세요', 'err'); break; }
+        if (store.categories.some(function (c) { return c.parent === parentName && c.name === catNameNew; })) { toast('같은 이름의 분류가 이미 있습니다', 'err'); break; }
+        var maxSortC = store.categories.reduce(function (m, c) { return Math.max(m, Number(c.sortOrder) || 0); }, 0);
+        var newCat = { id: uid('cat'), bookId: null, parent: parentName, name: catNameNew, kind: catKindNew, savings: false, sortOrder: maxSortC + 10, active: true };
+        store.categories.push(newCat);
+        var txf = byId(txPicker.formId);
+        if (txf) {
+          var cselAdd = txf.querySelector('select[name="categoryId"]');
+          if (cselAdd) {
+            var optAdd = document.createElement('option');
+            optAdd.value = newCat.id; optAdd.textContent = newCat.name; optAdd.setAttribute('data-kind', newCat.kind);
+            cselAdd.appendChild(optAdd);
+          }
+        }
+        persist();
+        txPicker.catAddOpen = false;
+        txPicker.group = parentName;
+        txPicker.selected = newCat.id;
+        renderTxPicker();
+        toast('분류 “' + parentName + ' · ' + catNameNew + '”를 추가했습니다', 'ok');
+        break;
+      }
       case 'picker-direct': {
-        var pform = txPicker ? byId(txPicker.formId) : null;
+        if (!txPicker || txPicker.type !== 'card') break;
+        if (document.activeElement && document.activeElement.blur) { try { document.activeElement.blur(); } catch (e) { /* ignore */ } }
+        txPicker.directOpen = !txPicker.directOpen;
+        txPicker.directValue = '';
+        renderTxPicker();
+        if (txPicker.directOpen) {
+          var dinp0 = byId('pickerDirectInput');
+          if (dinp0) setTimeout(function () { try { dinp0.focus(); } catch (e) { /* ignore */ } }, 30);
+        }
+        break;
+      }
+      case 'picker-direct-apply': {
+        if (!txPicker || txPicker.type !== 'card') break;
+        var dinp1 = byId('pickerDirectInput');
+        var directNm = dinp1 ? String(dinp1.value || '').trim() : '';
+        if (!directNm) { toast('카드 이름을 입력해 주세요', 'err'); break; }
+        var foundCard = findCardByName(directNm);
+        txPicker.selected = foundCard ? foundCard.id : ('direct:' + directNm);
+        txPicker.directOpen = false;
+        applyPickerSelection();
         closeTxPicker();
-        var cinp = pform ? pform.querySelector('input[name="cardName"]') : null;
-        if (cinp) { try { cinp.focus(); } catch (e) {} }
         break;
       }
       case 'picker-done':
@@ -6153,6 +6347,10 @@
       }
       case 'stats-drill-clear': ui.statsDrill = null; renderApp(); break;
       case 'tag-period': ui.tagPeriod = el.dataset.period; renderApp(); break;
+      case 'tag-report-tab': ui.tagReportTab = el.dataset.tab || 'category'; renderApp(); break;
+      case 'tag-report-edit-toggle': ui.tagReportEdit = !ui.tagReportEdit; renderApp(); break;
+      case 'tag-report-up': if (moveTagReport(el.dataset.group, el.dataset.id, -1)) { renderApp(); toast('보고서 순서를 변경했습니다', 'ok'); } break;
+      case 'tag-report-down': if (moveTagReport(el.dataset.group, el.dataset.id, 1)) { renderApp(); toast('보고서 순서를 변경했습니다', 'ok'); } break;
       case 'tag-search': {
         ui.search = { from: '', to: '', q: '', category: '', tag: el.dataset.tag, min: '', max: '', scope: 'book' };
         navigate('search');
@@ -6169,10 +6367,10 @@
         var gidDel = el.dataset.id;
         var ggDel = tagReportsConfig().groups.filter(function (x) { return x.id === gidDel; })[0];
         if (!ggDel) break;
-        confirmDialog('태그 리포트 그룹 삭제', '<b>' + esc(ggDel.name) + '</b> 그룹과 그 안의 리포트 ' + (ggDel.reports || []).length + '개를 삭제할까요?', '삭제', function () {
+        confirmDialog('보고서 그룹 삭제', '<b>' + esc(ggDel.name) + '</b> 그룹과 그 안의 리포트 ' + (ggDel.reports || []).length + '개를 삭제할까요?', '삭제', function () {
           var cfgD = tagReportsConfig();
           cfgD.groups = cfgD.groups.filter(function (x) { return x.id !== gidDel; });
-          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('태그 리포트 그룹을 삭제했습니다', 'ok');
+          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('보고서 그룹을 삭제했습니다', 'ok');
         }, true);
         break;
       }
@@ -6180,11 +6378,11 @@
       case 'tag-report-edit': openTagReportModal(el.dataset.group, el.dataset.id); break;
       case 'tag-report-del': {
         var rgDel = el.dataset.group, rpDel = el.dataset.id;
-        confirmDialog('태그 리포트 삭제', '이 리포트를 삭제할까요?', '삭제', function () {
+        confirmDialog('보고서 삭제', '이 리포트를 삭제할까요?', '삭제', function () {
           var cfgR = tagReportsConfig();
           var gR = cfgR.groups.filter(function (x) { return x.id === rgDel; })[0];
           if (gR) gR.reports = (gR.reports || []).filter(function (x) { return x.id !== rpDel; });
-          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('태그 리포트를 삭제했습니다', 'ok');
+          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('보고서를 삭제했습니다', 'ok');
         }, true);
         break;
       }
@@ -6718,7 +6916,7 @@
         cfgG.groups.push({ id: uid('tg'), name: gName, order: maxOrd + 1, reports: [] });
       }
       saveSettingsExtra(); persist(); closeModal(); renderApp();
-      toast(gid0 ? '그룹을 수정했습니다' : '태그 리포트 그룹을 추가했습니다', 'ok');
+      toast(gid0 ? '그룹을 수정했습니다' : '보고서 그룹을 추가했습니다', 'ok');
       return;
     }
     if (kind === 'tag-report') {
@@ -6744,7 +6942,7 @@
         grp.reports.push(objR);
       }
       saveSettingsExtra(); persist(); closeModal(); renderApp();
-      toast(rpId ? '리포트를 수정했습니다' : '태그 리포트를 추가했습니다', 'ok');
+      toast(rpId ? '리포트를 수정했습니다' : '보고서를 추가했습니다', 'ok');
       return;
     }
     if (kind === 'tag-add') {
@@ -6824,7 +7022,6 @@
       }
       // 금액 입력칸 탭 → 수정 모달 커스텀 계산기 / 카드 입력칸 탭 → 2단 팝업
       if (tEl && tEl.matches && tEl.matches('.tx-amount-input')) { openTxEditCalc(); return; }
-      if (tEl && tEl.matches && tEl.matches('.tx-card-text')) { var cform = tEl.closest('form'); if (cform) openTxPicker('card', cform); return; }
       var el = ev.target.closest ? ev.target.closest('[data-action]') : null;
       if (!el) return;
       var action = el.getAttribute('data-action');
@@ -6956,8 +7153,11 @@
         if (byId('txPickerBackdrop')) closeTxPicker();
         else if (byId('modalRoot').innerHTML) closeModal();
       }
-      if (ev.target && ev.target.matches && ev.target.matches('.tx-card-text') && txPicker && txPicker.type === 'card') {
-        closeTxPicker();
+      if (ev.key === 'Enter' && ev.target && ev.target.id === 'pickerDirectInput') {
+        ev.preventDefault();
+        var applyBtn = document.querySelector('#txPickerModal [data-action="picker-direct-apply"]');
+        if (applyBtn) applyBtn.click();
+        return;
       }
       if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.matches && ev.target.matches('.tx-item[data-action], .pick-card[data-action]')) {
         ev.preventDefault();
@@ -7055,6 +7255,50 @@
       if (Date.now() < calSwipeBlockClickUntil && ev.target.closest && ev.target.closest('.cal-card')) {
         ev.preventDefault(); ev.stopPropagation();
       }
+    }, true);
+
+    // ---- 더보기 하위 화면 오른쪽 스와이프 → ‹ 더보기 (뒤로 가기) ----
+    var backSwipe = null;
+    var backSwipeBlockClickUntil = 0;
+    function settingsSubOpen() { return ui.view === 'settings' && !!ui.settingsTab && ui.settingsTab !== 'menu'; }
+    document.addEventListener('pointerdown', function (ev) {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (!settingsSubOpen()) return;
+      var t = ev.target;
+      if (t && t.closest && t.closest('input, select, textarea, [contenteditable="true"], .table-wrap, .preview-scroll, .tabs, .subtabs, .sum-items, .cal-card, .modal-backdrop, #modalRoot, .picker-backdrop, .bottom-nav')) return;
+      backSwipe = { startX: ev.clientX, startY: ev.clientY, dx: 0, dy: 0, dragging: false, pointerId: ev.pointerId };
+    });
+    document.addEventListener('pointermove', function (ev) {
+      if (!backSwipe || ev.pointerId !== backSwipe.pointerId) return;
+      var dx = ev.clientX - backSwipe.startX;
+      var dy = ev.clientY - backSwipe.startY;
+      if (!backSwipe.dragging) {
+        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 10) { backSwipe = null; return; }
+        if (dx < -12 && Math.abs(dx) > Math.abs(dy)) { backSwipe = null; return; }
+        if (dx < 12 || dx < Math.abs(dy) * 1.2) return;
+        backSwipe.dragging = true;
+      }
+      backSwipe.dx = dx; backSwipe.dy = dy;
+    }, { passive: true });
+    function finishBackSwipe(ev) {
+      if (!backSwipe) return;
+      var bs = backSwipe;
+      if (ev && ev.pointerId != null && ev.pointerId !== bs.pointerId) return;
+      backSwipe = null;
+      if (!bs.dragging) return;
+      if (!settingsSubOpen()) return;
+      if (bs.dx >= 48 && bs.dx > Math.abs(bs.dy) * 1.4) {
+        backSwipeBlockClickUntil = Date.now() + 280;
+        ui.settingsTab = '';
+        renderApp();
+        window.scrollTo(0, 0);
+        toast('더보기로 돌아왔습니다', 'ok');
+      }
+    }
+    document.addEventListener('pointerup', finishBackSwipe);
+    document.addEventListener('pointercancel', function () { backSwipe = null; });
+    document.addEventListener('click', function (ev) {
+      if (Date.now() < backSwipeBlockClickUntil) { ev.preventDefault(); ev.stopPropagation(); }
     }, true);
 
     var editPull = null;

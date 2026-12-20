@@ -807,6 +807,54 @@ ul{margin:0;padding:0}
 @media (max-width:1023px){
   input, select, textarea, .input, .select, .textarea { font-size:16px !important; }
 }
+
+/* ============================== 실기기 피드백 8종 ============================== */
+/* 5) 상단 줄 고정 (모바일 포함) · html/body 배경 #ffffff · overflow-x:clip 으로 sticky 차단 방지 */
+html, body{background:#ffffff}
+body{overflow-x:clip}
+.topbar{position:sticky !important;top:0 !important;z-index:30 !important;background:#ffffff !important;border-bottom:1px solid var(--line) !important;padding-top:calc(10px + env(safe-area-inset-top, 0px)) !important;padding-bottom:8px !important}
+
+/* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 */
+input[type="date"], input[type="time"]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+.tx-datetime .field, .entry-two .field{min-width:0}
+.entry-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+
+/* 1) 카드 선택 팝업 — 직접 입력은 팝업 안에서만 */
+.picker-direct-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--surface-2);flex:none}
+.picker-direct-bar .input{flex:1;min-width:0;padding:7px 9px;font-size:13px}
+
+/* 3) 분류 선택 편집 모드 — 그룹/항목 순서 · 분류 추가 */
+.picker-group-item{display:flex;align-items:stretch;gap:2px;min-width:0;flex:0 0 auto}
+.picker-group-item .picker-group-btn{flex:1 1 auto;min-width:0}
+.picker-group-tools{display:flex;flex-direction:column;gap:2px;flex:none;padding:2px 0}
+.picker-order-btn{width:18px;height:16px;border-radius:5px;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);font-size:9px;font-weight:800;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.picker-order-btn:disabled{opacity:.3}
+.pick-order-tools{display:flex;gap:3px;margin-top:2px}
+.pick-order-btn{flex:1;height:24px;border-radius:7px;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);font-size:11px;font-weight:800;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.pick-order-btn:disabled{opacity:.3}
+.picker-cat-add-btn{width:100%;margin-bottom:8px}
+.picker-cat-add-form{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);margin-bottom:10px;min-width:0}
+.picker-cat-add-form .field>label{font-size:10px}
+.picker-cat-add-form .input,.picker-cat-add-form .select{padding:7px 8px;font-size:13px}
+
+/* 4) 보고서 상단 유형 탭 · 순서 편집 */
+.report-tabbar{display:flex;align-items:center;gap:6px;margin-bottom:6px;min-width:0}
+.report-tabbar .seg{flex:1;min-width:0}
+.tag-report-head .tr-order-tools{display:flex;gap:3px;flex:none}
+.tag-report-move-btn{width:28px;padding:4px 0;text-align:center}
+.tag-report-empty-note{font-size:11.5px;color:var(--muted);font-weight:600;padding:8px 2px 4px}
+
+/* 8) 통계 상단 필터 컴팩트 (2~3줄) */
+.stats-top-card{padding:10px 11px}
+.stats-top-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;flex-wrap:nowrap}
+.stats-head-row .month-nav{display:inline-flex;align-items:center;gap:2px;flex:none}
+.stats-head-row .stats-month-lbl{font-size:13.5px;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
+.stats-head-row .stats-book-note{font-size:10.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stats-toolbar.compact{display:flex;flex-direction:column;gap:5px;margin-top:6px;margin-bottom:0;min-width:0}
+.stats-toolbar.compact .stats-row{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:nowrap}
+.stats-toolbar.compact .seg{width:auto;flex:none;min-width:0;padding:2px;border-radius:10px;gap:2px}
+.stats-toolbar.compact .seg button{flex:none;padding:4px 6px;font-size:11px;border-radius:8px;line-height:1.25;overflow:visible;text-overflow:clip}
+.stats-toolbar.compact .stats-row .seg button{white-space:nowrap}
 </style>
 </head>
 <body>
