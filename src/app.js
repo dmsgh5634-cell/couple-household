@@ -3799,18 +3799,20 @@
       var postedThisMonth = store.transactions.some(function (t) { return t.recurringRuleId === r.id && t.date.slice(0, 7) === ui.month; });
       var dupThisMonth = !postedThisMonth && !!recurringDupReason(r, ui.month);
       h += '<div class="settings-row rec-row" data-rec-id="' + esc(r.id) + '" data-auto-post="' + (r.autoPost ? '1' : '0') + '" data-active="' + (r.active ? '1' : '0') + '">' +
-        '<div class="sr-main"><div class="sr-title">' + esc(r.name) + ' <span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? ' <span class="badge accent">자동 반영</span>' : '') + (!r.active ? ' <span class="badge">중지</span>' : '') + (postedThisMonth ? ' <span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? ' <span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
+        '<div class="sr-main"><div class="sr-title"><span class="rec-name">' + esc(r.name) + '</span>' + '<span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? '<span class="badge accent">자동 반영</span>' : '') + (!r.active ? '<span class="badge">중지</span>' : '') + (postedThisMonth ? '<span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? '<span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
         '<div class="sr-sub">' + esc(bookName(r.bookId)) + ' · 매월 ' + r.dayOfMonth + '일 · ' + fmtWon(r.amount) + ' · ' + esc(c ? c.parent + ' · ' + c.name : '분류 없음') + (card ? ' · ' + card.name : asset ? ' · ' + asset.name : '') + '</div></div>' +
-        '<div class="sr-actions">' +
-          (postedThisMonth
-            ? '<button type="button" class="btn xs" data-action="rec-unpost" data-id="' + esc(r.id) + '">반영 취소</button>'
-            : '<button type="button" class="btn xs primary" data-action="rec-post" data-id="' + esc(r.id) + '">이번 달 반영</button>') +
-          '<button type="button" class="icon-btn" data-action="rec-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
-          '<button type="button" class="icon-btn" data-action="rec-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
-        '</div>' +
-        '<div class="rec-toggle-bar">' +
-          '<button type="button" class="btn xs rec-toggle-btn' + (r.autoPost ? ' primary' : '') + '" data-action="rec-toggle-auto" data-id="' + esc(r.id) + '" aria-pressed="' + (r.autoPost ? 'true' : 'false') + '">자동 반영 ' + (r.autoPost ? '켜짐' : '꺼짐') + '</button>' +
-          '<button type="button" class="btn xs rec-toggle-btn' + (r.active ? ' primary' : '') + '" data-action="rec-toggle" data-id="' + esc(r.id) + '" aria-pressed="' + (r.active ? 'true' : 'false') + '">' + (r.active ? '사용 중 (중지하기)' : '중지됨 (재개하기)') + '</button>' +
+        '<div class="rec-bottom">' +
+          '<div class="rec-toggle-bar">' +
+            '<button type="button" class="btn xs rec-toggle-btn' + (r.autoPost ? ' primary' : '') + '" data-action="rec-toggle-auto" data-id="' + esc(r.id) + '" aria-pressed="' + (r.autoPost ? 'true' : 'false') + '">자동 반영 ' + (r.autoPost ? '켜짐' : '꺼짐') + '</button>' +
+            '<button type="button" class="btn xs rec-toggle-btn' + (r.active ? ' primary' : '') + '" data-action="rec-toggle" data-id="' + esc(r.id) + '" aria-pressed="' + (r.active ? 'true' : 'false') + '" title="' + (r.active ? '누르면 이 규칙을 중지합니다' : '누르면 이 규칙을 다시 사용합니다') + '">' + (r.active ? '사용 중' : '중지됨') + '</button>' +
+          '</div>' +
+          '<div class="sr-actions">' +
+            (postedThisMonth
+              ? '<button type="button" class="btn xs" data-action="rec-unpost" data-id="' + esc(r.id) + '">반영 취소</button>'
+              : '<button type="button" class="btn xs primary" data-action="rec-post" data-id="' + esc(r.id) + '">이번 달 반영</button>') +
+            '<button type="button" class="icon-btn" data-action="rec-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
+            '<button type="button" class="icon-btn" data-action="rec-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
+          '</div>' +
         '</div></div>';
     });
     h += '</div></div>';

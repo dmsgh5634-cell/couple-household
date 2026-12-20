@@ -284,10 +284,15 @@ ul{margin:0;padding:0}
 .settings-row .sr-title{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .settings-row .sr-sub{font-size:11.5px;color:var(--ink-2);margin-top:1px;word-break:break-word}
 .settings-row .sr-actions{display:flex;align-items:center;gap:4px;flex:none}
-.settings-row.rec-row{align-items:flex-start;flex-wrap:wrap;row-gap:6px}
-.settings-row.rec-row .sr-main{flex:1 1 auto}
-.settings-row.rec-row .sr-actions{margin-top:2px}
-.rec-toggle-bar{display:flex;flex-wrap:wrap;gap:4px;flex:1 1 100%}
+/* 고정 금액 카드 — 규칙명 길이와 무관하게 3줄 고정: 1줄 제목+배지 / 2줄 메타 / 3줄 하단 액션(왼쪽 토글 · 오른쪽 버튼) */
+.settings-row.rec-row{display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;gap:5px}
+.settings-row.rec-row .sr-main{flex:none;width:100%;min-width:0}
+.settings-row.rec-row .sr-title{display:flex;align-items:center;gap:4px;min-width:0;white-space:normal;overflow:visible;text-overflow:clip}
+.settings-row.rec-row .sr-title .rec-name{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-row.rec-row .sr-title .badge{flex:none}
+.rec-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;min-width:0;width:100%}
+.rec-toggle-bar{display:flex;align-items:center;flex-wrap:nowrap;gap:4px;min-width:0}
+.settings-row.rec-row .rec-bottom .sr-actions{margin-left:auto;margin-top:0}
 .rec-toggle-btn{white-space:nowrap}
 .rec-head-actions{gap:6px;justify-content:flex-end}
 .master-list{display:flex;flex-direction:column}

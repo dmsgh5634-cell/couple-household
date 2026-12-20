@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **고정 금액 규칙 카드 3줄 레이아웃 정렬**(짧은/긴 규칙명 카드 액션 버튼 x/y 일치 · 줄 구조 · 겹침 0 · 가로 넘침 0) · **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,11 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (12차 — 고정 금액 규칙 카드 3줄 레이아웃 정렬, 2026-12-20)
+- **`더보기 → 고정 금액 관리` 규칙 카드 3줄 고정**: 규칙명 길이와 무관하게 모든 카드가 같은 줄 구조로 정렬됩니다. **1줄** 규칙명 + 배지(`지출`/`수입`, `자동 반영`, `중지`, `이번 달 반영됨`, `동일 내역 있음`) · **2줄** 메타(`가계부명 · 매월 N일 · 금액 · 분류 · 자산/카드`) · **3줄** 하단 액션 줄(왼쪽 `자동 반영 켜짐/꺼짐` · `사용 중/중지됨` 토글, 오른쪽 `반영 취소`/`이번 달 반영` · `✏️` · `🗑️` 버튼).
+- **오른쪽 정렬 · 좁은 화면 대응**: 하단 액션 버튼 묶음은 카드 오른쪽 끝에 항상 같은 x/y 위치로 맞춰지고, 390px 모바일 폭에서도 어떤 규칙명이 와도 겹침·가로 넘침 없이 한 줄에 배치됩니다. 아주 긴 규칙명은 제목 줄을 유지한 채 말줄임(`…`) 처리되고 배지는 모두 표시됩니다. 토글 라벨은 `사용 중` / `중지됨`으로 간결하게 정리했습니다(누르면 중지/재개).
+- **배포 메모**: `src/app.js` · `src/index.template.html` → `index.html` 재빌드만 수행했습니다. `sms-ingest` Edge Function·`schema.sql` 무변경, DB 쓰기 없음.
 
 ## 앱 기능 (11차 — 은호·소이 미정산 / 정산 완료 합산 표시, 2026-12-20)
 - **노출 범위**: `은호` · `소이` 개인 가계부를 보고 있을 때만 표시하고 `소은가게부` · `고정지출` 화면은 기존 그대로 유지합니다. 기존 정산 완료 체크박스 대상 판별(`BOOK_EUNHO` · `BOOK_SOI`)과 같은 기준입니다.

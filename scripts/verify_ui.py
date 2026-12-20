@@ -24,7 +24,9 @@
      중복 방지 2종(recurring_rule_id 중복 / 같은 book·월·amount·정규화 merchant 중복) ·
      더보기 → 고정 금액 관리 auto_post/is_active 토글 · '이번 달 고정지출 반영' 버튼/토스트 ·
      mock POST /rest/v1/ledger_transactions(source='recurring', recurring_rule_id) + 재로드 중복 미발생 ·
-     source='recurring' 거래에 '고정' 배지 미표시(ae70999 유지)
+     source='recurring' 거래에 '고정' 배지 미표시(ae70999 유지) ·
+     규칙 카드 3줄 레이아웃(1줄 제목+배지 / 2줄 메타 / 3줄 하단 액션) 정렬 — 짧은(2글자)·긴(10~21글자) 규칙명
+     카드의 반영·✏️·🗑️ 버튼 x/y 좌표·오른쪽 정렬·줄 구조 일관성·겹침 0·가로 넘침 0 (390px/1280px)
   6) 은호·소이 개인 가계부 미정산 / 정산 완료 합산 표시(데모 + Supabase mock):
      소은가게부·고정지출에서는 숨김 · 은호·소이 달력·일일 탭 월 요약 바로 아래 한 줄(미정산 N건 · 00,000원 / 정산 완료 N건 · 00,000원) ·
      월 전환 시 해당 월 기준 재계산 · 달력 하단·일일 탭·수정 모달 정산 체크 토글 즉시 갱신 ·
@@ -3926,6 +3928,177 @@ def run_recurring_demo(browser, name, width, height):
     r.check("이번 달(반영일 31일 미도래)에는 말일 보정 규칙이 생성되지 않음", len(br["clamp"]) == 0)
     page.click('.mn-label'); page.wait_for_timeout(400)
     r.check("월 전환 후 다시 이번 달 복귀 · 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 7) 고정 금액 카드 3줄 레이아웃 정렬 — 규칙명 길이(2글자 ~ 20자+)와 무관하게 모든 카드가 같은 줄 구조:
+    #    1줄 규칙명+배지 / 2줄 메타 / 3줄 하단 액션(왼쪽 토글 · 오른쪽 반영·수정·삭제 버튼, 오른쪽 정렬)
+    next_mk = _add_months(cur_mk, 1)
+    page.evaluate("""(args) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const cat = s.categories.find(c => c.kind === 'expense' && c.name === '적금') || s.categories.find(c => c.kind === 'expense');
+      const asset = s.assets.find(a => a.id === 'as_2') || s.assets[0];
+      const base = {bookId: args.BOOK_FIXED, kind: 'expense', categoryId: cat.id, assetId: asset.id, toAssetId: null, cardId: null,
+                    intervalMonths: 1, endMonth: null, tags: [], memo: '', active: true, autoPost: false};
+      const mk = (id, o) => Object.assign({}, base, {id: 'qa_' + id}, o);
+      s.recurring = s.recurring.filter(x => !/^qa_lay_/.test(String(x.id)));
+      s.transactions = s.transactions.filter(t => !/^qa_lay_tx/.test(String(t.id)));
+      const txBase = {bookId: args.BOOK_FIXED, time: '08:00', kind: 'expense', categoryId: cat.id, assetId: asset.id,
+                      toAssetId: null, cardId: null, memo: '', tags: [], instant: false, settlementStatus: 'none',
+                      settledDate: null, ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString()};
+      s.recurring = s.recurring.concat([
+        mk('lay_short_posted', {name: '월세', amount: 610000, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: true}),
+        mk('lay_short_plain', {name: '통신비', amount: 55000, dayOfMonth: 10, startMonth: args.cur + '-01'}),
+        mk('lay_long_posted', {name: '자동차보험료장기할부', amount: 62000, dayOfMonth: 20, startMonth: args.cur + '-01', autoPost: true}),
+        mk('lay_long_plain', {name: '아파트관리비자동이체', amount: 180000, dayOfMonth: 1, startMonth: args.next + '-01', autoPost: true}),
+        mk('lay_long_inactive', {name: '실손의료비보험자동갱신', amount: 48000, dayOfMonth: 8, startMonth: args.cur + '-01', autoPost: true, active: false}),
+        mk('lay_long_income', {name: '프리랜서용역대금정산', kind: 'income', amount: 1200000, dayOfMonth: 25, startMonth: args.cur + '-01', categoryId: null}),
+        mk('lay_verylong_posted', {name: '우리집가족건강종합보험자동이체장기계약할부', amount: 88000, dayOfMonth: 25, startMonth: args.cur + '-01', autoPost: true, active: false})
+      ]);
+      s.transactions.push(
+        Object.assign({}, txBase, {id: 'qa_lay_tx1', date: args.cur + '-01', amount: 610000, merchant: '월세', recurringRuleId: 'qa_lay_short_posted', source: 'recurring'}),
+        Object.assign({}, txBase, {id: 'qa_lay_tx2', date: args.cur + '-20', amount: 62000, merchant: '자동차보험료장기할부', recurringRuleId: 'qa_lay_long_posted', source: 'recurring'}),
+        Object.assign({}, txBase, {id: 'qa_lay_tx3', date: args.cur + '-25', amount: 88000, merchant: '우리집가족건강종합보험자동이체장기계약할부', recurringRuleId: 'qa_lay_verylong_posted', source: 'recurring'})
+      );
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""", {"cur": cur_mk, "next": next_mk, "BOOK_FIXED": BOOK_FIXED})
+    page.reload(wait_until="load")
+    page.wait_for_timeout(800)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "recurring"); page.wait_for_timeout(250)
+
+    LAYOUT_IDS = ["short_posted", "short_plain", "long_posted", "long_plain", "long_inactive", "long_income", "verylong_posted"]
+    lay = page.evaluate("""(ids) => {
+      const R = e => { const b = e.getBoundingClientRect(); return {x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom}; };
+      const overlapArea = (a, b) => { const w = Math.min(a.right, b.right) - Math.max(a.x, b.x), h = Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y); return (w > 0.5 && h > 0.5) ? w * h : 0; };
+      const out = {doc: {sw: document.documentElement.scrollWidth, vw: window.innerWidth, overflow: document.documentElement.scrollWidth - window.innerWidth}, rows: {}};
+      ids.forEach(id => {
+        const row = document.querySelector('#viewRoot .settings-row[data-rec-id="qa_lay_' + id + '"]');
+        if (!row) { out.rows[id] = null; return; }
+        const q = s => row.querySelector(s);
+        const title = q('.sr-title'), sub = q('.sr-sub'), bottom = q('.rec-bottom'), main = q('.sr-main');
+        const toggleBar = q('.rec-toggle-bar'), actions = q('.sr-actions'), nameEl = q('.sr-title .rec-name');
+        const btns = Array.from(row.querySelectorAll('button'));
+        const badges = Array.from(row.querySelectorAll('.sr-title .badge'));
+        const all = btns.concat(badges);
+        let overlaps = 0;
+        for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (overlapArea(R(all[i]), R(all[j])) > 0) overlaps++;
+        const rr = R(row), cr = R(main);
+        const inside = all.every(e => { const r = R(e); return r.x >= rr.x - 0.5 && r.right <= rr.right + 0.5; });
+        out.rows[id] = {
+          row: rr, title: title ? R(title) : null, sub: sub ? R(sub) : null, bottom: bottom ? R(bottom) : null,
+          toggleBar: toggleBar ? R(toggleBar) : null, actions: actions ? R(actions) : null,
+          name: nameEl ? Object.assign({sw: nameEl.scrollWidth, cw: nameEl.clientWidth}, R(nameEl)) : null,
+          titleText: title ? title.innerText.trim() : '', badges: badges.map(b => b.textContent.trim()),
+          toggles: Array.from(row.querySelectorAll('.rec-toggle-bar button')).map(b => ({action: b.getAttribute('data-action'), text: b.innerText.trim(), ...R(b)})),
+          actionsBtn: Array.from(row.querySelectorAll('.sr-actions button')).map(b => ({action: b.getAttribute('data-action'), text: b.innerText.trim(), ...R(b)})),
+          overlaps, inside, rowScroll: row.scrollWidth - row.clientWidth, contentRight: cr.right, contentLeft: cr.x,
+          bottomHasToggleAndActions: !!(bottom && toggleBar && actions && bottom.contains(toggleBar) && bottom.contains(actions)),
+          mainHasTitleAndSub: !!(main && title && sub && main.contains(title) && main.contains(sub)),
+        };
+      });
+      return out;
+    }""", LAYOUT_IDS)
+    lr = lay["rows"]
+    lay_rows = [lr.get(k) for k in LAYOUT_IDS]
+    r.check("고정 금액 카드 레이아웃 — 테스트 규칙 7개(2글자~21자) 모두 렌더링", all(x is not None for x in lay_rows),
+            str([k for k, x in zip(LAYOUT_IDS, lay_rows) if x is None]))
+
+    def _centerY(box):
+        return box["y"] + box["h"] / 2.0
+
+    # 1) 줄 구조: 1줄 제목+배지 → 2줄 메타 → 3줄 하단 액션 (순서 고정 · 각 줄 단일 줄)
+    struct_bad = []
+    for k, x in zip(LAYOUT_IDS, lay_rows):
+        if x is None:
+            struct_bad.append(k); continue
+        ok = (x["mainHasTitleAndSub"] and x["bottomHasToggleAndActions"]
+              and x["title"]["bottom"] <= x["sub"]["y"] + 0.5 and x["sub"]["bottom"] <= x["bottom"]["y"] + 0.5
+              and x["title"]["h"] <= 24 and x["sub"]["h"] <= 20
+              and abs(x["toggleBar"]["x"] - x["contentLeft"]) <= 1
+              and abs(x["actions"]["right"] - x["contentRight"]) <= 1
+              and x["toggleBar"]["right"] <= x["actions"]["x"] - 4
+              and x["overlaps"] == 0 and x["inside"] and x["rowScroll"] <= 0)
+        if not ok:
+            struct_bad.append(f"{k}(t={x['title']['h']:.0f},s={x['sub']['h']:.0f},ov={x['overlaps']},in={x['inside']},tbR={x['toggleBar']['right']:.0f},actX={x['actions']['x']:.0f})")
+    r.check("고정 금액 카드 줄 구조 — 1줄 제목+배지 / 2줄 메타 / 3줄 하단 액션(왼쪽 토글·오른쪽 버튼) 모두 단일 줄·순서 고정 · 겹침 0",
+            not struct_bad, ", ".join(struct_bad))
+
+    # 2) 하단 액션 줄: 토글·버튼이 같은 y선 · 왼쪽 토글/오른쪽 버튼 분리
+    bottom_bad = []
+    for k, x in zip(LAYOUT_IDS, lay_rows):
+        if x is None:
+            bottom_bad.append(k); continue
+        ys = [_centerY(b) for b in x["toggles"] + x["actionsBtn"]]
+        if len(x["toggles"]) != 2 or len(x["actionsBtn"]) != 3 or (max(ys) - min(ys) > 2) \
+                or x["toggleBar"]["right"] > x["actions"]["x"]:
+            bottom_bad.append(f"{k}: y={[round(v, 1) for v in ys]}")
+    r.check("고정 금액 카드 하단 액션 줄 — 왼쪽 토글 · 오른쪽 액션 버튼이 같은 줄(y좌표 차이 ≤2px) · 겹침 0",
+            not bottom_bad, ", ".join(bottom_bad))
+
+    # 3) 짧은 이름(2글자 '월세')과 긴 이름(10~21글자) 카드의 액션 버튼 x/y 좌표 일치 (오른쪽 정렬 · 줄 위치 동일)
+    def _act_sig(x):
+        return [(round(b["right"] - x["contentRight"], 1), round(b["y"] - x["row"]["y"], 1)) for b in x["actionsBtn"]]
+    sigs = {k: _act_sig(x) for k, x in zip(LAYOUT_IDS, lay_rows) if x}
+    ref = sigs.get("short_posted")
+    sig_bad = []
+    if not ref or len(ref) != 3:
+        sig_bad.append("ref-missing")
+    for k, sig in sigs.items():
+        if len(sig) != 3 or not ref or len(ref) != 3:
+            sig_bad.append(k); continue
+        if any(abs(sig[i][0] - ref[i][0]) > 1 or abs(sig[i][1] - ref[i][1]) > 1 for i in range(3)):
+            sig_bad.append(f"{k}:{sig}")
+    r.check("짧은 규칙명(2글자) ↔ 긴 규칙명(10~21글자) 카드 액션 버튼(반영·✏️·🗑️) x/y 좌표 일치 · 오른쪽 정렬",
+            not sig_bad, f"ref={ref} bad={sig_bad}")
+
+    # 4) 행 높이 일치 · 가로 넘침 0 · 21자 규칙명 말줄임 유지
+    heights = [x["row"]["h"] for x in lay_rows if x]
+    r.check("규칙명 길이와 무관하게 카드 높이 동일(±2px) — 카드마다 줄 수가 달라지지 않음",
+            len(heights) == len(LAYOUT_IDS) and max(heights) - min(heights) <= 2, str([round(h, 1) for h in heights]))
+    r.check("고정 금액 카드 3줄 레이아웃 — 가로 넘침 0", lay["doc"]["overflow"] <= 0 and r.overflow(page) <= 0,
+            f"{lay['doc']} / now={r.overflow(page)}")
+    vl = lr.get("verylong_posted")
+    r.check("21자+ 규칙명 카드 — 제목 한 줄 유지(모바일은 말줄임) · 배지까지 카드 안 · 겹침 0",
+            vl is not None and vl["title"]["h"] <= 24 and vl["inside"] and vl["overlaps"] == 0
+            and vl["name"]["right"] <= vl["title"]["right"] + 0.5
+            and (width >= 1024 or vl["name"]["sw"] > vl["name"]["cw"] + 1),
+            str(vl["name"]) if vl else "none")
+
+    # 5) 내용 확인: 규칙명 · 배지 · 버튼/토글 라벨
+    exp_badges = {
+        "short_posted": ["지출", "자동 반영", "이번 달 반영됨"], "short_plain": ["지출"],
+        "long_posted": ["지출", "자동 반영", "이번 달 반영됨"], "long_plain": ["지출", "자동 반영"],
+        "long_inactive": ["지출", "자동 반영", "중지"], "long_income": ["수입"],
+        "verylong_posted": ["지출", "자동 반영", "중지", "이번 달 반영됨"],
+    }
+    exp_action = {"short_posted": "rec-unpost", "short_plain": "rec-post", "long_posted": "rec-unpost",
+                  "long_plain": "rec-post", "long_inactive": "rec-post", "long_income": "rec-post", "verylong_posted": "rec-unpost"}
+    exp_toggle = {"short_posted": ("true", "true"), "short_plain": ("false", "true"), "long_posted": ("true", "true"),
+                  "long_plain": ("true", "true"), "long_inactive": ("true", "false"), "long_income": ("false", "true"),
+                  "verylong_posted": ("true", "false")}
+    content_bad = []
+    for k, x in zip(LAYOUT_IDS, lay_rows):
+        if x is None:
+            content_bad.append(k); continue
+        acts = [b["action"] for b in x["actionsBtn"]]
+        tgs = [b["action"] for b in x["toggles"]]
+        ok = (all(b in x["badges"] for b in exp_badges[k])
+              and len(acts) == 3 and acts[0] == exp_action[k] and acts[1] == "rec-edit" and acts[2] == "rec-delete"
+              and tgs == ["rec-toggle-auto", "rec-toggle"]
+              and x["actionsBtn"][1]["text"] == "✏️" and x["actionsBtn"][2]["text"] == "🗑️"
+              and x["actionsBtn"][0]["text"] == ("반영 취소" if acts[0] == "rec-unpost" else "이번 달 반영")
+              and x["toggles"][0]["text"] == ("자동 반영 켜짐" if exp_toggle[k][0] == "true" else "자동 반영 꺼짐")
+              and x["toggles"][1]["text"] == ("사용 중" if exp_toggle[k][1] == "true" else "중지됨"))
+        if not ok:
+            content_bad.append(f"{k}: badges={x['badges']} acts={acts} tgs={[(t['action'], t['text']) for t in x['toggles']]}")
+    r.check("고정 금액 카드 — 규칙명·배지(지출/수입·자동 반영·중지·이번 달 반영됨) · 토글(자동 반영 켜짐/꺼짐·사용 중/중지됨) · 버튼(반영 취소/이번 달 반영·✏️·🗑️) 표시",
+            not content_bad, " | ".join(content_bad))
+    try:
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        page.locator('#viewRoot .settings-row[data-rec-id="qa_lay_short_posted"]').scroll_into_view_if_needed()
+        page.wait_for_timeout(120)
+        page.screenshot(path=str(SHOT_DIR / f"recurring_layout_{name}.png"))
+    except Exception:
+        pass
 
     ctx.close()
     return r
