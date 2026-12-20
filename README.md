@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **고정 금액 규칙 카드 3줄 레이아웃 정렬**(짧은/긴 규칙명 카드 액션 버튼 x/y 일치 · 줄 구조 · 겹침 0 · 가로 넘침 0) · **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **통계 도넛 조각 라벨·가운데 금액 구멍 맞춤·범례 제거·분류별 지출 목록 2줄/인라인 드릴다운** · **보고서 리포트 삭제 후 재생성 방지·지표 탭 자동 전환** · **보고서 분류별 지출 카드 2줄 레이아웃**(390px: 1줄 아이콘+대분류·소분류 잘림 0 / 금액·%·N건 · 2줄 전 폭 막대바 · 겹침 0) · **전역 `.bar-track`/`.bar-fill` `display:block`+실제 채움 폭 비례** · **고정 금액 규칙 카드 3줄 레이아웃 정렬**(짧은/긴 규칙명 카드 액션 버튼 x/y 일치 · 줄 구조 · 겹침 0 · 가로 넘침 0) · **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) + 멱등 `supabase_realtime` publication 활성화(섹션 19) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,14 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (15차 — 통계 도넛 라벨·분류별 지출 2줄 레이아웃 · 보고서 리포트 추가/삭제 수정, 2026-12-21)
+- **통계 도넛 차트**: 충분히 넓은 조각(5% 이상이면서 조각 호 길이 안에 들어가는 라벨) 위에 `분류명 + %`(예: `식비 50%`)를 직접 표시하고, 얇은 조각은 서로 겹치지 않도록 생략합니다. 가운데 `총 지출` 금액은 안쪽 구멍(지름 84px) 안에 좌우 여유를 두고 들어가도록 글자 폭을 재어 폰트 크기를 자동 축소합니다(예: 12억원대 총액에서도 8.8px로 맞춤). 도넛 아래 기존 범례(`.legend`) 리스트는 완전히 제거했습니다.
+- **통계 `분류그룹별/분류별 지출` 목록 1개 카드**: 각 항목을 2줄 구조로 변경했습니다 — **1줄** 왼쪽 `색상 점 + 아이콘 + 이름 전체`(말줄임 없음, 긴 이름은 줄바꿈) / 오른쪽 `금액` + `% · N건`, **2줄** 카드 전체 폭(100%)을 쓰는 가로 막대바(`.bar-track`/`.bar-fill`). 8번째 이상 항목도 `기타`로 묶지 않고 실제 분류명을 그대로 표시합니다. 항목을 탭하면 목록 맨 아래가 아니라 **바로 그 항목 아래**에 해당 거래 내역이 인라인으로 열리고 `닫기` 버튼으로 닫습니다.
+- **보고서 `분류별` 지출 카드 2줄 레이아웃**: 소분류 카드를 1줄 `아이콘 + 대분류 · 소분류` 전체 표시 / `금액` + `% · N건`, 2줄 전 폭 가로 막대바로 변경했습니다(카드 탭 → 분류 내역 팝업 유지). PC(1280px)에서도 같은 2줄 구조입니다.
+- **전역 막대바 채움 수정**: `.bar-track` · `.bar-fill`(인라인 `<span>`)에 `display: block`을 추가해 통계 분류 막대·카드별 리포트 막대의 채움 폭(`width`)과 높이가 실제로 적용되도록 고쳤습니다(기존에는 빈 회색 트랙만 표시).
+- **보고서 탭 리포트 추가/삭제 버그 수정**: `normalizeTagReports`의 `분류별` 리포트 자동 복구 블록을 제거해, 사용자가 리포트를 삭제해도 `renderApp → tagReportsConfig` 재정규화 때 다시 살아나지 않게 했습니다. 기본 리포트(`defaultTagReports`)는 `ledger_settings.extra.tagReports` 설정 자체가 없을 때(최초 1회)만 시드합니다. 리포트 저장(`tag-report` 폼) 시 저장한 지표(`metric`)에 맞는 상단 탭으로 자동 전환해 다른 탭에서 추가해도 즉시 표시되며, `saveSettingsExtra(); persist();` 로 `ledger_settings.extra`에 저장·유지됩니다(Realtime/`refreshFromSupabase()` 재조회에도 덮어쓰지 않음 — mock 검증).
+- **배포 메모**: `src/app.js` · `src/index.template.html` → `index.html` 재빌드만 수행했습니다. `sms-ingest` Edge Function·`schema.sql` 무변경, DB 쓰기 없음.
 
 ## 앱 기능 (14차 — 달력 스와이프 토스트 제거 · Supabase Realtime 실시간 동기화, 2026-12-21)
 - **달력 스와이프 월 이동 토스트 제거**: 달력 그리드를 좌우로 스와이프해 이전/다음 달로 이동할 때 뜨던 `이전 달로 이동했습니다` · `다음 달로 이동했습니다` 토스트를 완전히 제거했습니다(월 이동 자체와 다른 제스처 토스트는 그대로).

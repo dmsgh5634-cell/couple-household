@@ -1136,6 +1136,50 @@ def run_demo_viewport(browser, name, width, height):
     r.check("통계 — 사용자별 비중 카드 완전 삭제", page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot") and page.locator('#viewRoot [data-action="stats-user"]').count() == 0)
     top_stats = page.evaluate("""() => { const c = document.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); return {h: Math.round(r.height), rows: rows.length}; }""")
     r.check("통계 상단 필터 컴팩트 2~3줄", bool(top_stats) and top_stats["rows"] <= 3 and top_stats["h"] <= 130, str(top_stats))
+    # 도넛 — 기존 범례(.legend) 완전 제거 · 조각 위 직접 라벨(분류명 + %) · 가운데 금액이 안쪽 구멍 안에 맞춤 · 하단 목록 카드 1개
+    stats_top = page.evaluate("""() => {
+      const root = document.querySelector('#viewRoot');
+      const box = root.querySelector('.donut-box'), v = root.querySelector('.donut-center .v');
+      const br = box ? box.getBoundingClientRect() : null, vr = v ? v.getBoundingClientRect() : null;
+      const boxCx = br ? br.left + br.width / 2 : 0, boxCy = br ? br.top + br.height / 2 : 0;
+      const labels = Array.from(root.querySelectorAll('.donut-slice-label')).map(e => {
+        const r = e.getBoundingClientRect();
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const ang = (Math.atan2(cx - boxCx, -(cy - boxCy)) * 180 / Math.PI + 360) % 360;
+        const w = e.scrollWidth;
+        return {text: e.textContent.trim(), pct: Number(e.dataset.pct || 0), arc: Number(e.dataset.arc || 0), w, cx, cy, ang,
+                dist: Math.hypot(cx - boxCx, cy - boxCy), half: (w / 2 + 2) / 54 * 180 / Math.PI};
+      });
+      let noOverlap = true;
+      for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) {
+        let d = Math.abs(labels[i].ang - labels[j].ang); if (d > 180) d = 360 - d;
+        if (d < labels[i].half + labels[j].half) noOverlap = false;
+      }
+      const cards = Array.from(root.querySelectorAll('.card'));
+      return {
+        legendCount: root.querySelectorAll('.legend, .legend-row').length,
+        donutCount: root.querySelectorAll('#statsDonutCard .donut-box').length,
+        listCards: cards.filter(c => c.id === 'statsListCard' || /분류그룹별|분류별/.test((c.querySelector('h3') || {}).textContent || '')).length,
+        v: vr ? {w: vr.width, h: vr.height, fs: parseFloat(getComputedStyle(v).fontSize), l: vr.left, r: vr.right,
+                 insideHole: vr.left >= boxCx - 42 + 4 && vr.right <= boxCx + 42 - 4, fits: vr.width <= 74} : null,
+        labels, labelsOnRing: labels.length > 0 && labels.every(l => l.dist >= 50 && l.dist <= 58),
+        labelsFitArc: labels.every(l => l.w <= l.arc + 0.5), labelsNoOverlap: noOverlap,
+        labelTextsOk: labels.every(l => /^.+ [0-9]+%$/.test(l.text)), labelPctOk: labels.every(l => l.pct >= 5),
+        rowNames: Array.from(root.querySelectorAll('#statsListCard .sbr-name')).map(e => e.textContent.trim())
+      };
+    }""")
+    st_labels = stats_top.get("labels", [])
+    r.check("통계 도넛 — 기존 범례(.legend) 완전 제거 + 하단 분류별 지출 목록 카드 1개만 유지",
+            stats_top.get("legendCount") == 0 and stats_top.get("donutCount") == 1 and stats_top.get("listCards") == 1
+            and len(stats_top.get("rowNames", [])) >= 1, str({k: stats_top.get(k) for k in ("legendCount", "donutCount", "listCards")}))
+    r.check("통계 도넛 — 조각 위 직접 라벨(분류명 + %) · 5% 이상 넓은 조각만 표시 · 얇은 조각 생략 · 서로 겹침 0 · 링 위 안착",
+            len(st_labels) >= 2 and stats_top.get("labelTextsOk") and stats_top.get("labelPctOk")
+            and stats_top.get("labelsOnRing") and stats_top.get("labelsFitArc") and stats_top.get("labelsNoOverlap")
+            and all(st_labels[i]["text"].split(" ")[0] in stats_top.get("rowNames", []) for i in range(len(st_labels))),
+            str([{k: l[k] for k in ("text", "pct", "w", "arc", "dist")} for l in st_labels]))
+    r.check("통계 도넛 — 가운데 총 지출 금액이 안쪽 구멍(지름 84px) 좌우 여유 있게 맞춤(폰트 ≤ 14px)",
+            bool(stats_top.get("v")) and stats_top["v"]["fits"] and stats_top["v"]["insideHole"] and stats_top["v"]["fs"] <= 14,
+            str(stats_top.get("v")))
     page.click('#viewRoot [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
     r.check("통계 수입 탭 — 총 수입 도넛/분류", "총 수입" in page.inner_text(".donut-center") and page.locator("#viewRoot .bar-row.tap").count() >= 1)
     page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
@@ -1145,11 +1189,106 @@ def run_demo_viewport(browser, name, width, height):
     page.click('#viewRoot [data-action="stats-level"][data-val="cat"]'); page.wait_for_timeout(160)
     cat_rows = page.locator("#viewRoot .bar-row.tap").count()
     r.check("분류그룹 ↔ 분류 토글 — 분류 항목 수 증가", group_rows > 0 and cat_rows >= group_rows, f"{group_rows} → {cat_rows}")
+    # 전역 .bar-track/.bar-fill — display:block + 실제 채움 폭 > 0 · 최대 금액 대비 비례
+    stats_fill = page.evaluate("""() => {
+      const rows = Array.from(document.querySelectorAll('#viewRoot .bar-row.tap'));
+      return rows.map(row => {
+        const track = row.querySelector('.bar-track'), fill = row.querySelector('.bar-fill');
+        const numTxt = (row.querySelector('.sbr-amount') || row.querySelector('.num') || {}).textContent || '';
+        const amount = Number((numTxt.match(/[0-9][0-9,]*/) || ['0'])[0].replace(/,/g, ''));
+        if (!track || !fill) return {missing: true};
+        const tr = track.getBoundingClientRect(), fr = fill.getBoundingClientRect();
+        return {amount, trackW: tr.width, fillW: fr.width, fillH: fr.height,
+                trackDisp: getComputedStyle(track).display, fillDisp: getComputedStyle(fill).display};
+      });
+    }""")
+    stats_max = max([x.get("amount", 0) for x in stats_fill if not x.get("missing")] + [1])
+    r.check("통계 분류 막대 — 전역 .bar-track/.bar-fill display:block + 실제 채움 폭 > 0 · 최대 금액 대비 비례",
+            len(stats_fill) >= 1 and all(
+                not x.get("missing") and x["trackDisp"] == "block" and x["fillDisp"] == "block"
+                and x["trackW"] > 0 and x["fillW"] > 0 and x["fillH"] > 0 and x["fillW"] <= x["trackW"] + 0.5
+                and abs(x["fillW"] / x["trackW"] - x["amount"] / stats_max) <= 0.01
+                for x in stats_fill), str(stats_fill[:3]))
+    # 통합 목록(분류별 지출) — 2줄: 1줄 색상 점 + 아이콘 + 이름 전체 / 금액·%·N건, 2줄 100% 막대바 · 8번째 이상 실제 이름 표시
+    stats_list = page.evaluate("""() => {
+      const list = document.querySelector('#statsListCard');
+      if (!list) return null;
+      const R = e => e.getBoundingClientRect();
+      const num = s => Number(String(s).replace(/[^0-9]/g, ''));
+      const rows = Array.from(list.querySelectorAll('.bar-row.tap')).map(row => {
+        const main = row.querySelector('.sbr-main'), nm = row.querySelector('.sbr-name'), dot = row.querySelector('.sbr-dot'), ic = row.querySelector('.sbr-ic');
+        const val = row.querySelector('.sbr-val'), amt = row.querySelector('.sbr-amount'), sub = row.querySelector('.sbr-sub');
+        const tr = row.querySelector('.bar-track'), fl = row.querySelector('.bar-fill');
+        const rr = R(row), mr = main ? R(main) : null, vr = val ? R(val) : null, trr = tr ? R(tr) : null, fr = fl ? R(fl) : null, dr = dot ? R(dot) : null;
+        const ncs = nm ? getComputedStyle(nm) : null;
+        return {
+          name: nm ? nm.textContent.trim() : '', icon: ic ? ic.textContent.trim() : '', amount: num(amt ? amt.textContent : ''), amtTxt: amt ? amt.textContent.trim() : '',
+          subTxt: sub ? sub.textContent.trim() : '', dot: dot ? getComputedStyle(dot).backgroundColor : '',
+          sw: nm ? nm.scrollWidth : 0, cw: nm ? nm.clientWidth : 0, sh: nm ? nm.scrollHeight : 0, ch: nm ? nm.clientHeight : 0,
+          ws: ncs ? ncs.whiteSpace : '', to: ncs ? ncs.textOverflow : '', ov: ncs ? ncs.overflow : '',
+          cardSW: row.scrollWidth, cardCW: row.clientWidth,
+          row: {l: rr.left, r: rr.right, t: rr.top, b: rr.bottom, w: rr.width, h: rr.height},
+          main: mr ? {l: mr.left, r: mr.right, t: mr.top, b: mr.bottom} : null,
+          val: vr ? {l: vr.left, r: vr.right, t: vr.top, b: vr.bottom} : null,
+          dotR: dr ? {w: dr.width, h: dr.height} : null,
+          tr: trr ? {l: trr.left, r: trr.right, t: trr.top, b: trr.bottom, w: trr.width} : null,
+          fl: fr ? {w: fr.width, h: fr.height, disp: fl ? getComputedStyle(fl).display : ''} : null,
+          trDisp: tr ? getComputedStyle(tr).display : ''
+        };
+      });
+      const names = rows.map(x => x.name);
+      return {vw: innerWidth, docOverflow: Math.round(document.documentElement.scrollWidth - innerWidth), rows, names,
+              hasGita: names.indexOf('기타') >= 0, rowCount: rows.length, listSW: list.scrollWidth, listCW: list.clientWidth};
+    }""")
+    sl_rows = (stats_list or {}).get("rows", [])
+    sl_max = max([x["amount"] for x in sl_rows] + [1])
+    def _stats_row1(x):
+        rw, mn, vl = x["row"], x["main"], x["val"]
+        return (bool(mn and vl and x["dotR"]) and 7 <= x["dotR"]["w"] <= 11 and 7 <= x["dotR"]["h"] <= 11
+                and x["dot"] not in ("", "transparent", "rgba(0, 0, 0, 0)")
+                and len(x["icon"]) >= 1 and len(x["name"]) >= 1
+                and x["ws"] != "nowrap" and x["to"] != "ellipsis" and x["ov"] != "hidden"
+                and x["sw"] <= x["cw"] + 1 and x["sh"] <= x["ch"] + 1
+                and mn["l"] >= rw["l"] - 0.5 and mn["r"] <= vl["l"] + 0.5 and vl["r"] <= rw["r"] + 0.5
+                and mn["t"] >= rw["t"] - 0.5 and vl["b"] <= rw["b"] + 0.5
+                and abs((mn["t"] + mn["b"]) / 2 - (vl["t"] + vl["b"]) / 2) <= 2
+                and x["amtTxt"].endswith("원") and x["amount"] > 0 and "%" in x["subTxt"] and "건" in x["subTxt"] and "·" in x["subTxt"])
+    def _stats_row2(x):
+        rw, mn, vl, tr, fl = x["row"], x["main"], x["val"], x["tr"], x["fl"]
+        return (bool(tr and fl) and x["trDisp"] == "block" and fl["disp"] == "block"
+                and tr["t"] >= max(mn["b"], vl["b"]) - 0.5 and rw["h"] >= 40
+                and tr["l"] >= rw["l"] - 0.5 and tr["r"] <= rw["r"] + 0.5 and tr["b"] <= rw["b"] + 0.5
+                and tr["w"] >= rw["w"] * 0.9 and tr["w"] >= rw["w"] - 20
+                and fl["w"] > 0 and fl["h"] > 0 and fl["w"] <= tr["w"] + 0.5
+                and abs(fl["w"] / tr["w"] - x["amount"] / sl_max) <= 0.01)
+    r.check("통계 분류별 지출 — 2줄 레이아웃: 1줄 왼쪽 색상 점 + 아이콘 + 이름 전체(잘림 0) / 오른쪽 금액 · % · N건 · 겹침 0",
+            len(sl_rows) >= 8 and all(_stats_row1(x) for x in sl_rows),
+            str([{k: x[k] for k in ("name", "icon", "amtTxt", "subTxt", "sw", "cw", "to")} for x in sl_rows[:3]]))
+    r.check("통계 분류별 지출 — 2줄 레이아웃: 항목마다 100% 폭 가로 막대바 + .bar-fill display:block · 실제 채움 폭 > 0 · 최대 금액 비례",
+            len(sl_rows) >= 8 and all(_stats_row2(x) for x in sl_rows),
+            str([{"name": x["name"], "rowW": x["row"]["w"], "trackW": (x["tr"] or {}).get("w"), "fillW": (x["fl"] or {}).get("w"), "amt": x["amount"]} for x in sl_rows[:3]]))
+    r.check("통계 분류별 지출 — 8번째 이상 항목도 '기타'로 묶지 않고 실제 분류명 그대로 표시 · 목록 카드 1개 · 가로 넘침 0",
+            bool(stats_list) and stats_list.get("rowCount", 0) == cat_rows and stats_list.get("hasGita") is False
+            and stats_list.get("docOverflow", 1) <= 0 and all(x["cardSW"] <= x["cardCW"] + 1 for x in sl_rows)
+            and (stats_list.get("listSW", 0) <= stats_list.get("listCW", 0) + 1),
+            str({"rows": stats_list.get("rowCount") if stats_list else None, "cat_rows": cat_rows, "hasGita": stats_list.get("hasGita") if stats_list else None,
+                 "8th": (stats_list.get("names") or [])[7:9] if stats_list else None}))
     page.locator("#viewRoot .bar-row.tap").first.click(); page.wait_for_timeout(160)
+    inline_drill = page.evaluate("""() => {
+      const row = document.querySelector('#statsListCard .bar-row.tap.sel');
+      const p = document.querySelector('#statsDrillPanel');
+      return {sel: !!row, panel: !!p, adjacent: !!(row && p && row.nextElementSibling === p),
+              inList: !!(p && p.parentElement && p.parentElement.classList.contains('stats-bar-list')),
+              closeBtn: !!(p && p.querySelector('[data-action="stats-drill-clear"]')),
+              items: p ? p.querySelectorAll('.tx-item').length : 0};
+    }""")
+    r.check("분류 항목 탭 → 바로 그 아래에 해당 거래 내역 인라인 표시(선택 항목 다음 형제 · 닫기 버튼 포함)",
+            bool(inline_drill["sel"]) and inline_drill["panel"] and inline_drill["adjacent"] and inline_drill["inList"]
+            and inline_drill["closeBtn"] and inline_drill["items"] >= 1, str(inline_drill))
     drill_txt = page.inner_text("#statsDrillPanel") if page.locator("#statsDrillPanel").count() else ""
     r.check("분류 항목 탭 → 해당 분류 거래 상세 목록 표시", page.locator("#statsDrillPanel").count() == 1 and page.locator("#statsDrillPanel .tx-item").count() >= 1 and "건" in drill_txt, drill_txt.replace("\n", " ")[:100])
     page.click('#viewRoot [data-action="stats-drill-clear"]'); page.wait_for_timeout(120)
-    r.check("분류 거래 상세 닫기", page.locator("#statsDrillPanel").count() == 0)
+    r.check("분류 거래 상세 닫기", page.locator("#statsDrillPanel").count() == 0 and page.locator("#statsListCard .stats-drill").count() == 0)
     page.click('#viewRoot [data-action="stats-mode"][data-val="trend"]'); page.wait_for_timeout(160)
     trend_card = page.inner_text("#statsTrendCard")
     r.check("추이 보기 — 최근 6개월 수입·지출·이체 그래프 + 월별 목록",
@@ -1226,6 +1365,51 @@ def run_demo_viewport(browser, name, width, height):
     r.check("보고서 순서 ↑로 원래 순서 복원", order_back == order_before, str(order_back))
     page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(150)
     r.check("보고서 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 보고서 리포트 삭제 후 재생성(부활) 방지 + 다른 탭에서 추가해도 저장 지표 탭으로 자동 전환·즉시 표시
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="category"]'); page.wait_for_timeout(160)
+    r.check("보고서 — 기본 그룹에 분류별 리포트 존재(삭제 회귀 테스트 준비)",
+            page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"]').count() == 1)
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(280)
+    del_state = page.evaluate("""() => {
+      const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}');
+      const st = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || '{}');
+      const g = (ex.tagReports?.groups || []).find(x => x.id === 'tg_default');
+      const g2 = (((st.settings || {}).extra || {}).tagReports?.groups || []).find(x => x.id === 'tg_default');
+      return {blocks: document.querySelectorAll('.tag-report-block[data-metric="category"]').length,
+              emptyNote: document.querySelector('#viewRoot').innerText.includes('이 유형(분류별)의 보고서가 없어요'),
+              reports: (g?.reports || []).map(r => r.metric), storeReports: (g2?.reports || []).map(r => r.metric)};
+    }""")
+    r.check("보고서 — 분류별 리포트 삭제 후 재렌더·재정규화로 되살아나지 않음(extra·store에서 제거)",
+            del_state["blocks"] == 0 and del_state["emptyNote"] and "category" not in del_state["reports"] and "category" not in del_state["storeReports"], str(del_state))
+    page.reload(wait_until="load"); page.wait_for_timeout(320)
+    go_view(page, "tags", width)
+    if not page.locator('#viewRoot [data-action="tag-report-tab"][data-tab="category"].active').count():
+        page.click('#viewRoot [data-action="tag-report-tab"][data-tab="category"]'); page.wait_for_timeout(160)
+    r.check("보고서 — 새로고침 후에도 삭제한 분류별 리포트가 다시 생성되지 않음",
+            page.locator('.tag-report-block[data-metric="category"]').count() == 0
+            and "이 유형(분류별)의 보고서가 없어요" in page.inner_text("#viewRoot"))
+    # 다른 탭(태그별)에서 '분류별' 리포트 추가 → 저장한 지표의 탭(분류별)으로 자동 전환 + 즉시 표시 + extra 저장
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="tag"]'); page.wait_for_timeout(160)
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(150)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "분류별")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', value="category")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(280)
+    add_state = page.evaluate("""() => {
+      const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}');
+      const st = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || '{}');
+      const g = (ex.tagReports?.groups || []).find(x => x.id === 'tg_default');
+      const g2 = (((st.settings || {}).extra || {}).tagReports?.groups || []).find(x => x.id === 'tg_default');
+      const blk = document.querySelector('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"]');
+      return {activeTab: (document.querySelector('.report-tabbar [data-action="tag-report-tab"].active') || {}).dataset?.tab || '',
+              blocks: document.querySelectorAll('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"]').length,
+              name: blk ? ((blk.querySelector('.tr-name')?.childNodes[0]?.textContent || '').trim()) : '',
+              reports: (g?.reports || []).map(r => r.metric), storeReports: (g2?.reports || []).map(r => r.metric)};
+    }""")
+    r.check("보고서 — 태그별 탭에서 추가한 분류별 리포트가 즉시 표시(지표 탭 자동 전환) + extra·store 저장",
+            add_state["activeTab"] == "category" and add_state["blocks"] == 1 and "분류별" in add_state["name"]
+            and "category" in add_state["reports"] and "category" in add_state["storeReports"], str(add_state))
 
     # --- 더보기(설정) — 세로 폴더형 메뉴 + ‹ 더보기 뒤로가기 + 연결·데이터 상태 위치 ---
     go_view(page, "settings", width)
@@ -1600,9 +1784,37 @@ def run_demo_viewport(browser, name, width, height):
     page.wait_for_timeout(200)
     r.check("더보기 로그아웃 → 로그인 화면", page.is_visible("#loginRoot") and page.is_hidden("#appRoot"))
 
+    # 도넛 가운데 금액 — 거액(12억원대)에서도 안쪽 구멍(지름 84px) 안에 좌우 여유 있게 들어가도록 폰트 자동 축소
+    enter_demo(page)
+    page.wait_for_timeout(200)
+    page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const now = new Date(); const p2 = n => String(n).padStart(2, '0');
+      const d = now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(Math.min(15, now.getDate()));
+      const cat = s.categories.find(c => c.parent === '식비') || s.categories[0];
+      s.transactions.push({ id: 'qa-huge-donut-1', bookId: s.books[0].id, date: d, kind: 'expense', amount: 1234567890, categoryId: cat.id, merchant: 'QA거액', tags: [], createdAt: new Date().toISOString() });
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(320)
+    go_view(page, "stats", width); page.wait_for_timeout(220)
+    big_fit = page.evaluate("""() => {
+      const v = document.querySelector('.donut-center .v'), box = document.querySelector('.donut-box');
+      if (!v || !box) return null;
+      const vr = v.getBoundingClientRect(), br = box.getBoundingClientRect();
+      const cx = br.left + br.width / 2;
+      return {txt: v.textContent.trim(), fs: parseFloat(getComputedStyle(v).fontSize), w: vr.width, h: vr.height,
+              inside: vr.left >= cx - 42 + 4 && vr.right <= cx + 42 - 4, fits: vr.width <= 74,
+              docOverflow: Math.round(document.documentElement.scrollWidth - innerWidth)};
+    }""")
+    r.check("통계 도넛 — 거액 총액(12억원대)에서도 가운데 금액이 안쪽 구멍 안에 맞춤(폰트 자동 축소 · 좌우 여유 ≥ 4px)",
+            bool(big_fit) and big_fit["fits"] and big_fit["inside"] and big_fit["fs"] < 14 and big_fit["docOverflow"] <= 0,
+            str(big_fit))
+    page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); s.transactions = s.transactions.filter(t => t.id !== 'qa-huge-donut-1'); localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s)); }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(320)
+
     # 스크린샷
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
-    enter_demo(page)
+    go_home(page, width)
     page.wait_for_timeout(200)
     page.screenshot(path=str(SHOT_DIR / f"{name}_calendar.png"))
     ctx.close()
@@ -1954,6 +2166,53 @@ def run_supabase_mock(browser):
     r.check("mock 리포트/그룹 삭제 → extra 원복(기본 그룹 1개)", page.locator(".tag-group-card").count() == 1 and len(((set_row3.get("extra") or {}).get("tagReports", {}).get("groups", []))) == 1)
     extra_ls = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}')")
     r.check("mock extra localStorage fallback 미러링", isinstance(extra_ls.get("tagReports", {}).get("groups"), list))
+
+    # 3-a) 보고서 리포트 삭제 후 재생성(부활) 방지 · 다른 탭에서 추가 시 자동 전환 + ledger_settings.extra 유지 + Realtime/재조회 덮어쓰기 방지
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="category"]'); page.wait_for_timeout(180)
+    r.check("mock 보고서 — 기본 그룹 분류별 리포트 존재(삭제 회귀 테스트 준비)",
+            page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"]').count() == 1)
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(160)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
+    set_row_del = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    ex_del_m = ((set_row_del.get("extra") or {}).get("tagReports", {}).get("groups", []) or [])
+    def_rep_del = next((g.get("reports", []) for g in ex_del_m if g.get("id") == "tg_default"), [])
+    row_extra_del = (mock.rows["ledger_settings"][0].get("extra") or {}).get("tagReports", {}).get("groups", [])
+    db_rep_del = next((g.get("reports", []) for g in row_extra_del if g.get("id") == "tg_default"), [])
+    r.check("mock 보고서 — 분류별 리포트 삭제 후 되살아나지 않고 ledger_settings.extra 및 mock DB에서도 제거",
+            page.locator('.tag-report-block[data-metric="category"]').count() == 0
+            and "이 유형(분류별)의 보고서가 없어요" in page.inner_text("#viewRoot")
+            and all(rp.get("metric") != "category" for rp in def_rep_del)
+            and all(rp.get("metric") != "category" for rp in db_rep_del), str(def_rep_del)[:200])
+    # Realtime(ledger_settings UPDATE) → refreshFromSupabase 재조회가 삭제 상태를 유지하는지
+    n_get_del = len(mock.rest("ledger_settings", "GET"))
+    page.evaluate("() => window.__rtEmit('ledger_settings', 'UPDATE')")
+    page.wait_for_timeout(650)
+    r.check("mock 보고서 — 삭제 직후 Realtime 재조회가 방금 삭제한 값을 되살리지 않음",
+            len(mock.rest("ledger_settings", "GET")) > n_get_del
+            and page.locator('.tag-report-block[data-metric="category"]').count() == 0, f"gets={len(mock.rest('ledger_settings', 'GET')) - n_get_del}")
+    # 태그별 탭에서 '분류별' 리포트 추가 → 분류별 탭 자동 전환 + 즉시 표시 + extra 저장(DB)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="tag"]'); page.wait_for_timeout(180)
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(160)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA분류별")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', value="category")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(800)
+    set_row_add = mock.rest("ledger_settings", "POST")[-1]["body"][0]
+    ex_add_m = ((set_row_add.get("extra") or {}).get("tagReports", {}).get("groups", []) or [])
+    db_extra_add = (mock.rows["ledger_settings"][0].get("extra") or {}).get("tagReports", {}).get("groups", [])
+    def db_has_qa(groups): return any(g.get("id") == "tg_default" and any(rp.get("name") == "QA분류별" and rp.get("metric") == "category" for rp in (g.get("reports") or [])) for g in (groups or []))
+    add_active = page.evaluate("() => ({tab: (document.querySelector('.report-tabbar [data-action=\"tag-report-tab\"].active') || {}).dataset?.tab || '', blocks: document.querySelectorAll('.tag-report-block[data-metric=\"category\"]').length, name: (document.querySelector('.tag-report-block[data-metric=\"category\"] .tr-name')?.textContent || '').trim()})")
+    r.check("mock 보고서 — 태그별 탭에서 추가한 분류별 리포트가 즉시 표시(자동 전환) + ledger_settings.extra에 저장",
+            add_active["tab"] == "category" and add_active["blocks"] == 1 and "QA분류별" in add_active["name"]
+            and db_has_qa(ex_add_m) and db_has_qa(db_extra_add), str(add_active) + " " + str(ex_add_m)[:160])
+    # Realtime 재조회 후에도 방금 추가한 리포트가 유지되는지
+    page.evaluate("() => window.__rtEmit('ledger_settings', 'UPDATE')")
+    page.wait_for_timeout(650)
+    keep_after_rt = page.evaluate("() => ({blocks: document.querySelectorAll('.tag-report-block[data-metric=\"category\"]').length, txt: document.querySelector('#viewRoot').innerText.includes('QA분류별')})")
+    r.check("mock 보고서 — 추가 직후 Realtime 재조회가 방금 추가한 값을 덮어쓰지 않음(탭·표시·DB extra 유지)",
+            keep_after_rt["blocks"] == 1 and keep_after_rt["txt"] and db_has_qa((mock.rows["ledger_settings"][0].get("extra") or {}).get("tagReports", {}).get("groups", [])),
+            str(keep_after_rt))
+    page.locator('.tag-group-card[data-group-id="tg_default"] .tag-report-block[data-metric="category"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(160)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
 
     # 3-b) 분류 선택 팝업 편집 모드 — 분류 추가·그룹/항목 순서 변경이 실제 DB(mock) ledger_categories 로 저장
     open_entry(page, desktop=True)
@@ -2664,6 +2923,70 @@ def run_ui7(browser, name, width, height):
             and cat_info["cards"] >= 1 and "원" in cat_info["cardSample"] and "%" in cat_info["cardSample"]
             and cat_info["cardSum"] == cat_info["total"] and cat_info["trendCols"] == 6 and len(cat_info["trendMonths"]) == 6
             and not cat_info["overflow"], str(cat_info)[:300])
+    # 분류별 지출 카드 — 모바일 2줄 레이아웃(1줄: 아이콘 + 대분류·소분류 전체 / 오른쪽 금액·%·N건, 2줄: 100% 가로 막대바)
+    cat_layout = page.evaluate("""() => {
+      const b = document.querySelector('.tag-report-block[data-metric="category"]');
+      if (!b) return null;
+      const R = e => e ? e.getBoundingClientRect() : null;
+      const num = s => Number(String(s).replace(/[^0-9]/g, ''));
+      const items = Array.from(b.querySelectorAll('.cat-report-card')).map(c => {
+        const ic = c.querySelector('.crc-ic'), name = c.querySelector('.crc-name'), right = c.querySelector('.crc-right');
+        const amount = c.querySelector('.crc-amount'), pct = c.querySelector('.crc-pct'), meta = c.querySelector('.crc-meta'), sub = c.querySelector('.crc-sub');
+        const bar = c.querySelector('.crc-bar'), fill = c.querySelector('.crc-bar .bar-fill');
+        const cr = R(c), ir = R(ic), nr = R(name), rr = R(right), br = R(bar), fr = R(fill);
+        const ns = getComputedStyle(name), fs = fill ? getComputedStyle(fill) : null, bs = bar ? getComputedStyle(bar) : null;
+        const box = r => r ? {l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height} : null;
+        return {
+          btn: c.tagName, action: c.dataset.action || '', expected: (c.dataset.parent || '') + ' · ' + (c.dataset.cat || ''),
+          text: name ? name.textContent.trim() : '', amt: num(amount ? amount.textContent : ''),
+          amtTxt: amount ? amount.textContent.trim() : '', pctTxt: pct ? pct.textContent.trim() : '',
+          metaTxt: meta ? meta.textContent.trim() : '', subTxt: sub ? sub.textContent.trim() : '',
+          nameSW: name ? name.scrollWidth : 0, nameCW: name ? name.clientWidth : 0,
+          nameSH: name ? name.scrollHeight : 0, nameCH: name ? name.clientHeight : 0,
+          nameWS: ns.whiteSpace, nameTO: ns.textOverflow, nameOV: ns.overflow,
+          cardSW: c.scrollWidth, cardCW: c.clientWidth,
+          card: box(cr), ic: box(ir), name: box(nr), right: box(rr), bar: box(br),
+          fill: fr ? {w: fr.width, h: fr.height, l: fr.left, r: fr.right, disp: fs ? fs.display : ''} : null,
+          barDisp: bs ? bs.display : ''
+        };
+      });
+      return {vw: window.innerWidth, docOverflow: Math.round(document.documentElement.scrollWidth - window.innerWidth), items,
+              maxAmt: Math.max.apply(null, items.map(x => x.amt).concat([1]))};
+    }""")
+    litems = (cat_layout or {}).get("items", [])
+    lmax = (cat_layout or {}).get("maxAmt", 1)
+    lvw = (cat_layout or {}).get("vw", 0)
+    def _cat_row1_ok(x):
+        c, ic, nm, rt = x["card"], x["ic"], x["name"], x["right"]
+        return (bool(c and ic and nm and rt) and x["btn"] == "BUTTON" and x["action"] == "cat-drill-cat"
+                and x["text"] == x["expected"] and " · " in x["text"]
+                and x["nameWS"] != "nowrap" and x["nameTO"] != "ellipsis" and x["nameOV"] != "hidden"
+                and x["nameSW"] <= x["nameCW"] + 1 and x["nameSH"] <= x["nameCH"] + 1
+                and ic["l"] >= c["l"] - 0.5 and ic["r"] <= nm["l"] + 0.5 and nm["r"] <= rt["l"] + 0.5
+                and rt["r"] <= c["r"] + 0.5 and ic["t"] >= c["t"] - 0.5 and rt["b"] <= c["b"] + 0.5
+                and abs((ic["t"] + ic["b"]) / 2 - (rt["t"] + rt["b"]) / 2) <= 2
+                and x["amtTxt"].endswith("원") and x["amt"] > 0 and x["pctTxt"].endswith("%")
+                and x["metaTxt"].endswith("건") and "·" in x["subTxt"] and "%" in x["subTxt"]
+                and x["cardSW"] <= x["cardCW"] + 1 and c["l"] >= -0.5 and c["r"] <= lvw + 0.5)
+    def _cat_row2_ok(x):
+        c, ic, nm, rt, br, fl = x["card"], x["ic"], x["name"], x["right"], x["bar"], x["fill"]
+        return (bool(br and fl and c) and x["barDisp"] == "block" and fl["disp"] == "block"
+                and br["t"] >= max(ic["b"], nm["b"], rt["b"]) - 0.5
+                and br["l"] <= ic["l"] + 0.5 and br["r"] >= rt["r"] - 0.5
+                and br["l"] >= c["l"] - 0.5 and br["r"] <= c["r"] + 0.5 and br["b"] <= c["b"] + 0.5
+                and br["w"] >= c["w"] - 26 and fl["w"] > 0 and fl["h"] > 0 and fl["r"] <= br["r"] + 0.5
+                and abs(fl["w"] / br["w"] - x["amt"] / lmax) <= 0.01)
+    r.check("4) 분류별 지출 카드 — 1줄: 아이콘 + 대분류 · 소분류 전체 표시(nowrap/말줄임 0·잘림 0) + 오른쪽 금액·%·N건 · 겹침 0",
+            len(litems) >= 1 and all(_cat_row1_ok(x) for x in litems),
+            str([{k: x[k] for k in ("text", "amtTxt", "subTxt", "nameSW", "nameCW", "nameTO")} for x in litems[:3]]))
+    r.check("4) 분류별 지출 카드 — 2줄: 카드 전체 폭 가로 막대바 + .bar-fill display:block · 채움 폭 > 0 · 최대 금액 비례",
+            len(litems) >= 1 and all(_cat_row2_ok(x) for x in litems),
+            str([{"barW": (x["bar"] or {}).get("w"), "barT": (x["bar"] or {}).get("t"), "barB": (x["bar"] or {}).get("b"),
+                  "cardW": (x["card"] or {}).get("w"), "fillW": (x["fill"] or {}).get("w"), "fillDisp": (x["fill"] or {}).get("disp"),
+                  "amt": x["amt"], "max": lmax} for x in litems[:3]]))
+    r.check("4) 분류별 지출 카드 — 가로 넘침 0 (문서·카드)",
+            (cat_layout or {}).get("docOverflow", 1) <= 0 and all(x["cardSW"] <= x["cardCW"] + 1 for x in litems),
+            str((cat_layout or {}).get("docOverflow")))
     # 리포트 추가/편집 모달 — 분류별 선택지 · 카드 태그 제외 옵션
     cat.locator('[data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(150)
     metric_opts = page.eval_on_selector_all('form[data-form="tag-report"] select[name="metric"] option', "els => els.map(e => [e.value, e.textContent.trim()])")
@@ -3045,12 +3368,12 @@ def run_ui7(browser, name, width, height):
           svg: b.querySelectorAll('.tag-trend-svg').length, cards: b.querySelectorAll('.tag-total-card').length, catCards: b.querySelectorAll('.cat-report-card').length
         }))""")
     fmap = {m["id"]: m for m in fixed}
-    r.check("4-b) 뒤바뀐 저장 기본 리포트 보정 — 항목=항목 배지·리스트 카드, 추이=추이 배지·차트, 분류별 자동 추가",
+    r.check("4-b) 뒤바뀐 저장 기본 리포트 보정 — 항목=항목 배지·리스트 카드, 추이=추이 배지·차트 · 없던 분류별 리포트는 재추가하지 않음(삭제 존중)",
             fmap.get("tr_items", {}).get("metric") == "tag_total" and fmap["tr_items"]["badge"] == "항목" and fmap["tr_items"]["cards"] >= 1 and fmap["tr_items"]["svg"] == 0
             and fmap.get("tr_trend", {}).get("metric") == "tag_trend" and fmap["tr_trend"]["badge"] == "추이" and fmap["tr_trend"]["svg"] == 1
-            and fmap.get("tr_category", {}).get("metric") == "category" and fmap["tr_category"]["badge"] == "분류별" and fmap["tr_category"]["catCards"] >= 1, str(fixed))
+            and "tr_category" not in fmap and len(fixed) == 2, str(fixed))
     norm_extra = page.evaluate("() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}'); const g = (ex.tagReports?.groups || [])[0]; return g ? g.reports.map(r => r.name + ':' + r.metric) : []; }")
-    r.check("4-b) 보정된 기본 리포트 설정이 extra/localStorage에 정리 저장", norm_extra[:3] == ["항목:tag_total", "추이:tag_trend", "분류별:category"], str(norm_extra))
+    r.check("4-b) 보정된 기본 리포트 설정이 extra/localStorage에 정리 저장", norm_extra == ["항목:tag_total", "추이:tag_trend"], str(norm_extra))
     r.check("4-b) 보정 후 보고서 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # ---------- 9) 분류/카드 2단 팝업 — 좌측 그룹 20개+에서도 세로 잘림 없음 ----------

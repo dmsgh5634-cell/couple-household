@@ -307,24 +307,14 @@
       if (!Array.isArray(g.reports)) { g.reports = []; changed = true; }
       g.reports.forEach(function (rp) { if (normalizeTagReport(rp)) changed = true; });
     });
-    // 기본 그룹에 '분류별' 리포트가 없으면 추가 (기존 저장 데이터도 바로 볼 수 있게 보정)
-    var defGroup = cfg.groups.filter(function (g) { return g && g.id === 'tg_default'; })[0]
-      || cfg.groups.filter(function (g) { return g && g.name === '기본 태그 리포트'; })[0];
-    if (defGroup) {
-      if (!Array.isArray(defGroup.reports)) { defGroup.reports = []; changed = true; }
-      var hasCat = defGroup.reports.some(function (rp) { return rp && rp.metric === 'category'; });
-      if (!hasCat) {
-        defGroup.reports.push({ id: 'tr_category', name: '분류별', metric: 'category', tags: [], period: 'month' });
-        changed = true;
-      }
-    }
+    // 사용자가 삭제한 리포트를 다시 살리지 않는다 — 기본 시드는 tagReports 설정 자체가 없을 때(최초 1회)만 생성한다.
     return changed;
   }
   function tagReportsConfig() {
     var ex = settingsExtra();
     var changed = false;
+    // 최초 1회(설정 자체가 아예 없을 때)만 기본 리포트 시드 — 삭제·빈 그룹 상태는 그대로 유지
     if (!ex.tagReports || !Array.isArray(ex.tagReports.groups)) { ex.tagReports = defaultTagReports(); changed = true; }
-    if (!ex.tagReports.groups.length) { ex.tagReports = defaultTagReports(); changed = true; }
     if (normalizeTagReports(ex.tagReports)) changed = true;
     if (changed) {
       saveSettingsExtra();
@@ -3184,6 +3174,37 @@
     return key;
   }
 
+  // 통계 도넛 라벨·가운데 금액 맞춤 도우미
+  var _measureCanvasCtx = null;
+  function bodyFontFamily() {
+    try { return getComputedStyle(document.body).fontFamily || 'sans-serif'; } catch (e) { return 'sans-serif'; }
+  }
+  function measureCanvasText(txt, font) {
+    try {
+      if (!_measureCanvasCtx) _measureCanvasCtx = document.createElement('canvas').getContext('2d');
+      _measureCanvasCtx.font = font;
+      return _measureCanvasCtx.measureText(String(txt || '')).width;
+    } catch (e) { return String(txt || '').length * 10; }
+  }
+  function donutValueFontSize(txt) {
+    // 도넛 안쪽 구멍 지름 84px(반지름 54 - 획 두께 12 → 42*2) 안에 좌우 여유를 두고 들어가도록 14px 기준으로 축소
+    var base = 14, maxW = 66;
+    var w = measureCanvasText(txt, '800 ' + base + 'px ' + bodyFontFamily());
+    if (w > 0) return Math.max(8, Math.min(base, Math.floor(base * maxW / w * 10) / 10));
+    return Math.max(8, Math.min(base, Math.floor(100 / Math.max(1, String(txt || '').length) * 10) / 10));
+  }
+  function statsNameEmoji(name) {
+    var t = String(name || '');
+    var sp = t.indexOf(' ');
+    if (sp > 0) return { ic: t.slice(0, sp), txt: t.slice(sp + 1) };
+    return { ic: '📌', txt: t };
+  }
+  function statsLeafName(g, level) {
+    var nm = String((g && g.name) || '').replace(/^\S+\s+/, '');
+    if (level === 'cat' && nm.lastIndexOf(' · ') >= 0) nm = nm.slice(nm.lastIndexOf(' · ') + 3);
+    return nm || '기타';
+  }
+
   function viewStats() {
     var range = periodRange(ui.month);
     var kind = ui.statsKind || 'expense';
@@ -3291,7 +3312,7 @@
       return h;
     }
 
-    // ------------------ 분류 보기 (도넛 + 분류별 목록 + 드릴다운) ------------------
+    // ------------------ 분류 보기 (도넛 + 조각 라벨 + 통합 목록 + 인라인 드릴다운) ------------------
     var byKey = {};
     filtered.forEach(function (t) {
       var k = statsGroupKey(t, level);
@@ -3304,52 +3325,73 @@
     groups.forEach(function (g, i) { g.name = statsGroupLabel(g.sample, level, g.key); g.color = PALETTE[i % PALETTE.length]; });
     var top = groups.slice(0, 7);
     var rest = groups.slice(7).reduce(function (s, g) { return s + g.amount; }, 0);
-    var legendItems = top.map(function (g) { return { key: g.key, name: g.name, amount: g.amount, color: g.color, tap: true }; });
-    if (rest > 0) legendItems.push({ key: 'rest', name: '기타', amount: rest, color: '#94a3b8', tap: false });
+    var donutItems = top.map(function (g) { return { key: g.key, name: g.name, amount: g.amount, color: g.color }; });
+    if (rest > 0) donutItems.push({ key: 'rest', name: '기타', amount: rest, color: '#94a3b8' });
 
     var r = 54, circ = 2 * Math.PI * r;
     var off = 0;
     var segs = '';
-    legendItems.forEach(function (g) {
-      var len = total > 0 ? (g.amount / total) * circ : 0;
+    var donutLabels = '';
+    var cumFrac = 0;
+    var DL_FS = 8.2;
+    donutItems.forEach(function (g) {
+      var frac = total > 0 ? g.amount / total : 0;
+      var len = frac * circ;
       if (len > 0) {
         segs += '<circle cx="84" cy="84" r="' + r + '" fill="none" stroke="' + g.color + '" stroke-width="24" stroke-dasharray="' + len.toFixed(2) + ' ' + (circ - len).toFixed(2) + '" stroke-dashoffset="' + (-off).toFixed(2) + '"></circle>';
       }
+      var pct = total > 0 ? round1(frac * 100) : 0;
+      // 충분히 넓은 조각(5% 이상)이면서 라벨이 조각 호 길이 안에 들어갈 때만 조각 위에 표시, 얇으면 생략
+      if (frac > 0 && pct >= 5) {
+        var lnm = g.key === 'rest' ? '기타' : statsLeafName(g, level);
+        var ltxt = lnm + ' ' + Math.round(frac * 100) + '%';
+        var lw = measureCanvasText(ltxt, '800 ' + DL_FS + 'px ' + bodyFontFamily());
+        if (lw + 3 <= len) {
+          var midDeg = (cumFrac + frac / 2) * 360;
+          var rad = midDeg * Math.PI / 180;
+          var lx = 84 + r * Math.sin(rad), ly = 84 - r * Math.cos(rad);
+          var rot = midDeg;
+          if (midDeg > 90 && midDeg < 270) rot += 180;
+          donutLabels += '<span class="donut-slice-label" data-key="' + esc(g.key) + '" data-name="' + esc(lnm) + '" data-pct="' + pct + '" data-arc="' + len.toFixed(1) + '" style="left:' + (lx / 168 * 100).toFixed(2) + '%;top:' + (ly / 168 * 100).toFixed(2) + '%;transform:translate(-50%,-50%) rotate(' + rot.toFixed(1) + 'deg)">' + esc(ltxt) + '</span>';
+        }
+      }
       off += len;
+      cumFrac += frac;
     });
     if (!segs) segs = '<circle cx="84" cy="84" r="' + r + '" fill="none" stroke="#e9e5db" stroke-width="24"></circle>';
     var centerLabel = kind === 'expense' ? (ui.statsIncludeSavings ? '총 지출' : '순수 지출') : (kind === 'income' ? '총 수입' : '총 이체');
+    var centerTxt = fmtWon(total);
+    var centerFs = donutValueFontSize(centerTxt);
 
-    h += '<div class="card">' +
+    // 상단 도넛 카드 — 조각 위 직접 라벨(분류명 + %) · 가운데 금액은 구멍 안에 맞춤 · 별도 범례 없음
+    h += '<div class="card" id="statsDonutCard">' +
       '<div class="donut-wrap">' +
-        '<div class="donut-box"><svg viewBox="0 0 168 168" aria-hidden="true">' + segs + '</svg>' +
-          '<div class="donut-center"><div class="l">' + centerLabel + '</div><div class="v num">' + fmtWon(total) + '</div><div class="l">' + esc(bookName(ui.bookId)) + '</div></div></div>' +
-        '<div class="legend">' +
-          (legendItems.length ? legendItems.map(function (g) {
-            var pct = total > 0 ? round1(g.amount / total * 100) : 0;
-            var isSel = ui.statsDrill && ui.statsDrill.level === level && ui.statsDrill.key === g.key;
-            return '<div class="legend-row' + (g.tap ? ' tap' : '') + (isSel ? ' sel' : '') + '"' + (g.tap ? ' role="button" tabindex="0" data-action="stats-drill" data-key="' + esc(g.key) + '" aria-label="' + esc(g.name + ' 거래 보기') + '"' : '') + '>' +
-              '<span class="dot" style="background:' + g.color + '"></span><span class="ellipsis">' + esc(g.name) + '</span><span class="num"><b>' + fmtWon(g.amount) + '</b> <span class="muted small">' + pct + '%</span></span></div>';
-          }).join('') : '<div class="empty">' + esc(statsKindLabel(kind)) + ' 내역이 없어요.</div>') +
-        '</div>' +
+        '<div class="donut-box" data-hole-diameter="84" data-ring-r="54"><svg viewBox="0 0 168 168" aria-hidden="true">' + segs + '</svg>' +
+          donutLabels +
+          '<div class="donut-center"><div class="l">' + centerLabel + '</div><div class="v num" style="font-size:' + centerFs + 'px">' + esc(centerTxt) + '</div><div class="l">' + esc(bookName(ui.bookId)) + '</div></div></div>' +
       '</div>' +
     '</div>';
 
-    // 분류별 목록 (항목 탭 → 해당 분류 거래 상세)
-    h += '<div class="card"><div class="between mb8"><h3>' + (level === 'group' ? '분류그룹' : '분류') + '별 ' + esc(statsKindLabel(kind)) + '</h3><span class="note">항목을 탭하면 거래 내역을 보여줍니다</span></div>';
-    if (!groups.length) h += '<div class="empty">' + esc(statsKindLabel(kind)) + ' 내역이 없어요.</div>';
+    // 분류그룹별/분류별 지출 — 유일한 목록 카드 (2줄: 색상 점 + 아이콘 + 이름 전체 / 금액·%·N건 · 아래 100% 막대바)
+    h += '<div class="card" id="statsListCard"><div class="between mb8"><h3>' + (level === 'group' ? '분류그룹' : '분류') + '별 ' + esc(statsKindLabel(kind)) + '</h3><span class="note">항목을 탭하면 거래 내역을 보여줍니다</span></div>';
+    if (!groups.length) h += '<div class="empty">' + statsKindLabel(kind) + ' 내역이 없어요.</div>';
     else {
       var maxAmt = groups[0].amount || 1;
+      h += '<div class="stats-bar-list">';
       groups.forEach(function (g) {
         var pct = total > 0 ? round1(g.amount / total * 100) : 0;
         var isSel = ui.statsDrill && ui.statsDrill.level === level && ui.statsDrill.key === g.key;
-        h += '<div class="bar-row tap' + (isSel ? ' sel' : '') + '" role="button" tabindex="0" data-action="stats-drill" data-key="' + esc(g.key) + '" aria-label="' + esc(g.name + ' 상세 보기') + '">' +
-          '<span class="ellipsis">' + esc(g.name) + '</span>' +
+        var parts = statsNameEmoji(g.name);
+        h += '<div class="bar-row stats-bar-row tap' + (isSel ? ' sel' : '') + '" role="button" tabindex="0" data-action="stats-drill" data-key="' + esc(g.key) + '" aria-label="' + esc(parts.txt + ' 상세 보기') + '">' +
+          '<span class="sbr-main"><span class="dot sbr-dot" style="background:' + g.color + '"></span><span class="sbr-ic" aria-hidden="true">' + esc(parts.ic) + '</span><span class="sbr-name">' + esc(parts.txt) + '</span></span>' +
+          '<span class="sbr-val"><b class="sbr-amount">' + fmtWon(g.amount) + '</b><span class="sbr-sub">' + pct + '% · ' + g.count + '건</span></span>' +
           '<span class="bar-track"><span class="bar-fill" style="width:' + (g.amount / maxAmt * 100).toFixed(1) + '%;background:' + g.color + '"></span></span>' +
-          '<span class="num right nowrap">' + fmtWon(g.amount) + ' <span class="muted small">' + pct + '% · ' + g.count + '건</span></span></div>';
+        '</div>';
+        // 항목을 탭하면 바로 그 아래에 해당 거래 내역을 인라인 표시 (닫기 버튼 포함)
+        if (isSel) h += statsDrillHtml(filtered, level);
       });
+      h += '</div>';
     }
-    h += '<div id="statsDrill">' + statsDrillHtml(filtered, level) + '</div>';
     h += '</div>';
 
     h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다. 저축·종신보험 제외 토글은 분류의 “저축·종신보험 여부” 플래그를 따릅니다.</p>';
@@ -3590,12 +3632,12 @@
       var emoji = PARENT_EMOJI[r.parent] || '📌';
       h += '<button type="button" class="cat-report-card" data-action="cat-drill-cat" data-group="' + grpAttr + '" data-report="' + rpAttr + '" data-parent="' + esc(r.parent) + '" data-cat="' + esc(r.name) + '" data-key="' + esc(r.key) + '" data-drill-label="' + esc(r.parent + ' · ' + r.name) + '" aria-label="' + esc(r.parent + ' · ' + r.name) + ' 내역 보기" title="' + esc(r.parent + ' · ' + r.name) + ' 내역 보기">' +
         '<span class="crc-ic" style="border-color:' + col + ';background:' + col + '14">' + emoji + '</span>' +
-        '<span class="crc-main">' +
-          '<span class="crc-top"><b class="crc-name">' + esc(r.parent + ' · ' + r.name) + '</b><span class="badge accent">' + pct + '%</span></span>' +
-          '<span class="crc-meta">' + r.count + '건</span>' +
-          '<span class="crc-bar"><span style="width:' + (r.amount / maxCat * 100).toFixed(1) + '%;background:' + col + '"></span></span>' +
+        '<b class="crc-name">' + esc(r.parent + ' · ' + r.name) + '</b>' +
+        '<span class="crc-right">' +
+          '<b class="crc-amount">' + fmtWon(r.amount) + '</b>' +
+          '<span class="crc-sub"><span class="crc-pct">' + pct + '%</span><span class="crc-sep">·</span><span class="crc-meta">' + r.count + '건</span></span>' +
         '</span>' +
-        '<span class="crc-right"><b class="crc-amount">' + fmtWon(r.amount) + '</b><span class="crc-pct">' + pct + '%</span></span>' +
+        '<span class="crc-bar"><span class="bar-fill crc-fill" style="width:' + (r.amount / maxCat * 100).toFixed(1) + '%;background:' + col + '"></span></span>' +
       '</button>';
     });
     h += '</div>';
@@ -8320,6 +8362,8 @@
         grp.reports = grp.reports || [];
         grp.reports.push(objR);
       }
+      // 저장한 지표의 유형 탭으로 자동 전환 — 다른 탭에 저장해도 방금 추가/수정한 리포트가 즉시 보인다.
+      ui.tagReportTab = tagReportTabOf(objR);
       saveSettingsExtra(); persist(); closeModal(); renderApp();
       toast(rpId ? '리포트를 수정했습니다' : '보고서를 추가했습니다', 'ok');
       return;
