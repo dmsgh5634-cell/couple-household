@@ -693,13 +693,27 @@ ul{margin:0;padding:0}
 .cat-report-total .crt-v{font-size:18px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--accent-ink);white-space:nowrap}
 .cat-report-total .crt-s{font-size:10.5px;color:var(--muted);font-weight:700;white-space:nowrap}
 .cat-group-bars{display:flex;flex-direction:column;gap:5px;margin-top:8px;min-width:0}
-.cat-group-row{display:grid;grid-template-columns:minmax(0,88px) minmax(0,1fr) auto;gap:7px;align-items:center;min-width:0;font-size:11.5px;padding:2px 0}
+.cat-group-row{display:grid;grid-template-columns:minmax(0,88px) minmax(0,1fr) auto;gap:7px;align-items:center;min-width:0;width:100%;font-size:11.5px;padding:4px 2px;text-align:left;border-radius:8px}
+.cat-group-row:hover,.cat-group-row:active{background:var(--surface-2)}
+.cat-group-row:focus-visible,.cat-report-card:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
 .cat-group-row .cgr-name{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .cat-group-row .cgr-track{height:8px;border-radius:999px;background:#eeeae0;overflow:hidden;display:block;min-width:0}
 .cat-group-row .cgr-fill{display:block;height:100%;border-radius:999px}
 .cat-group-row .cgr-val{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:800;font-size:11px}
 .cat-card-list{display:flex;flex-direction:column;gap:6px;margin-top:10px;min-width:0}
-.cat-report-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0;width:100%;text-align:left}
+.cat-report-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0;width:100%;text-align:left;cursor:pointer}
+.cat-report-card:hover,.cat-report-card:active{background:var(--surface-2)}
+
+/* 4-3) 보고서 → 분류별 내역 팝업 */
+.cat-drill-modal{position:relative;max-width:560px;padding-bottom:14px}
+.cat-drill-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;row-gap:3px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,#fff,#f3faf8);margin-bottom:8px;min-width:0}
+.cat-drill-summary .cds-main{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+.cat-drill-summary .cds-count{font-size:12px;font-weight:800;color:var(--ink-2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.cat-drill-summary .cds-total{font-size:17px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--accent-ink);white-space:nowrap}
+.cat-drill-summary .cds-meta{font-size:10.5px;color:var(--muted);font-weight:700;min-width:0}
+.cat-drill-list{display:flex;flex-direction:column;min-width:0;overflow-x:hidden}
+.cat-drill-list .tx-item{padding-left:2px;padding-right:2px}
+.cat-drill-note{text-align:center}
 .cat-report-card .crc-ic{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:15px;border:1.5px solid var(--line-strong);background:var(--surface-2);flex:none}
 .cat-report-card .crc-main{min-width:0}
 .cat-report-card .crc-top{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
@@ -749,11 +763,11 @@ ul{margin:0;padding:0}
 .daily-sum.exp{color:var(--expense)}
 
 /* 5) 내역 수정 팝업 개편 */
-#txEditModal{position:relative;transition:transform .16s ease}
-#txEditModal.tx-pulling{transition:none}
+#txEditModal,#catDrillModal{position:relative;transition:transform .16s ease}
+#txEditModal.tx-pulling,#catDrillModal.tx-pulling{transition:none}
 .tx-pull-hint{display:flex;align-items:center;justify-content:center;gap:5px;font-size:10.5px;color:var(--muted);font-weight:700;padding:0 0 4px;user-select:none}
 .tx-pull-hint .tph-ic{display:inline-block;transition:transform .15s}
-#txEditModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
 .tx-datetime{display:grid !important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important;gap:8px}
 .tx-datetime input{width:100%;min-width:0;padding:8px 6px;font-size:13px}
 .tx-modal .form-grid{gap:8px}
@@ -1603,6 +1617,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     statsMode: 'breakdown',
     statsUsers: { '소이': true, '은호': true },
     statsDrill: null,
+    catDrill: null,
     tagPeriod: 'month',
     tagReportTab: 'category',
     tagReportEdit: false,
@@ -2328,6 +2343,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     pendingConfirm = null;
     flushPendingSync();
   }
+  // 사용자가 닫기(✕ · 배경 · 취소 · pull-to-close)로 닫을 때: 분류 내역 팝업에서 넘어온
+  // 내역 수정/확인 팝업이면 목록 팝업으로 되돌아가고, 목록 팝업 자체를 닫으면 상태를 비운다.
+  function userCloseModal() {
+    var root = byId('modalRoot');
+    if (root && root.querySelector('#catDrillModal')) { ui.catDrill = null; closeModal(); return; }
+    if (ui.catDrill) { if (reopenCatDrillIfAny()) return; ui.catDrill = null; }
+    closeModal();
+  }
   function modalHead(title) {
     return '<div class="modal-head"><h2>' + esc(title) + '</h2><button class="modal-close" type="button" data-action="modal-close" aria-label="닫기">✕</button></div>';
   }
@@ -2529,6 +2552,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     store = null;
     lastSynced = null;
     stopSyncTimers();
+    ui.catDrill = null;
     closeModal();
     ui.screen = 'login';
     ui.loginTab = 'supabase';
@@ -3770,7 +3794,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return Object.keys(catMap).map(function (k) { return catMap[k]; })
       .sort(function (a, b) { return b.amount - a.amount || b.count - a.count; });
   }
-  function tagCategoryBody(list, report) {
+  function tagCategoryBody(list, report, groupId) {
     var rows = tagCategoryRows(list, report);
     if (!rows.length) return '<div class="empty">이 기간에 분류별 지출 내역이 없어요.</div>';
     var period = (report && report.period) || 'month';
@@ -3797,14 +3821,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '<div class="crt-main"><span class="crt-l">총 지출</span><span class="crt-v">' + fmtWon(total) + '</span></div>' +
       '<span class="crt-s">' + totalCount + '건 · 대분류 ' + parents.length + '개 · 소분류 ' + rows.length + '개</span>' +
     '</div>';
+    var grpAttr = esc(groupId || '');
+    var rpAttr = esc((report && report.id) || '');
     h += '<div class="cat-group-bars">';
     parents.forEach(function (g) {
       var pct = total > 0 ? round1(g.amount / total * 100) : 0;
-      h += '<div class="cat-group-row" data-parent="' + esc(g.parent) + '">' +
+      h += '<button type="button" class="cat-group-row" data-action="cat-drill-parent" data-group="' + grpAttr + '" data-report="' + rpAttr + '" data-parent="' + esc(g.parent) + '" data-drill-label="' + esc(g.parent) + '" aria-label="' + esc(g.parent) + ' 내역 보기" title="' + esc(g.parent) + ' 내역 보기">' +
         '<span class="cgr-name">' + esc((PARENT_EMOJI[g.parent] || '📌') + ' ' + g.parent) + '</span>' +
         '<span class="cgr-track"><span class="cgr-fill" style="width:' + (g.amount / maxGroup * 100).toFixed(1) + '%;background:' + g.color + '"></span></span>' +
         '<span class="cgr-val">' + fmtWon(g.amount) + ' <span class="muted">' + pct + '%</span></span>' +
-      '</div>';
+      '</button>';
     });
     h += '</div>';
     h += '<div class="cat-card-list">';
@@ -3812,7 +3838,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var pct = total > 0 ? round1(r.amount / total * 100) : 0;
       var col = parentColor[r.parent] || '#0f766e';
       var emoji = PARENT_EMOJI[r.parent] || '📌';
-      h += '<div class="cat-report-card" data-parent="' + esc(r.parent) + '" data-cat="' + esc(r.name) + '">' +
+      h += '<button type="button" class="cat-report-card" data-action="cat-drill-cat" data-group="' + grpAttr + '" data-report="' + rpAttr + '" data-parent="' + esc(r.parent) + '" data-cat="' + esc(r.name) + '" data-key="' + esc(r.key) + '" data-drill-label="' + esc(r.parent + ' · ' + r.name) + '" aria-label="' + esc(r.parent + ' · ' + r.name) + ' 내역 보기" title="' + esc(r.parent + ' · ' + r.name) + ' 내역 보기">' +
         '<span class="crc-ic" style="border-color:' + col + ';background:' + col + '14">' + emoji + '</span>' +
         '<span class="crc-main">' +
           '<span class="crc-top"><b class="crc-name">' + esc(r.parent + ' · ' + r.name) + '</b><span class="badge accent">' + pct + '%</span></span>' +
@@ -3820,7 +3846,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<span class="crc-bar"><span style="width:' + (r.amount / maxCat * 100).toFixed(1) + '%;background:' + col + '"></span></span>' +
         '</span>' +
         '<span class="crc-right"><b class="crc-amount">' + fmtWon(r.amount) + '</b><span class="crc-pct">' + pct + '%</span></span>' +
-      '</div>';
+      '</button>';
     });
     h += '</div>';
     // 최근 6개월 분류 지출 추이 (월별 합계)
@@ -3852,6 +3878,103 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       h += '</div></div>';
     }
     return h;
+  }
+
+  // ===========================================================================
+  // 15-B. 보고서 → 분류별 내역 팝업 (대분류 막대 · 소분류 카드 탭)
+  // ===========================================================================
+  function findTagReport(groupId, reportId) {
+    var cfg = tagReportsConfig();
+    var g = (cfg.groups || []).filter(function (x) { return x && x.id === groupId; })[0] || null;
+    if (!g) return null;
+    var rp = (g.reports || []).filter(function (x) { return x && x.id === reportId; })[0] || null;
+    return rp ? { group: g, report: rp } : null;
+  }
+  function catDrillBaseRows(report) {
+    var list = tagReportList(report);
+    var out = [];
+    list.forEach(function (t) {
+      if (t.kind !== 'expense') return;
+      if (report && report.excludeCardTag && isCardTagTxn(t)) return;
+      var c = catById(t.categoryId);
+      var parent = c ? c.parent : '미분류';
+      var name = c ? c.name : '분류 없음';
+      var key = t.categoryId ? ('cat:' + t.categoryId) : ('none:' + parent + ':' + name);
+      out.push({ t: t, parent: parent, name: name, key: key });
+    });
+    return out;
+  }
+  function catDrillSortDesc(a, b) {
+    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+    var ta = a.time || '', tb = b.time || '';
+    if (ta !== tb) {
+      if (!ta) return 1;
+      if (!tb) return -1;
+      return ta < tb ? 1 : -1;
+    }
+    var ca = a.createdAt || '', cb = b.createdAt || '';
+    if (ca !== cb) return ca < cb ? 1 : -1;
+    return 0;
+  }
+  function catDrillData(drill) {
+    if (!drill) return null;
+    var found = findTagReport(drill.groupId, drill.reportId);
+    if (!found) return null;
+    var report = found.report;
+    var rows = catDrillBaseRows(report).filter(function (r) {
+      if (r.parent !== drill.parent) return false;
+      if (drill.catKey) return r.key === drill.catKey;
+      return true;
+    });
+    var txns = rows.map(function (r) { return r.t; }).sort(catDrillSortDesc);
+    var total = txns.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    var period = report.period || 'month';
+    var rr = tagReportRange(period);
+    var periodTxt = period === 'all' ? '전체 기간' : (period === '3m' ? ('최근 3개월 · ' + rangeLabel(rr)) : ('이번 달 · ' + rangeLabel(rr)));
+    return { group: found.group, report: report, rows: txns, total: total, count: txns.length, periodTxt: periodTxt };
+  }
+  function catDrillTitle(drill) {
+    return drill.catKey ? (drill.parent + ' · ' + (drill.catName || '')) : drill.parent;
+  }
+  function catDrillModalHtml(drill) {
+    var d = catDrillData(drill);
+    if (!d) return '';
+    var title = catDrillTitle(drill);
+    var emoji = PARENT_EMOJI[drill.parent] || '📌';
+    var excludedNote = d.report.excludeCardTag ? ' · 카드 태그 제외' : '';
+    var rf = (d.report.tags || []).filter(Boolean);
+    var tagNote = rf.length ? ' · #' + rf.join(' #') : '';
+    var h = '<div class="modal-backdrop cat-drill-backdrop" data-action="modal-close">' +
+      '<div class="modal cat-drill-modal" id="catDrillModal" role="dialog" aria-modal="true" aria-label="' + esc(title) + ' 내역" data-group="' + esc(drill.groupId) + '" data-report="' + esc(drill.reportId) + '" data-parent="' + esc(drill.parent) + '"' + (drill.catKey ? ' data-cat-key="' + esc(drill.catKey) + '" data-cat="' + esc(drill.catName || '') + '"' : '') + ' data-drill-count="' + d.count + '" data-drill-total="' + d.total + '">' +
+        modalHead(emoji + ' ' + title) +
+        '<div class="tx-pull-hint"><span class="tph-ic">↓</span><span>아래로 당겨서 닫기</span></div>' +
+        '<div class="cat-drill-summary">' +
+          '<div class="cds-main"><span class="cds-count" id="catDrillCount">' + d.count + '건</span><span class="cds-total" id="catDrillTotal">합계 ' + fmtWon(d.total) + '</span></div>' +
+          '<span class="cds-meta" id="catDrillMeta">' + esc(d.periodTxt + excludedNote + tagNote) + '</span>' +
+        '</div>' +
+        '<div class="cat-drill-list tx-list" id="catDrillList">';
+    if (!d.rows.length) h += '<div class="empty">이 분류에 해당하는 내역이 없어요.</div>';
+    else d.rows.forEach(function (t) { h += txItemHtml(t, { showDate: true }); });
+    h += '</div>';
+    if (d.rows.length) h += '<p class="note mt8 cat-drill-note">내역을 탭하면 수정 · 삭제할 수 있어요.</p>';
+    h += '</div></div>';
+    return h;
+  }
+  function openCatDrill(drill) {
+    if (!drill || !drill.reportId || !drill.parent) return false;
+    var next = { groupId: drill.groupId || '', reportId: drill.reportId, parent: drill.parent, catKey: drill.catKey || null, catName: drill.catName || null };
+    var html = catDrillModalHtml(next);
+    if (!html) { toast('리포트를 찾을 수 없습니다', 'err'); return false; }
+    ui.catDrill = next;
+    openModal(html);
+    return true;
+  }
+  function reopenCatDrillIfAny() {
+    if (!ui.catDrill) return false;
+    var html = catDrillModalHtml(ui.catDrill);
+    if (!html) { ui.catDrill = null; return false; }
+    openModal(html);
+    return true;
   }
 
   var TAG_REPORT_TABS = [['category', '분류별'], ['card', '카드별'], ['tag', '태그별']];
@@ -3917,7 +4040,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var body = '';
         if (rp.metric === 'tag_trend') body = tagTrendBody(list);
         else if (rp.metric === 'tag_card') body = tagCardBody(list);
-        else if (rp.metric === 'category') body = tagCategoryBody(list, rp);
+        else if (rp.metric === 'category') body = tagCategoryBody(list, rp, g.id);
         else body = tagTotalBody(list, rp);
         h += '<div class="tag-report-block" data-report-id="' + esc(rp.id) + '" data-metric="' + esc(rp.metric) + '"' + (rp.excludeCardTag ? ' data-exclude-card-tag="1"' : '') + '>' +
           '<div class="tag-report-head">' +
@@ -4304,6 +4427,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
 
   function navigate(view) {
+    ui.catDrill = null;
     closeModal();
     resetSelection();
     ui.view = view;
@@ -4926,6 +5050,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     closeModal();
     renderApp();
     toast(existing ? '내역을 수정했습니다' : '내역을 추가했습니다', 'ok');
+    if (ui.catDrill && !form.getAttribute('data-entry')) reopenCatDrillIfAny();
   }
 
   // ===========================================================================
@@ -7167,9 +7292,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var tid = el.dataset.id;
         var tt = txnById(tid);
         if (!tt) break;
+        var fromDrill = !!ui.catDrill;
         confirmDialog('내역 삭제', '<b>' + esc(txnTitle(tt)) + '</b> · ' + fmtWon(tt.amount) + ' (' + esc(tt.date) + ') 내역을 삭제할까요?', '삭제', function () {
           store.transactions = store.transactions.filter(function (x) { return x.id !== tid; });
           persist(); closeModal(); renderApp(); toast('삭제했습니다', 'ok');
+          if (fromDrill) reopenCatDrillIfAny();
         }, true);
         break;
       }
@@ -7256,6 +7383,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       case 'stats-drill-clear': ui.statsDrill = null; renderApp(); break;
       case 'tag-period': ui.tagPeriod = el.dataset.period; renderApp(); break;
       case 'tag-report-tab': ui.tagReportTab = el.dataset.tab || 'category'; renderApp(); break;
+      case 'cat-drill-parent': {
+        openCatDrill({ groupId: el.dataset.group, reportId: el.dataset.report, parent: el.dataset.parent, catKey: null, catName: null });
+        break;
+      }
+      case 'cat-drill-cat': {
+        openCatDrill({ groupId: el.dataset.group, reportId: el.dataset.report, parent: el.dataset.parent, catKey: el.dataset.key || '', catName: el.dataset.cat || '' });
+        break;
+      }
       case 'tag-report-edit-toggle': ui.tagReportEdit = !ui.tagReportEdit; renderApp(); break;
       case 'tag-report-up': if (moveTagReport(el.dataset.group, el.dataset.id, -1)) { renderApp(); toast('보고서 순서를 변경했습니다', 'ok'); } break;
       case 'tag-report-down': if (moveTagReport(el.dataset.group, el.dataset.id, 1)) { renderApp(); toast('보고서 순서를 변경했습니다', 'ok'); } break;
@@ -7622,10 +7757,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         if (typeof fn === 'function') fn();
         break;
       }
-      case 'confirm-cancel': closeModal(); break;
+      case 'confirm-cancel': userCloseModal(); break;
       case 'modal-close': {
         if (el.classList.contains('modal-backdrop') && ev.target.closest('.modal')) break;
-        closeModal();
+        userCloseModal();
         break;
       }
       default: break;
@@ -8233,11 +8368,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var p = editPull; editPull = null;
       p.m.classList.remove('tx-pulling');
       p.m.style.transform = '';
-      if (p.dragging && p.dy >= 68) { closeModal(); }
+      if (p.dragging && p.dy >= 68) { userCloseModal(); }
     }
     document.addEventListener('pointerdown', function (ev) {
       if (ev.pointerType === 'touch') return;
-      var m = ev.target.closest ? ev.target.closest('#txEditModal') : null;
+      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal') : null;
       if (!m || ev.button !== 0) return;
       editPull = editPullStart(ev.clientY, ev.clientX, m);
     });
@@ -8249,7 +8384,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     document.addEventListener('pointercancel', function (ev) { if (ev.pointerType !== 'touch') editPullEnd(); });
     document.addEventListener('touchstart', function (ev) {
       if (!ev.touches || ev.touches.length !== 1) return;
-      var m = ev.target.closest ? ev.target.closest('#txEditModal') : null;
+      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal') : null;
       if (!m) return;
       editPull = editPullStart(ev.touches[0].clientY, ev.touches[0].clientX, m);
     }, { passive: true });

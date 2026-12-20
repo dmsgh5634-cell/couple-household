@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — 보고서 분류별 내역 팝업(대분류 막대·소분류 카드 → 내역 목록 → 내역 수정/삭제 즉시 반영)·통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,12 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (7차 — 보고서 분류별 내역 팝업, 2026-12-20)
+- **보고서 → 분류별 내역 팝업**: `보고서` 탭의 `분류별` 리포트에서 **대분류 막대**(예: `식비`) 또는 **소분류 카드**(예: `식비 · 장보기`)를 누르면, 해당 리포트 기간·태그 필터·`카드 태그 제외` 설정과 해당 분류에 맞는 지출 거래 내역이 팝업(`#catDrillModal`)으로 표시됩니다.
+- **팝업 헤더 · 목록**: 선택한 분류명, 건수, 합계 금액, 기간/필터 안내(`이번 달 · 12월 1일 - 12월 31일 · 카드 태그 제외`)를 보여 주고, 내역은 날짜·시간 최신순으로 나열합니다. 모바일 390px·데스크탑 1280px 모두 화면 안에서 세로 스크롤되며 가로 넘침이 없습니다.
+- **내역 수정 바로 연결**: 팝업 안의 개별 내역을 누르면 기존 `내역 수정` 모달(`#txEditModal`)이 열립니다. 수정 저장·삭제 후에는 분류 내역 팝업이 갱신된 목록·건수·합계로 다시 열리고 뒤의 보고서(소분류 카드·분류별 총 지출·대분류 막대)도 즉시 반영됩니다. 수정 모달을 닫으면 목록 팝업으로 복귀합니다.
+- **닫기 동작**: `✕` 버튼 · 배경 클릭 · 헤더를 아래로 당기는 `pull-to-close` 모두 동작합니다.
 
 ## 앱 기능 (6차 — 실기기 iOS 피드백 8종 수정, 2026-12-20)
 - **카드 선택 팝업 키보드 방지**: `내역 수정`·`+ 신규 내역`의 카드 선택을 `<button>` 트리거로 바꾸고 열기 전 `activeElement.blur()` 처리. 카드명 직접 입력은 팝업 안 `직접 입력` 버튼 → 입력칸으로 분리(iOS 키보드가 팝업을 가리지 않음).

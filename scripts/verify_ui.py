@@ -2738,6 +2738,278 @@ def run_feedback8(browser, name, width, height):
     return r
 
 
+def _won(n):
+    return f"{int(n):,}원"
+
+
+def _num(txt):
+    return int(re.sub(r"[^0-9]", "", txt or "") or 0)
+
+
+def _first_num(txt):
+    m = re.search(r"[0-9][0-9,]*", txt or "")
+    return int(m.group(0).replace(",", "")) if m else 0
+
+
+def _catdrill_expected(page, parent, cat_key=None, exclude_card_tag=False, report_tags=None, period="month"):
+    """데모 localStorage 스토어에서 분류별 내역 팝업과 같은 필터·정렬의 기대값을 계산."""
+    return page.evaluate("""(opts) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const bookId = '11111111-1111-4111-8111-111111111101';
+      const sd = Math.max(1, Math.min(28, Number(s.settings.monthStartDay) || 1));
+      let from, to;
+      if (opts.period === 'all') { from = '0000-01-01'; to = '9999-12-31'; }
+      else {
+        const now = new Date();
+        const y = now.getFullYear(), m = now.getMonth();
+        const pad = n => String(n).padStart(2, '0');
+        const mk = y + '-' + pad(m + 1);
+        if (sd === 1) {
+          from = mk + '-01';
+          to = mk + '-' + pad(new Date(y, m + 1, 0).getDate());
+        } else {
+          const a = new Date(y, m, sd);
+          const b = new Date(y, m + 1, sd - 1);
+          from = a.getFullYear() + '-' + pad(a.getMonth() + 1) + '-' + pad(a.getDate());
+          to = b.getFullYear() + '-' + pad(b.getMonth() + 1) + '-' + pad(b.getDate());
+        }
+      }
+      const catById = id => s.categories.find(c => c.id === id) || null;
+      const rf = (opts.reportTags || []).filter(Boolean);
+      const rows = [];
+      for (const t of s.transactions) {
+        if (t.bookId !== bookId) continue;
+        if (t.date < from || t.date > to) continue;
+        if (t.kind !== 'expense') continue;
+        if (rf.length && !(t.tags || []).some(x => rf.includes(x))) continue;
+        if (opts.excludeCardTag && (t.tags || []).some(tg => /카드/.test(String(tg)))) continue;
+        const c = t.categoryId ? catById(t.categoryId) : null;
+        const parent = c ? c.parent : '미분류';
+        const name = c ? c.name : '분류 없음';
+        const key = t.categoryId ? ('cat:' + t.categoryId) : ('none:' + parent + ':' + name);
+        if (parent !== opts.parent) continue;
+        if (opts.catKey && key !== opts.catKey) continue;
+        rows.push(t);
+      }
+      rows.sort((a, b) => {
+        if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+        const ta = a.time || '', tb = b.time || '';
+        if (ta !== tb) { if (!ta) return 1; if (!tb) return -1; return ta < tb ? 1 : -1; }
+        const ca = a.createdAt || '', cb = b.createdAt || '';
+        if (ca !== cb) return ca < cb ? 1 : -1;
+        return 0;
+      });
+      return { count: rows.length, total: rows.reduce((x, t) => x + Number(t.amount || 0), 0), ids: rows.map(t => t.id), meta: rows.map(t => ({id: t.id, date: t.date, time: t.time || '', amount: t.amount, merchant: t.merchant || '', tags: t.tags || []})) };
+    }""", {"parent": parent, "catKey": cat_key, "excludeCardTag": exclude_card_tag, "reportTags": report_tags or [], "period": period})
+
+
+def _catdrill_modal_info(page):
+    return page.evaluate("""() => {
+      const m = document.querySelector('#catDrillModal');
+      if (!m) return null;
+      const r = m.getBoundingClientRect();
+      const q = (sel) => (m.querySelector(sel) || {}).textContent || '';
+      return {
+        title: q('.modal-head h2').trim(), countTxt: q('#catDrillCount').trim(), totalTxt: q('#catDrillTotal').trim(), metaTxt: q('#catDrillMeta').trim(),
+        dataCount: m.dataset.drillCount, dataTotal: m.dataset.drillTotal, parent: m.dataset.parent, catKey: m.dataset.catKey || '',
+        items: Array.from(m.querySelectorAll('.tx-item')).map(e => ({id: e.dataset.id, hasDate: /\\d{4}-\\d{2}-\\d{2}/.test(e.innerText), text: e.innerText})),
+        box: {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom)},
+        vw: window.innerWidth, vh: window.innerHeight,
+        docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        modalOverflowX: m.scrollWidth - m.clientWidth,
+        overflowY: getComputedStyle(m).overflowY, scrollH: m.scrollHeight, clientH: m.clientHeight
+      };
+    }""")
+
+
+def _catdrill_order_ok(items, expected_meta):
+    """DOM 표시 순서가 날짜·시간 최신순(시간 없는 항목은 뒤)인지 독립적으로 확인."""
+    by_id = {m["id"]: m for m in expected_meta}
+    seq = [(by_id[i["id"]]["date"], by_id[i["id"]]["time"]) for i in items if i["id"] in by_id]
+    return len(seq) == len(items) and all(seq[k] >= seq[k + 1] for k in range(len(seq) - 1))
+
+
+def run_catdrill(browser, name, width, height):
+    """보고서 → 분류별 대분류 막대/소분류 카드 탭 → 내역 팝업 · 수정/삭제 즉시 반영 검증 (데모 모드)."""
+    r = Runner(f"catdrill-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"catdrill-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    mobile = width < 1024
+    go_view(page, "tags", width)
+    if not page.locator('#viewRoot [data-action="tag-report-tab"][data-tab="category"].active').count():
+        page.click('#viewRoot [data-action="tag-report-tab"][data-tab="category"]'); page.wait_for_timeout(160)
+
+    # ---------- 1) 분류별 막대·카드가 버튼으로 렌더 ----------
+    entries = page.evaluate("""() => ({
+      bars: Array.from(document.querySelectorAll('.tag-report-block[data-metric="category"] .cat-group-row')).map(e => ({tag: e.tagName, action: e.dataset.action || '', group: e.dataset.group || '', report: e.dataset.report || '', parent: e.dataset.parent || ''})),
+      cards: Array.from(document.querySelectorAll('.tag-report-block[data-metric="category"] .cat-report-card')).map(e => ({tag: e.tagName, action: e.dataset.action || '', group: e.dataset.group || '', report: e.dataset.report || '', key: e.dataset.key || '', parent: e.dataset.parent || '', cat: e.dataset.cat || ''}))
+    })""")
+    r.check("1) 분류별 대분류 막대·소분류 카드가 탭 가능한 <button> + data-action(cat-drill-parent/cat-drill-cat)으로 렌더",
+            len(entries["bars"]) >= 1 and all(b["tag"] == "BUTTON" and b["action"] == "cat-drill-parent" and b["group"] and b["report"] and b["parent"] for b in entries["bars"])
+            and len(entries["cards"]) >= 1 and all(c["tag"] == "BUTTON" and c["action"] == "cat-drill-cat" and c["group"] and c["report"] and c["key"] for c in entries["cards"]), str(entries)[:300])
+
+    block = page.locator('.tag-report-block[data-metric="category"]').first
+
+    # ---------- 2) 대분류 막대 탭 → 내역 팝업 ----------
+    bar0 = block.locator('.cat-group-row').first
+    p_name = bar0.get_attribute("data-parent")
+    p_amt_txt = bar0.locator('.cgr-val').inner_text()
+    rep_total_before = _num(block.locator('.crt-v').inner_text())
+    bar0.click(); page.wait_for_timeout(260)
+    exp_p = _catdrill_expected(page, p_name)
+    mi = _catdrill_modal_info(page)
+    r.check("2) 대분류 막대 탭 → 분류 내역 팝업(모달) 표시", mi is not None and page.locator(".cat-drill-backdrop").count() == 1, str(mi and mi["title"]))
+    r.check("2) 팝업 헤더 — 선택한 대분류명 · 건수 · 합계 금액 표시",
+            bool(mi) and p_name in mi["title"] and mi["countTxt"] == f"{exp_p['count']}건" and mi["totalTxt"] == f"합계 {_won(exp_p['total'])}", str(mi and {k: mi[k] for k in ("title", "countTxt", "totalTxt", "metaTxt")}))
+    r.check("2) 대분류 팝업 — 필터된 거래 건수·합계가 기대값 및 리포트 막대 금액과 일치",
+            bool(mi) and len(mi["items"]) == exp_p["count"] and mi["dataCount"] == str(exp_p["count"]) and mi["dataTotal"] == str(exp_p["total"])
+            and p_amt_txt.startswith(_won(exp_p["total"])) and _first_num(p_amt_txt) == exp_p["total"], f"rows={mi and len(mi['items'])} exp={exp_p['count']} bar={p_amt_txt!r}")
+    r.check("2) 대분류 팝업 목록 — 해당 대분류 소속 거래 ID·표시 순서(날짜/시간 최신순)·날짜 표기 일치",
+            bool(mi) and [i["id"] for i in mi["items"]] == exp_p["ids"] and all(i["hasDate"] for i in mi["items"]) and _catdrill_order_ok(mi["items"], exp_p["meta"]), str(mi and [i["id"] for i in mi["items"]][:6]))
+    r.check("2) 팝업 기간·설정 안내 표시(이번 달 · 기간)", bool(mi) and "이번 달" in mi["metaTxt"] and "12월" in mi["metaTxt"], str(mi and mi["metaTxt"]))
+    r.check("2) 팝업 레이아웃 — 화면 안에 수용 · 세로 스크롤 가능 · 가로 넘침 0",
+            bool(mi) and mi["box"]["x"] >= 0 and mi["box"]["right"] <= mi["vw"] + 1 and mi["box"]["bottom"] <= mi["vh"] + 1 and mi["box"]["h"] <= mi["vh"] + 1
+            and mi["overflowY"] in ("auto", "scroll") and mi["modalOverflowX"] <= 0 and mi["docOverflow"] <= 0, str(mi and {k: mi[k] for k in ("box", "overflowY", "modalOverflowX", "docOverflow", "scrollH", "clientH")}))
+    try:
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(SHOT_DIR / f"catdrill_{name}.png"))
+    except Exception:
+        pass
+
+    # 닫기 3가지: ✕ 버튼 · 배경 클릭 · pull-to-close
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    r.check("2) 팝업 ✕ 닫기 버튼 → 닫힘", page.locator("#catDrillModal").count() == 0)
+    block.locator('.cat-group-row').first.click(); page.wait_for_timeout(240)
+    page.mouse.click(4, 4); page.wait_for_timeout(200)
+    r.check("2) 팝업 배경 클릭 → 닫힘", page.locator("#catDrillModal").count() == 0)
+    block.locator('.cat-group-row').first.click(); page.wait_for_timeout(240)
+    mk = page.locator("#catDrillModal .modal-head").bounding_box()
+    page.mouse.move(mk["x"] + mk["width"] / 2, mk["y"] + mk["height"] / 2)
+    page.mouse.down()
+    for i in range(1, 9):
+        page.mouse.move(mk["x"] + mk["width"] / 2, mk["y"] + mk["height"] / 2 + i * 14)
+    page.mouse.up(); page.wait_for_timeout(260)
+    r.check("2) 팝업 헤더를 아래로 당기면 닫힘(pull-to-close)", page.locator("#catDrillModal").count() == 0)
+
+    # ---------- 3) 소분류 카드 탭 → 내역 팝업 (건수 2건 이상 카드 선택) ----------
+    cards_meta = page.evaluate("""() => Array.from(document.querySelectorAll('.tag-report-block[data-metric="category"] .cat-report-card')).map((e, i) => ({i, parent: e.dataset.parent || '', cat: e.dataset.cat || '', key: e.dataset.key || '', count: Number((e.querySelector('.crc-meta') || {}).textContent.replace(/[^0-9]/g, '') || 0), amount: Number((e.querySelector('.crc-amount') || {}).textContent.replace(/[^0-9]/g, '') || 0)}))""")
+    pick = next((c for c in cards_meta if c["count"] >= 2), cards_meta[0] if cards_meta else None)
+    r.check("3) 소분류 카드 후보 존재(건수 2건 이상)", bool(pick) and bool(pick["key"]), str(cards_meta[:3]))
+    card = block.locator('.cat-report-card').nth(pick["i"])
+    card_amt_before = pick["amount"]
+    card.click(); page.wait_for_timeout(260)
+    exp_c = _catdrill_expected(page, pick["parent"], cat_key=pick["key"])
+    mi2 = _catdrill_modal_info(page)
+    r.check("3) 소분류 카드 탭 → 내역 팝업 표시 · 헤더에 '대분류 · 소분류'명",
+            mi2 is not None and f"{pick['parent']} · {pick['cat']}" in mi2["title"] and mi2["catKey"] == pick["key"], str(mi2 and {k: mi2[k] for k in ("title", "catKey", "countTxt", "totalTxt")}))
+    r.check("3) 소분류 팝업 — 건수·합계가 기대값 및 리포트 카드(건수·금액)와 일치",
+            bool(mi2) and mi2["countTxt"] == f"{exp_c['count']}건" and mi2["totalTxt"] == f"합계 {_won(exp_c['total'])}"
+            and len(mi2["items"]) == exp_c["count"] and exp_c["total"] == card_amt_before and _num(card.locator('.crc-amount').inner_text()) == exp_c["total"],
+            f"modal={mi2 and mi2['totalTxt']} exp={exp_c['total']} card={card_amt_before}")
+    r.check("3) 소분류 팝업 목록 — 해당 소분류 거래만 · 최신순 정렬 · 날짜 표기",
+            bool(mi2) and [i["id"] for i in mi2["items"]] == exp_c["ids"] and all(i["hasDate"] for i in mi2["items"]) and _catdrill_order_ok(mi2["items"], exp_c["meta"]), str(mi2 and [i["id"] for i in mi2["items"]][:6]))
+    r.check("3) 소분류 팝업 레이아웃 — 390/1280 수용 · 가로 넘침 0",
+            bool(mi2) and mi2["box"]["right"] <= mi2["vw"] + 1 and mi2["modalOverflowX"] <= 0 and mi2["docOverflow"] <= 0, str(mi2 and {k: mi2[k] for k in ("box", "modalOverflowX", "docOverflow")}))
+
+    # ---------- 4) 팝업 내 항목 탭 → 내역 수정 모달 ----------
+    tid = exp_c["ids"][0]
+    old_amt = exp_c["meta"][0]["amount"]
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(260)
+    tx_state = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? {date: t.date, amount: t.amount} : null; }""", tid)
+    r.check("4) 팝업 내역 항목 탭 → 기존 '내역 수정' 모달(txModal) 바로 연결",
+            page.locator("#txEditModal").count() == 1 and "내역 수정" in page.inner_text("#txEditModal .modal-head")
+            and page.input_value('#txEditForm input[name="dateInput"]') == tx_state["date"] and _num(page.input_value('#txEditForm input[name="amount"]')) == old_amt,
+            str(tx_state))
+
+    # 취소(✕) → 목록 팝업으로 복귀
+    page.click("#txEditModal .modal-close"); page.wait_for_timeout(240)
+    r.check("4) 내역 수정 모달 닫기(✕) → 분류 내역 팝업으로 복귀", page.locator("#txEditModal").count() == 0 and page.locator("#catDrillModal").count() == 1 and page.locator("#catDrillModal .tx-item").count() == exp_c["count"])
+
+    # ---------- 5) 수정 저장 → 목록·보고서 즉시 반영 ----------
+    new_amt = 77777
+    delta = new_amt - old_amt
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(240)
+    page.fill('#txEditForm input[name="amount"]', str(new_amt)); page.wait_for_timeout(80)
+    page.click('#txEditForm button[type="submit"]'); page.wait_for_timeout(420)
+    mi3 = _catdrill_modal_info(page)
+    exp_u = _catdrill_expected(page, pick["parent"], cat_key=pick["key"])
+    stored_u = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? t.amount : null; }""", tid)
+    r.check("5) 수정 저장 → 내역 수정 모달 닫히고 분류 내역 팝업이 갱신된 목록으로 다시 표시",
+            page.locator("#txEditModal").count() == 0 and mi3 is not None and mi3["dataTotal"] == str(exp_c["total"] + delta)
+            and mi3["totalTxt"] == f"합계 {_won(exp_c['total'] + delta)}" and mi3["countTxt"] == f"{exp_c['count']}건"
+            and page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').count() == 1 and stored_u == new_amt,
+            f"modal={mi3 and mi3['totalTxt']} exp={_won(exp_c['total'] + delta)} stored={stored_u}")
+    r.check("5) 수정 저장 후 보고서 반영 — 소분류 카드 금액·분류별 총 지출 즉시 갱신",
+            _num(card.locator('.crc-amount').inner_text()) == card_amt_before + delta and _num(block.locator('.crt-v').inner_text()) == rep_total_before + delta,
+            f"card={card.locator('.crc-amount').inner_text()} total={block.locator('.crt-v').inner_text()}")
+
+    # ---------- 6) 삭제 → 목록·보고서 즉시 반영 ----------
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(240)
+    page.click('#txEditModal [data-action="tx-delete"]'); page.wait_for_timeout(220)
+    r.check("6) 내역 수정 모달 삭제 → 삭제 확인 대화상자 표시", page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(420)
+    mi4 = _catdrill_modal_info(page)
+    exp_d = _catdrill_expected(page, pick["parent"], cat_key=pick["key"])
+    still = page.evaluate("""(id) => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.some(x => x.id === id)""", tid)
+    r.check("6) 삭제 저장 → 내역 팝업이 남은 목록·합계로 즉시 갱신(삭제 항목 제거)",
+            mi4 is not None and page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').count() == 0
+            and mi4["countTxt"] == f"{exp_d['count']}건" and mi4["totalTxt"] == f"합계 {_won(exp_d['total'])}"
+            and mi4["dataTotal"] == str(exp_c["total"] + delta - new_amt) and still is False
+            and "삭제했습니다" in page.inner_text("#toastRoot"), str(mi4 and {k: mi4[k] for k in ("countTxt", "totalTxt")}))
+    r.check("6) 삭제 후 보고서 반영 — 소분류 카드 금액·분류별 총 지출 즉시 감소",
+            _num(card.locator('.crc-amount').inner_text()) == card_amt_before + delta - new_amt and _num(block.locator('.crt-v').inner_text()) == rep_total_before + delta - new_amt,
+            f"card={card.locator('.crc-amount').inner_text()} total={block.locator('.crt-v').inner_text()}")
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    r.check("6) 분류 내역 팝업 닫기 → 보고서 화면 복귀 · 가로 넘침 0", page.locator("#catDrillModal").count() == 0 and r.overflow(page) <= 0)
+
+    # ---------- 7) '카드 태그 제외' 필터가 팝업 내역에도 적용 ----------
+    page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const c = s.categories.find(x => x.parent === '식비' && x.name === '외식') || s.categories.find(x => x.parent === '식비');
+      const now = new Date(); const pad = n => String(n).padStart(2, '0');
+      const date = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-15';
+      s.transactions.push({id: 'tx_qacard', bookId: '11111111-1111-4111-8111-111111111101', date, time: '13:37', kind: 'expense', amount: 1234, categoryId: c.id, assetId: null, toAssetId: null, cardId: null, merchant: 'QA카드태그가맹점', memo: '', tags: ['카드'], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString()});
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(500)
+    go_view(page, "tags", width)
+    block = page.locator('.tag-report-block[data-metric="category"]').first
+    block.locator('.cat-group-row[data-parent="식비"]').first.click(); page.wait_for_timeout(260)
+    mi_before = _catdrill_modal_info(page)
+    exp_b = _catdrill_expected(page, "식비")
+    r.check("7) '카드 태그 제외' 전 — 식비 팝업에 '카드' 태그 거래(1,234원)가 포함되어 합계·건수 일치",
+            mi_before is not None and "QA카드태그가맹점" in page.inner_text("#catDrillModal")
+            and mi_before["dataTotal"] == str(exp_b["total"]) and mi_before["dataCount"] == str(exp_b["count"])
+            and "tx_qacard" in exp_b["ids"] and any("카드" in tg for m in exp_b["meta"] if m["id"] == "tx_qacard" for tg in m["tags"]), f"total={mi_before and mi_before['totalTxt']} exp={exp_b['total']}")
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    block.locator('[data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(200)
+    page.check('form[data-form="tag-report"] input[type="checkbox"][name="excludeCardTag"]')
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(300)
+    block = page.locator('.tag-report-block[data-metric="category"]').first
+    r.check("7) 분류별 리포트에 '카드 태그 제외' 설정 저장 + 배지 표시", block.get_attribute("data-exclude-card-tag") == "1" and "카드 태그 제외" in block.locator(".tag-report-head").inner_text())
+    block.locator('.cat-group-row[data-parent="식비"]').first.click(); page.wait_for_timeout(260)
+    mi_after = _catdrill_modal_info(page)
+    exp_a = _catdrill_expected(page, "식비", exclude_card_tag=True)
+    r.check("7) '카드 태그 제외' 후 — 팝업에서 '카드' 태그 거래 제외 · 건수 -1 · 합계 -1,234원 · 필터 안내 표시",
+            mi_after is not None and "QA카드태그가맹점" not in page.inner_text("#catDrillModal")
+            and mi_after["dataCount"] == str(exp_b["count"] - 1) and mi_after["dataTotal"] == str(exp_b["total"] - 1234)
+            and mi_after["dataCount"] == str(exp_a["count"]) and mi_after["dataTotal"] == str(exp_a["total"])
+            and "카드 태그 제외" in mi_after["metaTxt"] and _catdrill_order_ok(mi_after["items"], exp_a["meta"]),
+            f"before={mi_before and (mi_before['dataCount'], mi_before['dataTotal'])} after={mi_after and (mi_after['dataCount'], mi_after['dataTotal'])} exp={exp_a['count']},{exp_a['total']}")
+    r.check("7) 필터 적용 팝업의 합계 = 리포트 식비 막대 금액(필터 반영)과 일치",
+            mi_after is not None and mi_after["dataTotal"] == str(exp_a["total"])
+            and _first_num(block.locator('.cat-group-row[data-parent="식비"] .cgr-val').inner_text()) == exp_a["total"],
+            f"bar={block.locator('.cat-group-row[data-parent=\"식비\"] .cgr-val').inner_text()!r} exp={exp_a['total']}")
+
+    r.check(f"catdrill {name} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -2756,6 +3028,8 @@ def main() -> int:
             runners.append(run_ui7(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_feedback8(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_catdrill(browser, name, w, h))
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
         runners.extend(run_ios_ptr(browser))
