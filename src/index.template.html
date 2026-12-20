@@ -284,6 +284,12 @@ ul{margin:0;padding:0}
 .settings-row .sr-title{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .settings-row .sr-sub{font-size:11.5px;color:var(--ink-2);margin-top:1px;word-break:break-word}
 .settings-row .sr-actions{display:flex;align-items:center;gap:4px;flex:none}
+.settings-row.rec-row{align-items:flex-start;flex-wrap:wrap;row-gap:6px}
+.settings-row.rec-row .sr-main{flex:1 1 auto}
+.settings-row.rec-row .sr-actions{margin-top:2px}
+.rec-toggle-bar{display:flex;flex-wrap:wrap;gap:4px;flex:1 1 100%}
+.rec-toggle-btn{white-space:nowrap}
+.rec-head-actions{gap:6px;justify-content:flex-end}
 .master-list{display:flex;flex-direction:column}
 .kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
 .kv:last-child{border-bottom:0}
@@ -836,6 +842,7 @@ body{overflow-x:clip}
 
 /* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 (2차: 부모 래퍼 클리핑 + appearance/height 고정) */
 input[type="date"], input[type="time"]{-webkit-appearance:none;appearance:none;display:block;width:100%;max-width:100%;min-width:0;height:42px;box-sizing:border-box}
+input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:100%;max-width:100%;min-width:0;height:42px;box-sizing:border-box}
 .tx-datetime .field, .entry-two .field, .dt-field{min-width:0;overflow:hidden}
 .dt-field input[type="date"]:focus, .dt-field input[type="time"]:focus{outline:none;border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent-soft)}
 .entry-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}

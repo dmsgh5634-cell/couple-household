@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,13 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (10차 — 고정 금액 반복 규칙 매월 자동 반영·중복 방지, 2026-12-20)
+- **매월 자동 반영**: `ledger_recurring_rules` 의 `is_active = true` 이고 `auto_post = true` 인 규칙을 로그인·데이터 로드·가계부 전환·월 전환 시 자동으로 확인해, 해당 월의 `day_of_month`(말일 보정: 31일 설정 시 2월 28/29일, 4·6·9·11월 30일)가 오늘 이하이면 `ledger_transactions` 에 거래를 자동 생성합니다. 미래 월은 자동 생성하지 않으며 `start_month`·`interval_months`·`end_month` 주기(예: 격월·종료 월)를 지킵니다. 생성 거래는 `source = 'recurring'`, `recurring_rule_id = rule.id`, `merchant = rule.name`, `book_id`·`kind`·`amount`·`category_id`·`asset_id`·`card_id`·`tags`·`memo` 를 반영하고, 기존 `ingest_hash` unique 인덱스에 `recurring:<ruleId>:<YYYY-MM>` 키를 넣어 다른 기기·탭의 동시 실행도 중복 없이 수렴시킵니다(동시 실행 락: 같은 탭 promise 큐 + Web Locks API, unique 충돌 시 최신 DB 재조회 후 중복 제외 재시도).
+- **중복 방지 2종**: ① 같은 달에 이미 `recurring_rule_id` 가 같은 거래가 있으면 스킵 ② Excel 가져오기(`excel_import`)·수동(`manual`) 등 기존 내역 중 같은 `book_id`·같은 월·같은 `amount`·같은 `merchant`/`title`(공백 제거·대소문자 무시)이 있으면 스킵합니다.
+- **`더보기 → 고정 금액 관리`**: 규칙마다 `자동 반영`(auto_post) · `사용 중/중지`(is_active) 토글 버튼과 상태 배지를 표시하고, 추가·수정 모달에 `반복 주기(개월)`·`시작 월`·`종료 월`·`매월 자동 반영` 필드를 추가했습니다. 상단 **`이번 달 고정지출 반영`** 버튼은 선택한 달의 활성 규칙을 한꺼번에 반영하고 `N건 반영 · N건 건너뜀(이미 반영/중복) · N건 제외(중지/주기 외)` 결과를 토스트로 안내합니다.
+- **내역 목록 출처 배지 유지**: `source = 'recurring'` 자동 생성 거래에도 `고정` 출처 배지는 표시하지 않습니다(9차 `ae70999` 유지).
+- **배포 메모**: DB 스키마 변경·1회 실행 SQL 없음(`ledger_recurring_rules`·`ledger_transactions.ingest_hash` 기존 컬럼/인덱스 사용). `sms-ingest` Edge Function 수정 없음.
 
 ## 앱 기능 (9차 — 문자 키워드 가계부 자동 이동 · 내역 출처 배지 제거, 2026-12-20)
 - **키워드 → 가계부 자동 이동 규칙**: `더보기 → 문자 인식 규칙` 화면에 `🔀 키워드 → 가계부 자동 이동` 카드를 추가했습니다. 키워드(예: 특정 상호·문구)와 이동할 가계부(`소은가게부` / `고정지출` / `은호` / `소이`)를 등록·수정·삭제하고 `↑`/`↓`로 우선순위를 정렬할 수 있습니다. 설정은 **추가 SQL 없이** `ledger_settings.extra.smsRoutes`(JSON)에 저장되며(extra 컬럼이 없는 v1 DB 는 자동으로 localStorage fallback), `sms-ingest` Edge Function 이 같은 규칙을 우선순위 순으로 매칭해 `book_id` 를 자동 지정합니다.

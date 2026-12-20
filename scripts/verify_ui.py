@@ -19,6 +19,12 @@
      현재 탭/가계부/선택 날짜/검색어 유지 · Excel 가져오기(배치+청크 INSERT) · 되돌리기(import_batch_id 삭제)
   4) iOS 전용 당겨서 새로고침(PTR): iOS 에서만 동작 · 모달 열림/스크롤 최상단 아님 차단 ·
      새로고침 후 상태 유지 · 안드로이드/데스크탑에서는 미동작
+  5) 고정 금액 반복 규칙 매월 자동 반영(데모 + Supabase mock):
+     자동 반영 조건(is_active·auto_post·day_of_month 말일 보정·start_month/interval_months/end_month 주기) ·
+     중복 방지 2종(recurring_rule_id 중복 / 같은 book·월·amount·정규화 merchant 중복) ·
+     더보기 → 고정 금액 관리 auto_post/is_active 토글 · '이번 달 고정지출 반영' 버튼/토스트 ·
+     mock POST /rest/v1/ledger_transactions(source='recurring', recurring_rule_id) + 재로드 중복 미발생 ·
+     source='recurring' 거래에 '고정' 배지 미표시(ae70999 유지)
 
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -26,6 +32,7 @@
   python3 scripts/verify_ui.py
   (라이브) LEDGER_URL=https://dmsgh5634-cell.github.io/couple-household/ python3 scripts/verify_ui.py
 """
+import calendar
 import json
 import os
 import re
@@ -33,7 +40,7 @@ import sys
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
@@ -3568,6 +3575,567 @@ def run_catdrill(browser, name, width, height):
     return r
 
 
+# =============================================================================
+# 고정 금액 반복 규칙 — 매월 자동 반영 · 중복 방지 (데모 + Supabase mock)
+# =============================================================================
+def _add_months(mk: str, delta: int) -> str:
+    y, m = map(int, mk.split("-"))
+    t = y * 12 + (m - 1) + delta
+    return f"{t // 12:04d}-{t % 12 + 1:02d}"
+
+
+def _month_label_ko(mk: str) -> str:
+    y, m = mk.split("-")
+    return f"{y}년 {int(m)}월"
+
+
+def _find_clamp_month(cur_mk: str):
+    """가장 최근의 31일 미만인 지난 달 (day_of_month 31 → 말일 보정 검증용)."""
+    for back in range(1, 13):
+        mk = _add_months(cur_mk, -back)
+        y, m = map(int, mk.split("-"))
+        last = calendar.monthrange(y, m)[1]
+        if last < 31:
+            return {"mk": mk, "back": back, "last": last}
+    return None
+
+
+def _wait_py(cond, timeout=8.0, step=0.15):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if cond():
+            return True
+        time.sleep(step)
+    return bool(cond())
+
+
+def run_recurring_demo(browser, name, width, height):
+    """고정 금액 반복 규칙 자동 반영 — 데모 모드 검증 (운영 DB 쓰기 0회).
+    - 자동 반영 조건: is_active · auto_post · day_of_month 말일 보정 · start_month/interval_months/end_month 주기 · 미래 월/미도래 제외
+    - 중복 방지 2종: recurring_rule_id 중복 스킵 / 같은 book_id·월·amount·정규화(공백 제거·대소문자 무시) merchant 중복 스킵
+    - 더보기 → 고정 금액 관리: auto_post / is_active 토글 · '이번 달 고정지출 반영' 버튼과 토스트 결과
+    - source='recurring' 생성 거래에 '고정' 출처 배지 미표시(ae70999 유지)
+    """
+    r = Runner(f"recurring-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"recurring-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+
+    today = date.today()
+    cur_mk = today.strftime("%Y-%m")
+    prev1 = _add_months(cur_mk, -1)
+    prev2 = _add_months(cur_mk, -2)
+    cur_dim = calendar.monthrange(today.year, today.month)[1]
+    future_day = today.day + 1 if today.day < cur_dim else None
+    clamp = _find_clamp_month(cur_mk)
+
+    info = page.evaluate("""(args) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      // 데모 기본 고정 규칙(rec_*)은 제거하고 QA 규칙만으로 조건을 검증한다(이미 생성된 데모 거래는 유지).
+      s.recurring = s.recurring.filter(x => !/^rec_/.test(String(x.id)));
+      const cat = s.categories.find(c => c.kind === 'expense' && c.name === '적금') || s.categories.find(c => c.kind === 'expense');
+      const asset = s.assets.find(a => a.id === 'as_2') || s.assets[0];
+      const base = {bookId: args.BOOK_FIXED, kind: 'expense', categoryId: null, assetId: null, toAssetId: null, cardId: null,
+                    intervalMonths: 1, endMonth: null, tags: [], memo: '', active: true, autoPost: true};
+      const mk = (id, o) => Object.assign({}, base, {id: 'qa_' + id}, o);
+      s.recurring = s.recurring.concat([
+        mk('auto_due', {name: 'QA자동반영', amount: 12345, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: true,
+                        categoryId: cat.id, assetId: asset.id, tags: ['고정', 'QA'], memo: 'QA메모'}),
+        mk('inactive', {name: 'QA중지규칙', amount: 33333, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: true, active: false}),
+        mk('no_auto', {name: 'QA자동꺼짐', amount: 44444, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: false}),
+        mk('interval_skip', {name: 'QA격월아님', amount: 55555, dayOfMonth: 1, startMonth: args.prev1 + '-01', intervalMonths: 2}),
+        mk('interval_ok', {name: 'QA격월맞음', amount: 66666, dayOfMonth: 1, startMonth: args.prev2 + '-01', intervalMonths: 2}),
+        mk('ended', {name: 'QA종료규칙', amount: 77777, dayOfMonth: 1, startMonth: args.prev2 + '-01', endMonth: args.prev1 + '-01'}),
+        mk('clamp', {name: 'QA말일보정', amount: 88888, dayOfMonth: 31, startMonth: args.clamp.mk + '-01', endMonth: args.clamp.mk + '-01'}),
+        mk('dup_excel', {name: 'QA엑셀중복', amount: 99999, dayOfMonth: 1, startMonth: args.cur + '-01'}),
+        mk('dup_manual', {name: 'QA수동 중복', amount: 88888, dayOfMonth: 1, startMonth: args.cur + '-01'}),
+        mk('other_book', {name: 'QA다른가계부', amount: 77777, dayOfMonth: 1, startMonth: args.cur + '-01'}),
+        mk('amt_diff', {name: 'QA금액다름', amount: 22222, dayOfMonth: 1, startMonth: args.cur + '-01'}),
+        mk('manual_only', {name: 'QA수동버튼', amount: 54321, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: false})
+      ]);
+      if (args.futureDay) {
+        s.recurring.push(mk('future_day', {name: 'QA미도래', amount: 22223, dayOfMonth: args.futureDay, startMonth: args.cur + '-01'}));
+      }
+      const txBase = {time: '10:00', kind: 'expense', categoryId: null, assetId: null, toAssetId: null, cardId: null,
+                      memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null,
+                      recurringRuleId: null, ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString()};
+      s.transactions.push(
+        // Excel 가져오기 내역: 같은 가계부·월·금액·정규화 가맹점(앞뒤 공백·대소문자 차이) → 중복 스킵 대상
+        Object.assign({}, txBase, {id: 'qa_existing_excel', bookId: args.BOOK_FIXED, date: args.cur + '-10', amount: 99999, merchant: '  qa엑셀중복  ', source: 'excel_import'}),
+        // 수동 입력 내역: 같은 가계부·월·금액·정규화 가맹점(중간 공백 차이) → 중복 스킵 대상
+        Object.assign({}, txBase, {id: 'qa_existing_manual', bookId: args.BOOK_FIXED, date: args.cur + '-11', amount: 88888, merchant: 'qa수동중복', source: 'manual'}),
+        // 경계: 다른 가계부의 같은 이름·금액 거래는 중복으로 보지 않는다
+        Object.assign({}, txBase, {id: 'qa_existing_otherbook', bookId: args.BOOK_SOEUN, date: args.cur + '-12', amount: 77777, merchant: 'QA다른가계부', source: 'manual'}),
+        // 경계: 같은 가계부·이름이지만 금액이 다르면 중복으로 보지 않는다
+        Object.assign({}, txBase, {id: 'qa_existing_amtdiff', bookId: args.BOOK_FIXED, date: args.cur + '-13', amount: 11111, merchant: 'QA금액다름', source: 'manual'})
+      );
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+      return {catId: cat.id, assetId: asset.id, adminAssetName: asset.name, total: s.transactions.length};
+    }""", {"cur": cur_mk, "prev1": prev1, "prev2": prev2, "clamp": clamp, "futureDay": future_day,
+          "BOOK_FIXED": BOOK_FIXED, "BOOK_SOEUN": BOOK_SOEUN})
+
+    # 1) 로그인/데이터 로드(재로딩 부팅) 시 자동 반영
+    page.reload(wait_until="load")
+    page.wait_for_function(
+        "() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || '{}'); return (s.transactions || []).some(t => t.recurringRuleId === 'qa_auto_due'); }",
+        timeout=10000)
+    page.wait_for_timeout(400)
+
+    QA_IDS = ["auto_due", "future_day", "inactive", "no_auto", "interval_skip", "interval_ok", "ended",
+              "clamp", "dup_excel", "dup_manual", "other_book", "amt_diff", "manual_only"]
+    snap = page.evaluate("""(ids) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const out = {byRule: {}, total: s.transactions.length};
+      ids.forEach(k => {
+        out.byRule[k] = s.transactions.filter(t => t.recurringRuleId === 'qa_' + k).map(t => ({id: t.id, date: t.date, amount: t.amount,
+          bookId: t.bookId, merchant: t.merchant, source: t.source, categoryId: t.categoryId, assetId: t.assetId,
+          tags: t.tags, memo: t.memo, ingestHash: t.ingestHash}));
+      });
+      return out;
+    }""", QA_IDS)
+    br = snap["byRule"]
+    a0 = br["auto_due"][0] if br["auto_due"] else None
+    r.check("자동 반영(로그인/로드) — auto_post && is_active 규칙이 이번 달 거래로 생성됨",
+            len(br["auto_due"]) == 1 and a0 is not None and a0["date"] == cur_mk + "-01" and a0["source"] == "recurring"
+            and a0["bookId"] == BOOK_FIXED and a0["amount"] == 12345 and a0["merchant"] == "QA자동반영", str(a0))
+    r.check("자동 생성 거래 — 분류·자산·태그·메모·source·ingest_hash 반영",
+            a0 is not None and a0["categoryId"] == info["catId"] and a0["assetId"] == info["assetId"]
+            and a0["tags"] == ["고정", "QA"] and a0["memo"] == "QA메모"
+            and a0["ingestHash"] == f"recurring:qa_auto_due:{cur_mk}", str(a0))
+    r.check("자동 반영 제외 — is_active=false(중지) 규칙", len(br["inactive"]) == 0, f"n={len(br['inactive'])}")
+    r.check("자동 반영 제외 — auto_post=false 규칙", len(br["no_auto"]) == 0 and len(br["manual_only"]) == 0,
+            f"no_auto={len(br['no_auto'])} manual_only={len(br['manual_only'])}")
+    r.check("자동 반영 제외 — 아직 반영일 전(오늘 < day_of_month)",
+            (future_day is None) or len(br["future_day"]) == 0,
+            f"future_day={future_day} n={len(br['future_day'])}")
+    r.check("주기 검증 — start_month·interval_months 불일치(전월 시작·2개월 주기) 제외 / 일치(2개월 전 시작·2개월 주기) 반영",
+            len(br["interval_skip"]) == 0 and len(br["interval_ok"]) == 1 and br["interval_ok"][0]["date"] == cur_mk + "-01",
+            f"skip={len(br['interval_skip'])} ok={br['interval_ok']}")
+    r.check("주기 검증 — end_month 가 지난 규칙(종료 월 이전) 자동 반영 제외", len(br["ended"]) == 0 and len(br["clamp"]) == 0,
+            f"ended={len(br['ended'])} clamp(cur)={len(br['clamp'])}")
+    r.check("중복 방지 1 — 같은 가계부·월·금액·정규화 가맹점의 Excel 가져오기 내역이 있으면 스킵",
+            len(br["dup_excel"]) == 0 and page.evaluate("(cur) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.transactions.filter(t => t.bookId === '11111111-1111-4111-8111-111111111102' && t.date.slice(0,7) === cur && t.amount === 99999 && t.merchant.replace(/\\s+/g,'').toLowerCase() === 'qa엑셀중복').length; }", cur_mk) == 1,
+            f"dup_excel={len(br['dup_excel'])}")
+    r.check("중복 방지 2 — 같은 가계부·월·금액·정규화 가맹점(중간 공백·대소문자 무시)의 수동 내역이 있으면 스킵",
+            len(br["dup_manual"]) == 0 and page.evaluate("(cur) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.transactions.filter(t => t.bookId === '11111111-1111-4111-8111-111111111102' && t.date.slice(0,7) === cur && t.amount === 88888 && t.merchant.replace(/\\s+/g,'').toLowerCase() === 'qa수동중복').length; }", cur_mk) == 1,
+            f"dup_manual={len(br['dup_manual'])}")
+    r.check("중복 판정 경계 — 다른 가계부·다른 금액의 동명 내역은 중복이 아니므로 반영",
+            len(br["other_book"]) == 1 and len(br["amt_diff"]) == 1, f"other={len(br['other_book'])} amt_diff={len(br['amt_diff'])}")
+    qa_total = sum(len(v) for v in br.values())
+    r.check("자동 반영 합계 — 기대 4건만 생성(총 거래 +8 = 주입 4 + 자동 4)",
+            qa_total == 4 and snap["total"] == info["total"] + 4, f"qa_total={qa_total} total={snap['total']} before={info['total']}")
+
+    # 2) 재로드해도 중복 생성 없음 (recurring_rule_id 중복 + Excel/수동 중복 모두)
+    page.reload(wait_until="load")
+    page.wait_for_timeout(700)
+    snap2 = page.evaluate("""(ids) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const out = {total: s.transactions.length};
+      ids.forEach(k => { out[k] = s.transactions.filter(t => t.recurringRuleId === 'qa_' + k).length; });
+      return out;
+    }""", QA_IDS)
+    r.check("재로드 시 중복 미발생 — 생성 거래 4건 유지 · 같은 규칙 같은 월 재생성 없음",
+            snap2["total"] == snap["total"] and snap2["auto_due"] == 1 and snap2["interval_ok"] == 1
+            and snap2["dup_excel"] == 0 and snap2["dup_manual"] == 0 and snap2["no_auto"] == 0, str(snap2))
+
+    # 3) 더보기 → 고정 금액 관리 UI (토글 · 버튼)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "recurring"); page.wait_for_timeout(200)
+    rows_n = page.locator('#viewRoot .settings-row[data-rec-id]').count()
+    r.check("더보기 → 고정 금액 관리 — '이번 달 고정지출 반영' 버튼 + 추가/수정/삭제 유지",
+            page.locator('#viewRoot [data-action="rec-post-all"]').count() == 1
+            and "이번 달 고정지출 반영" in page.inner_text('#viewRoot [data-action="rec-post-all"]')
+            and page.locator('#viewRoot [data-action="rec-add"]').count() == 1
+            and page.locator('#viewRoot [data-action="rec-edit"]').count() == rows_n
+            and page.locator('#viewRoot [data-action="rec-delete"]').count() == rows_n, f"rows={rows_n}")
+    r.check("각 규칙 행 — auto_post / is_active 토글 버튼과 상태(aria-pressed·data 속성) 표시",
+            rows_n >= 12
+            and page.locator('#viewRoot [data-action="rec-toggle-auto"]').count() == rows_n
+            and page.locator('#viewRoot [data-action="rec-toggle"]').count() == rows_n
+            and page.locator('#viewRoot .settings-row[data-rec-id="qa_auto_due"]').get_attribute("data-auto-post") == "1"
+            and page.locator('#viewRoot .settings-row[data-rec-id="qa_auto_due"]').get_attribute("data-active") == "1"
+            and "이번 달 반영됨" in page.locator('#viewRoot .settings-row[data-rec-id="qa_auto_due"]').inner_text())
+    r.check("동일 내역이 이미 있는 규칙 행 — '동일 내역 있음' 안내(중복 스킵 결과 표시)",
+            "동일 내역 있음" in page.locator('#viewRoot .settings-row[data-rec-id="qa_dup_excel"]').inner_text())
+    r.check("고정 금액 관리 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # auto_post 토글: 꺼짐 → 켜짐 시 즉시 자동 반영(반영일 1일 <= 오늘) → 다시 끄기
+    row_na = page.locator('#viewRoot .settings-row[data-rec-id="qa_no_auto"]')
+    r.check("auto_post 꺼짐 규칙 — 토글 텍스트 '자동 반영 꺼짐' · aria-pressed=false",
+            row_na.locator('[data-action="rec-toggle-auto"]').get_attribute("aria-pressed") == "false"
+            and "자동 반영 꺼짐" in row_na.inner_text())
+    row_na.locator('[data-action="rec-toggle-auto"]').click()
+    page.wait_for_function("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.transactions.some(t => t.recurringRuleId === 'qa_no_auto' && t.source === 'recurring'); }", timeout=10000)
+    page.wait_for_timeout(250)
+    row_na = page.locator('#viewRoot .settings-row[data-rec-id="qa_no_auto"]')
+    r.check("auto_post 토글(켜짐) → data-auto-post=1 · '자동 반영 켜짐' · 자동 반영 트리거로 거래 생성",
+            row_na.get_attribute("data-auto-post") == "1"
+            and row_na.locator('[data-action="rec-toggle-auto"]').get_attribute("aria-pressed") == "true"
+            and "자동 반영 켜짐" in row_na.inner_text() and "자동 반영" in row_na.locator('.sr-title').inner_text()
+            and page.evaluate("(cur) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.transactions.filter(t => t.recurringRuleId === 'qa_no_auto' && t.source === 'recurring' && t.date.slice(0,7) === cur).length; }", cur_mk) == 1)
+    row_na = page.locator('#viewRoot .settings-row[data-rec-id="qa_no_auto"]')
+    row_na.locator('[data-action="rec-toggle-auto"]').click(); page.wait_for_timeout(250)
+    r.check("auto_post 토글(꺼짐) → data-auto-post=0 저장",
+            page.locator('#viewRoot .settings-row[data-rec-id="qa_no_auto"]').get_attribute("data-auto-post") == "0"
+            and page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.recurring.find(r => r.id === 'qa_no_auto').autoPost; }") is False)
+
+    # is_active 토글: 반드시 꺼진 상태로 보여야 하는 규칙에서 중지 ↔ 사용 중
+    row_in = page.locator('#viewRoot .settings-row[data-rec-id="qa_inactive"]')
+    r.check("is_active=false 규칙 — data-active=0 · '중지' 배지 · aria-pressed=false",
+            row_in.get_attribute("data-active") == "0" and "중지" in row_in.inner_text()
+            and row_in.locator('[data-action="rec-toggle"]').get_attribute("aria-pressed") == "false")
+    row_in.locator('[data-action="rec-toggle"]').click(); page.wait_for_timeout(250)
+    r.check("is_active 토글(재개) → data-active=1 · aria-pressed=true",
+            page.locator('#viewRoot .settings-row[data-rec-id="qa_inactive"]').get_attribute("data-active") == "1"
+            and page.locator('#viewRoot .settings-row[data-rec-id="qa_inactive"] [data-action="rec-toggle"]').get_attribute("aria-pressed") == "true"
+            and page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.recurring.find(r => r.id === 'qa_inactive').active; }") is True)
+    page.wait_for_timeout(350)
+    page.locator('#viewRoot .settings-row[data-rec-id="qa_inactive"] [data-action="rec-toggle"]').click(); page.wait_for_timeout(250)
+    r.check("is_active 토글(중지) → data-active=0 저장",
+            page.locator('#viewRoot .settings-row[data-rec-id="qa_inactive"]').get_attribute("data-active") == "0"
+            and page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.recurring.find(r => r.id === 'qa_inactive').active; }") is False)
+
+    # '이번 달 고정지출 반영' 수동 버튼 — 실행 결과(반영/건너뜀) 토스트 + 중복 방지
+    total_before_manual = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length")
+    page.locator('#viewRoot [data-action="rec-post-all"]').click()
+    page.wait_for_function("() => (document.querySelector('#toastRoot') || {}).innerText && document.querySelector('#toastRoot').innerText.includes('고정지출 반영')", timeout=10000)
+    page.wait_for_timeout(350)
+    manual_toast = page.locator('#toastRoot .toast').last.inner_text()
+    exp_posted = 1 + (1 if future_day else 0)   # QA수동버튼 + (있으면) 미도래 규칙
+    exp_skip = 7                                 # auto_due·no_auto·interval_ok·other_book·amt_diff + dup_excel·dup_manual
+    exp_ignored = 4                              # inactive·interval_skip·ended·clamp
+    r.check("수동 '이번 달 고정지출 반영' — 활성 규칙 반영 + 중복 건너뜀 결과를 토스트로 안내",
+            f"{exp_posted}건 반영" in manual_toast and f"{exp_skip}건 건너뜀" in manual_toast
+            and f"{exp_ignored}건 제외" in manual_toast and _month_label_ko(cur_mk) in manual_toast, manual_toast)
+    manual_state = page.evaluate("""(cur) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const cnt = k => s.transactions.filter(t => t.recurringRuleId === 'qa_' + k).length;
+      return {total: s.transactions.length, manual_only: cnt('manual_only'), future: cnt('future_day'),
+              dup_excel_tx: s.transactions.filter(t => t.amount === 99999 && t.bookId === '11111111-1111-4111-8111-111111111102' && t.date.slice(0,7) === cur).length};
+    }""", cur_mk)
+    r.check("'이번 달 고정지출 반영' — QA수동버튼(auto_post=false) 거래 생성 · 중복 규칙(엑셀)은 추가 생성 없음",
+            manual_state["manual_only"] == 1 and manual_state["dup_excel_tx"] == 1
+            and manual_state["total"] == total_before_manual + exp_posted, str(manual_state))
+
+    # 재클릭 → 0건 반영(중복 방지)
+    page.locator('#viewRoot [data-action="rec-post-all"]').click()
+    page.wait_for_function("() => (document.querySelector('#toastRoot') || {}).innerText && document.querySelector('#toastRoot').innerText.includes('0건 반영')", timeout=10000)
+    page.wait_for_timeout(250)
+    r.check("수동 버튼 재클릭 → 0건 반영(이미 반영/중복 건너뜀) · 거래 수 변화 없음",
+            page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.length") == manual_state["total"]
+            and "0건 반영" in page.locator('#toastRoot .toast').last.inner_text())
+
+    # 4) 추가·수정·삭제 모달 (주기·시작/종료 월 필드 포함) — 저장 시 자동 반영 트리거
+    page.locator('#viewRoot [data-action="rec-add"]').click(); page.wait_for_timeout(200)
+    r.check("고정 금액 추가 모달 — 반영일 말일 보정 안내 · 반복 주기/시작 월/종료 월 · 자동 반영 체크박스",
+            page.locator('form[data-form="recurring"] input[name="dayOfMonth"]').count() == 1
+            and page.locator('form[data-form="recurring"] input[name="intervalMonths"]').count() == 1
+            and page.locator('form[data-form="recurring"] input[name="startMonth"]').count() == 1
+            and page.locator('form[data-form="recurring"] input[name="endMonth"]').count() == 1
+            and page.locator('form[data-form="recurring"] input[name="autoPost"]').count() == 1
+            and "말일" in page.inner_text('form[data-form="recurring"]'))
+    page.fill('form[data-form="recurring"] input[name="name"]', "QA모달규칙")
+    page.fill('form[data-form="recurring"] input[name="amount"]', "7777")
+    page.fill('form[data-form="recurring"] input[name="dayOfMonth"]', "1")
+    page.fill('form[data-form="recurring"] input[name="intervalMonths"]', "3")
+    page.fill('form[data-form="recurring"] input[name="startMonth"]', cur_mk)
+    page.click('form[data-form="recurring"] button[type="submit"]'); page.wait_for_timeout(350)
+    added = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const r0 = s.recurring.find(r => r.name === 'QA모달규칙'); return r0 ? {id: r0.id, amount: r0.amount, intervalMonths: r0.intervalMonths, startMonth: r0.startMonth, endMonth: r0.endMonth, autoPost: r0.autoPost, active: r0.active} : null; }")
+    r.check("고정 금액 추가 저장 — 주기 3개월·시작 월 저장 · autoPost=false(자동 생성 없음)",
+            bool(added) and added["amount"] == 7777 and added["intervalMonths"] == 3 and added["startMonth"] == cur_mk + "-01"
+            and added["endMonth"] is None and added["autoPost"] is False and added["active"] is True, str(added))
+    added_id = added["id"] if added else ""
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{added_id}"] [data-action="rec-edit"]').click(); page.wait_for_timeout(200)
+    page.fill('form[data-form="recurring"] input[name="amount"]', "8888")
+    page.check('form[data-form="recurring"] input[name="autoPost"]')
+    page.click('form[data-form="recurring"] button[type="submit"]')
+    page.wait_for_function("(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || '{}'); return (s.transactions || []).some(t => t.recurringRuleId === id); }", arg=added_id, timeout=10000)
+    page.wait_for_timeout(250)
+    edited = page.evaluate("""(id) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const r0 = s.recurring.find(r => r.id === id);
+      const tx = s.transactions.filter(t => t.recurringRuleId === id);
+      return r0 ? {amount: r0.amount, autoPost: r0.autoPost, intervalMonths: r0.intervalMonths, tx: tx.map(t => ({date: t.date, amount: t.amount, source: t.source}))} : null;
+    }""", added_id)
+    r.check("고정 금액 수정 — 금액 8,888원·autoPost 켜짐 저장 + 즉시 자동 반영(반영일 1일)",
+            bool(edited) and edited["amount"] == 8888 and edited["autoPost"] is True and edited["intervalMonths"] == 3
+            and len(edited["tx"]) == 1 and edited["tx"][0]["date"] == cur_mk + "-01" and edited["tx"][0]["amount"] == 8888
+            and edited["tx"][0]["source"] == "recurring", str(edited))
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{added_id}"] [data-action="rec-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(250)
+    r.check("고정 금액 삭제 — 규칙 제거(이미 생성된 거래는 유지)",
+            page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.some(r => r.name === 'QA모달규칙')") is False
+            and page.locator(f'#viewRoot .settings-row[data-rec-id="{added_id}"]').count() == 0)
+
+    # 5) 생성 거래에 '고정' 출처 배지 미표시 (ae70999 유지) — 달력 하단 내역 · 일일 탭
+    auto_id = a0["id"] if a0 else ""
+    go_home(page, width)
+    select_book(page, BOOK_FIXED)
+    page.click(f'.cal-cell[data-date="{cur_mk}-01"]'); page.wait_for_timeout(250)
+    row_info = page.evaluate("""(id) => {
+      const el = document.querySelector('#dayPanel .tx-item[data-id="' + id + '"]');
+      if (!el) return null;
+      const badges = Array.from(el.querySelectorAll('.badge'));
+      return {all: badges.map(b => b.textContent.trim()),
+              plain: badges.filter(b => b.className.trim() === 'badge').map(b => b.textContent.trim()),
+              accent: badges.filter(b => b.classList.contains('accent')).map(b => b.textContent.trim()),
+              title: (el.querySelector('.tx-title') || {}).textContent || '',
+              extra: (el.querySelector('.tx-extra') || {}).textContent || ''};
+    }""", auto_id)
+    r.check("자동 생성 거래 달력 하단 내역 표시 — 제목·시간·메모·태그 표시",
+            row_info is not None and "QA자동반영" in row_info["title"] and "08:00" in row_info["extra"]
+            and "QA메모" in row_info["extra"] and "#고정" in row_info["all"], str(row_info))
+    r.check("source='recurring' 생성 거래에 '고정' 출처 배지 미표시(ae70999 유지) — 달력 하단",
+            row_info is not None and "고정" not in row_info["all"] and not row_info["plain"] and not row_info["accent"], str(row_info))
+    go_view(page, "daily", width); page.wait_for_timeout(250)
+    daily_badges = page.evaluate("""(id) => {
+      const el = document.querySelector('#viewRoot .tx-item[data-id="' + id + '"]');
+      if (!el) return null;
+      return Array.from(el.querySelectorAll('.badge')).map(b => b.textContent.trim());
+    }""", auto_id)
+    r.check("source='recurring' 생성 거래에 '고정' 출처 배지 미표시(ae70999 유지) — 일일 탭",
+            daily_badges is not None and "고정" not in daily_badges, str(daily_badges))
+    r.check("일일 탭 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 6) day_of_month 말일 보정 — 31일 설정 규칙이 31일 미만인 지난 달(예: 11월→30일, 2월→28/29일)에 반영
+    go_home(page, width); page.wait_for_timeout(200)
+    for _ in range(clamp["back"] if clamp else 0):
+        page.click('.month-bar [data-action="month-prev"]')
+        page.wait_for_timeout(420)
+    if clamp:
+        page.wait_for_function(
+            "() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || '{}'); return (s.transactions || []).some(t => t.recurringRuleId === 'qa_clamp'); }",
+            timeout=10000)
+        page.wait_for_timeout(250)
+    clamp_tx = page.evaluate("""(mk) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      return s.transactions.filter(t => t.recurringRuleId === 'qa_clamp' && t.date.slice(0,7) === mk).map(t => ({date: t.date, amount: t.amount, source: t.source, merchant: t.merchant}));
+    }""", clamp["mk"] if clamp else "")
+    exp_clamp_date = f"{clamp['mk']}-{clamp['last']:02d}" if clamp else ""
+    r.check(f"day_of_month 말일 보정 — 31일 규칙이 {clamp['back'] if clamp else 0}개월 전({clamp['mk'] if clamp else '-'})에 말일 {exp_clamp_date} 로 반영",
+            bool(clamp) and len(clamp_tx) == 1 and clamp_tx[0]["date"] == exp_clamp_date and clamp_tx[0]["amount"] == 88888
+            and clamp_tx[0]["source"] == "recurring" and clamp_tx[0]["merchant"] == "QA말일보정", str(clamp_tx))
+    r.check("이번 달(반영일 31일 미도래)에는 말일 보정 규칙이 생성되지 않음", len(br["clamp"]) == 0)
+    page.click('.mn-label'); page.wait_for_timeout(400)
+    r.check("월 전환 후 다시 이번 달 복귀 · 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    ctx.close()
+    return r
+
+
+def run_recurring_supabase_mock(browser):
+    """고정 금액 반복 규칙 매월 자동 반영 — Supabase 네트워크 mock 검증 (운영 DB 쓰기 0회).
+    로그인 시 POST /rest/v1/ledger_transactions(source='recurring', recurring_rule_id) ·
+    재로드/포커스 중복 미발생 · auto_post/is_active 토글 · '이번 달 고정지출 반영' · 동시 클릭 락 ·
+    source='recurring' 거래에 '고정' 배지 미표시(ae70999 유지)
+    """
+    r = Runner("recurring-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    today = date.today()
+    cur_mk = today.strftime("%Y-%m")
+    seed_rule_id = "ffffffff-0000-4000-8000-000000000002"   # MockSupabase 기본 시드: 월세(auto_post=false)
+    rr_auto_id = "ffffffff-0000-4000-8000-00000000a001"
+    rr_noauto_id = "ffffffff-0000-4000-8000-00000000a002"
+    rr_inactive_id = "ffffffff-0000-4000-8000-00000000a003"
+    rr_dup_id = "ffffffff-0000-4000-8000-00000000a004"
+    rr_toggle_id = "ffffffff-0000-4000-8000-00000000a005"
+    rr_lock_id = "ffffffff-0000-4000-8000-00000000a006"
+
+    def rr(rid, name, amount, **kw):
+        row = {"id": rid, "book_id": BOOK_FIXED, "name": name, "kind": "expense", "amount": amount,
+               "category_id": None, "asset_id": None, "to_asset_id": None, "card_id": None,
+               "day_of_month": 1, "interval_months": 1, "start_month": cur_mk + "-01", "end_month": None,
+               "auto_post": True, "tags": ["고정"], "memo": "", "is_active": True}
+        row.update(kw)
+        return row
+
+    mock.rows["ledger_recurring_rules"].extend([
+        rr(rr_auto_id, "DB자동고정", 123450, auto_post=True, category_id=mock.cat_food, asset_id=mock.asset_soi, tags=["고정"], memo="DB자동메모"),
+        rr(rr_noauto_id, "DB수동버튼", 54320, auto_post=False, tags=[]),
+        rr(rr_inactive_id, "DB중지규칙", 33330, auto_post=True, is_active=False, tags=[]),
+        rr(rr_dup_id, "DB엑셀중복", 77770, auto_post=True, tags=[]),
+        rr(rr_toggle_id, "DB자동토글", 22220, auto_post=False, tags=[]),
+    ])
+    # 같은 가계부·같은 월·같은 금액·정규화 가맹점(앞뒤 공백·대소문자 차이)인 Excel 가져오기 내역 → 중복 스킵
+    mock.add_txn(book_id=BOOK_FIXED, date=cur_mk + "-10", time="10:00", kind="expense", amount=77770,
+                 merchant="  db엑셀중복  ", source="excel_import", tags=[])
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    page = ctx.new_page()
+    r.attach(page, "recurring-mock")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+
+    # 1) 로그인 → 데이터 로드 시 자동 반영
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_function("() => (document.querySelector('#toastRoot') || {}).innerText && document.querySelector('#toastRoot').innerText.includes('자동 반영')", timeout=10000)
+    page.wait_for_timeout(400)
+
+    tx_posts = mock.rest("ledger_transactions", "POST")
+    posted_rows = [x for q in tx_posts for x in (q["body"] if isinstance(q["body"], list) else [q["body"]])]
+    auto_rows = [x for x in posted_rows if x.get("recurring_rule_id") == rr_auto_id]
+    a0 = auto_rows[0] if auto_rows else {}
+    r.check("로그인/데이터 로드 시 자동 반영 → POST /rest/v1/ledger_transactions(source='recurring', recurring_rule_id)",
+            len(tx_posts) >= 1 and len(auto_rows) == 1 and a0.get("source") == "recurring"
+            and a0.get("recurring_rule_id") == rr_auto_id, str(a0)[:220])
+    r.check("자동 생성 거래 필드 — txn_date(매월 1일) · merchant=규칙명 · book_id · amount · category_id · asset_id · tags · memo · uuid",
+            a0.get("txn_date") == cur_mk + "-01" and a0.get("merchant") == "DB자동고정" and a0.get("book_id") == BOOK_FIXED
+            and a0.get("amount") == 123450 and a0.get("category_id") == mock.cat_food and a0.get("asset_id") == mock.asset_soi
+            and a0.get("tags") == ["고정"] and a0.get("memo") == "DB자동메모" and bool(UUID_RE.match(a0.get("id", ""))), str(a0)[:280])
+    r.check("ingest_hash = recurring:<ruleId>:<YYYY-MM> — 기존 unique 인덱스로 중복 방지",
+            a0.get("ingest_hash") == f"recurring:{rr_auto_id}:{cur_mk}", str(a0.get("ingest_hash")))
+    r.check("자동 반영 제외 — is_active=false · auto_post=false · 같은 달 동일 가맹점 엑셀 내역(중복) 규칙",
+            not any(x.get("recurring_rule_id") in (rr_noauto_id, rr_inactive_id, rr_dup_id) for x in posted_rows)
+            and not any(t.get("recurring_rule_id") in (rr_noauto_id, rr_inactive_id, rr_dup_id) for t in mock.rows["ledger_transactions"]),
+            str([x.get("recurring_rule_id") for x in posted_rows]))
+    r.check("mock DB에 source='recurring' 자동 생성 거래 1건 저장 · 중복 엑셀 거래는 1건 유지",
+            sum(1 for t in mock.rows["ledger_transactions"] if t.get("recurring_rule_id") == rr_auto_id and t.get("source") == "recurring") == 1
+            and sum(1 for t in mock.rows["ledger_transactions"] if t.get("amount") == 77770 and t.get("book_id") == BOOK_FIXED and (t.get("txn_date") or "").startswith(cur_mk)) == 1)
+
+    # 2) 재로드(부팅) · 포커스 재조회 시 중복 미발생
+    n_posts = len(tx_posts)
+    n_rows = len(mock.rows["ledger_transactions"])
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(1200)
+    r.check("재로드(부팅) 시 자동 반영 중복 미발생 — ledger_transactions POST 0회 · 거래 수 유지",
+            len(mock.rest("ledger_transactions", "POST")) == n_posts and len(mock.rows["ledger_transactions"]) == n_rows
+            and sum(1 for t in mock.rows["ledger_transactions"] if t.get("recurring_rule_id") == rr_auto_id) == 1,
+            f"posts {n_posts}->{len(mock.rest('ledger_transactions', 'POST'))} rows {n_rows}->{len(mock.rows['ledger_transactions'])}")
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(900)
+    r.check("포커스 재조회 후에도 자동 반영 중복 미발생",
+            len(mock.rest("ledger_transactions", "POST")) == n_posts and len(mock.rows["ledger_transactions"]) == n_rows)
+
+    # 3) 더보기 → 고정 금액 관리: 버튼·토글·수동 반영
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(200)
+    open_settings_tab(page, "recurring"); page.wait_for_timeout(200)
+    rows_n = page.locator('#viewRoot .settings-row[data-rec-id]').count()
+    r.check("더보기 → 고정 금액 관리 — '이번 달 고정지출 반영' 버튼 · auto_post/is_active 토글 존재",
+            rows_n >= 5 and page.locator('#viewRoot [data-action="rec-post-all"]').count() == 1
+            and "이번 달 고정지출 반영" in page.inner_text('#viewRoot [data-action="rec-post-all"]')
+            and page.locator('#viewRoot [data-action="rec-toggle-auto"]').count() == rows_n
+            and page.locator('#viewRoot [data-action="rec-toggle"]').count() == rows_n, f"rows={rows_n}")
+    r.check("DB 규칙 행 — 자동 반영 규칙 '이번 달 반영됨' 배지 · 중지 규칙 data-active=0",
+            page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_auto_id}"]').get_attribute("data-auto-post") == "1"
+            and "이번 달 반영됨" in page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_auto_id}"]').inner_text()
+            and page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_inactive_id}"]').get_attribute("data-active") == "0")
+
+    # '이번 달 고정지출 반영' 수동 버튼 → 활성 규칙 3건(월세·DB수동버튼·DB자동토글) 반영, 2건 스킵(자동반영분·중복), 1건 제외(중지)
+    req_mark = len(mock.requests)
+    page.locator('#viewRoot [data-action="rec-post-all"]').click()
+    page.wait_for_function("() => (document.querySelector('#toastRoot') || {}).innerText && document.querySelector('#toastRoot').innerText.includes('고정지출 반영')", timeout=10000)
+    page.wait_for_timeout(400)
+    man_posts = [q for q in mock.requests[req_mark:] if q["method"] == "POST" and q["path"].endswith("/ledger_transactions")]
+    man_rows = [x for q in man_posts for x in (q["body"] if isinstance(q["body"], list) else [q["body"]])]
+    man_rules = {x.get("recurring_rule_id") for x in man_rows}
+    man_toast = page.locator('#toastRoot .toast').last.inner_text()
+    r.check("'이번 달 고정지출 반영' → ledger_transactions POST(source='recurring') 3건 + 토스트 결과(3건 반영·2건 건너뜀)",
+            man_rules == {seed_rule_id, rr_noauto_id, rr_toggle_id} and len(man_rows) == 3
+            and all(x.get("source") == "recurring" and x.get("txn_date") == cur_mk + "-01" for x in man_rows)
+            and "3건 반영" in man_toast and "2건 건너뜀" in man_toast,
+            f"{man_toast!r} rules={sorted(man_rules)}")
+    n_posts2 = len(mock.rest("ledger_transactions", "POST"))
+    n_rows2 = len(mock.rows["ledger_transactions"])
+    page.locator('#viewRoot [data-action="rec-post-all"]').click()
+    page.wait_for_function("() => (document.querySelector('#toastRoot') || {}).innerText && document.querySelector('#toastRoot').innerText.includes('0건 반영')", timeout=10000)
+    page.wait_for_timeout(300)
+    r.check("수동 버튼 재클릭 → 0건 반영(중복 방지) · 추가 POST/거래 없음",
+            len(mock.rest("ledger_transactions", "POST")) == n_posts2 and len(mock.rows["ledger_transactions"]) == n_rows2
+            and "0건 반영" in page.locator('#toastRoot .toast').last.inner_text())
+
+    # is_active 토글: 중지 → 재개 시 ledger_recurring_rules is_active=true + auto_post 규칙 자동 반영 트리거
+    req_mark = len(mock.requests)
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_inactive_id}"] [data-action="rec-toggle"]').click()
+    page.wait_for_timeout(1200)
+    toggle_posts = [q for q in mock.requests[req_mark:] if q["method"] == "POST" and q["path"].endswith("/ledger_transactions")]
+    toggle_rows = [x for q in toggle_posts for x in (q["body"] if isinstance(q["body"], list) else [q["body"]])]
+    rule_db = [x for x in mock.rows["ledger_recurring_rules"] if x.get("id") == rr_inactive_id]
+    r.check("is_active 토글(재개) → ledger_recurring_rules is_active=true 저장 + 자동 반영 트리거(POST source='recurring')",
+            bool(rule_db) and rule_db[0].get("is_active") is True
+            and sum(1 for x in toggle_rows if x.get("recurring_rule_id") == rr_inactive_id and x.get("source") == "recurring") == 1,
+            f"rules={[x.get('recurring_rule_id') for x in toggle_rows]}")
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_inactive_id}"] [data-action="rec-toggle"]').click()
+    page.wait_for_timeout(900)
+    r.check("is_active 토글(중지) → ledger_recurring_rules is_active=false 저장",
+            any(x.get("id") == rr_inactive_id and x.get("is_active") is False for x in mock.rows["ledger_recurring_rules"]))
+
+    # auto_post 토글: 꺼짐 → 켜짐 → 꺼짐 (ledger_recurring_rules.auto_post 저장)
+    row_tg = page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_toggle_id}"]')
+    r.check("auto_post 꺼짐 규칙 — data-auto-post=0 · '자동 반영 꺼짐' · aria-pressed=false",
+            row_tg.get_attribute("data-auto-post") == "0" and "자동 반영 꺼짐" in row_tg.inner_text()
+            and row_tg.locator('[data-action="rec-toggle-auto"]').get_attribute("aria-pressed") == "false")
+    row_tg.locator('[data-action="rec-toggle-auto"]').click()
+    page.wait_for_timeout(1000)
+    r.check("auto_post 토글(켜짐) → ledger_recurring_rules auto_post=true 저장 · 행 data-auto-post=1·'자동 반영 켜짐'",
+            any(x.get("id") == rr_toggle_id and x.get("auto_post") is True for x in mock.rows["ledger_recurring_rules"])
+            and page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_toggle_id}"]').get_attribute("data-auto-post") == "1"
+            and "자동 반영 켜짐" in page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_toggle_id}"]').inner_text()
+            and "자동 반영" in page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_toggle_id}"] .sr-title').inner_text())
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{rr_toggle_id}"] [data-action="rec-toggle-auto"]').click()
+    page.wait_for_timeout(900)
+    r.check("auto_post 토글(꺼짐) → ledger_recurring_rules auto_post=false 저장",
+            any(x.get("id") == rr_toggle_id and x.get("auto_post") is False for x in mock.rows["ledger_recurring_rules"]))
+
+    # 4) 동시 중복 실행 방지 락 — 새 규칙을 DB에 추가하고 수동 버튼을 동기적으로 두 번 클릭
+    mock.rows["ledger_recurring_rules"].append(rr(rr_lock_id, "DB동시클릭", 11120, auto_post=False, tags=[]))
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(900)
+    req_mark = len(mock.requests)
+    page.evaluate("() => { const b = document.querySelector('#viewRoot [data-action=\"rec-post-all\"]'); b.click(); b.click(); }")
+    page.wait_for_timeout(1600)
+    lock_posts = [q for q in mock.requests[req_mark:] if q["method"] == "POST" and q["path"].endswith("/ledger_transactions")]
+    lock_rows = [x for q in lock_posts for x in (q["body"] if isinstance(q["body"], list) else [q["body"]])]
+    lock_n = sum(1 for x in lock_rows if x.get("recurring_rule_id") == rr_lock_id and x.get("source") == "recurring")
+    db_lock_n = sum(1 for t in mock.rows["ledger_transactions"] if t.get("recurring_rule_id") == rr_lock_id)
+    r.check("동시 중복 실행 방지 락 — 수동 버튼 연속 2회 클릭에도 새 규칙은 1건만 POST · DB 1건",
+            lock_n == 1 and db_lock_n == 1, f"post_rows={lock_n} db_rows={db_lock_n}")
+
+    # 5) source='recurring' 생성 거래에 '고정' 출처 배지 미표시 (ae70999 유지) — 달력 하단 · 일일 탭
+    select_book(page, BOOK_FIXED)
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(250)
+    page.click(f'.cal-cell[data-date="{cur_mk}-01"]'); page.wait_for_timeout(250)
+    auto_tx_id = a0.get("id")
+    row_info = page.evaluate("""(id) => {
+      const el = document.querySelector('#dayPanel .tx-item[data-id="' + id + '"]');
+      if (!el) return null;
+      const badges = Array.from(el.querySelectorAll('.badge'));
+      return {all: badges.map(b => b.textContent.trim()),
+              plain: badges.filter(b => b.className.trim() === 'badge').map(b => b.textContent.trim()),
+              accent: badges.filter(b => b.classList.contains('accent')).map(b => b.textContent.trim()),
+              title: (el.querySelector('.tx-title') || {}).textContent || '',
+              extra: (el.querySelector('.tx-extra') || {}).textContent || ''};
+    }""", auto_tx_id)
+    db_auto = [t for t in mock.rows["ledger_transactions"] if t.get("id") == auto_tx_id]
+    r.check("DB 자동 생성 거래 — source='recurring' 보존 · 달력 하단 내역 표시(제목·시간·자산·메모)",
+            bool(db_auto) and db_auto[0].get("source") == "recurring" and row_info is not None
+            and "DB자동고정" in row_info["title"] and "08:00" in row_info["extra"] and "소이 계좌" in row_info["extra"]
+            and "DB자동메모" in row_info["extra"], str(row_info))
+    r.check("source='recurring' 생성 거래에 '고정' 출처 배지 미표시(ae70999 유지) — 달력 하단",
+            row_info is not None and "고정" not in row_info["all"] and not row_info["plain"] and not row_info["accent"], str(row_info))
+    page.click('.sidebar [data-view="daily"]'); page.wait_for_timeout(250)
+    daily_badges = page.evaluate("""(id) => {
+      const el = document.querySelector('#viewRoot .tx-item[data-id="' + id + '"]');
+      if (!el) return null;
+      return Array.from(el.querySelectorAll('.badge')).map(b => b.textContent.trim());
+    }""", auto_tx_id)
+    r.check("source='recurring' 생성 거래에 '고정' 출처 배지 미표시(ae70999 유지) — 일일 탭",
+            daily_badges is not None and "고정" not in daily_badges, str(daily_badges))
+    r.check("고정지출 가계부 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    real_writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("운영 DB 쓰기 0회 (모든 REST 쓰기는 브라우저 mock 이 응답)", len(real_writes) > 0, f"mock writes={len(real_writes)}")
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -3592,8 +4160,11 @@ def main() -> int:
             runners.append(run_catdrill(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_carddrill(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_recurring_demo(browser, name, w, h))
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
+        runners.append(run_recurring_supabase_mock(browser))
         runners.extend(run_ios_ptr(browser))
         runners.append(run_reset_all_mock(browser))
 

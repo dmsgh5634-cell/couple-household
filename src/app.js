@@ -1215,6 +1215,7 @@
       store = loadStore();
       if (!isEditingNow() || opts.force) renderApp();
       SYNC_STATE.lastSyncAt = Date.now();
+      triggerAutoPostRecurring(ui.month, 'refresh');
       return true;
     }
     if (SYNC_STATE.inFlight || SYNC_STATE.dirty) { SYNC_STATE.pending = true; return false; }
@@ -1236,6 +1237,7 @@
           else if (byId('memoSheet')) openMemoSheet();
         }
       }
+      triggerAutoPostRecurring(ui.month, 'refresh');
       return changed;
     } catch (e) {
       if (e && e.auth) return false;
@@ -1375,6 +1377,211 @@
   function catEmoji(id) { var c = catById(id); return c ? (PARENT_EMOJI[c.parent] || '📌') : '📌'; }
   function isSavingsTxn(t) { var c = catById(t.categoryId); return !!(c && c.savings); }
   function txnTitle(t) { return t.merchant || (t.categoryId ? catLabel(t.categoryId) : (t.memo || KIND_LABEL[t.kind])); }
+
+  // ===========================================================================
+  // 3-B. 고정 금액 반복 규칙 — 매월 자동 반영 · 중복 방지 · 동시 실행 락
+  //   - 로그인/데이터 로드/월·가계부 전환 시 auto_post && is_active 규칙 중
+  //     반영일(말일 보정: 31일 → 2월 28/29일, 4·6·9·11월 30일)이 지난 해당 월 거래를 생성한다.
+  //     미래 월은 자동 생성하지 않고, start_month · interval_months · end_month 주기를 지킨다.
+  //   - 중복 방지: ① 같은 규칙·같은 월(recurring_rule_id) ② 같은 가계부·월·금액·정규화 가맹점(공백 제거·대소문자 무시)
+  //   - DB 스키마 변경 없이 기존 ingest_hash unique 인덱스(recurring:<ruleId>:<YYYY-MM>)로
+  //     다른 기기/탭의 동시 실행도 unique 충돌(409/23505) 시 최신 DB 재조회 후 중복 없이 수렴한다.
+  // ===========================================================================
+  var RECUR_LOCK = { busy: false, waiters: [] };
+  var RECUR_INGEST_PREFIX = 'recurring:';
+  var RECUR_WEB_LOCK_NAME = 'couple-household-recurring-post';
+
+  function monthIndexOf(mk) {
+    var p = String(mk == null ? '' : mk).slice(0, 7).split('-').map(Number);
+    if (!p[0] || !p[1] || p[1] < 1 || p[1] > 12) return NaN;
+    return p[0] * 12 + (p[1] - 1);
+  }
+  function normRecurKey(s) {
+    // 공백 제거 + 대소문자 무시 비교 (예: "관리비 " = "관리비", "Netflix" = "netflix")
+    return String(s == null ? '' : s).replace(/\s+/g, '').toLowerCase();
+  }
+  function recurringPostDate(mk, dayOfMonth) {
+    var day = Math.min(Math.max(1, Math.round(Number(dayOfMonth) || 1)), daysInMonth(mk));
+    return String(mk).slice(0, 7) + '-' + pad2(day);
+  }
+  // start_month · interval_months · end_month 주기에 해당 월이 포함되는가
+  function recurringScheduleCoversMonth(rule, mk) {
+    var mi = monthIndexOf(mk);
+    if (!rule || isNaN(mi)) return false;
+    var sm = rule.startMonth ? String(rule.startMonth).slice(0, 7) : '';
+    if (sm) {
+      var smi = monthIndexOf(sm);
+      if (isNaN(smi) || mi < smi) return false;
+      var interval = Math.max(1, Math.round(Number(rule.intervalMonths) || 1));
+      if ((mi - smi) % interval !== 0) return false;
+    }
+    if (rule.endMonth) {
+      var emi = monthIndexOf(String(rule.endMonth).slice(0, 7));
+      if (!isNaN(emi) && mi > emi) return false;
+    }
+    return true;
+  }
+  // 자동 반영 조건: 활성 + auto_post + 주기 일치 + 미래 월 아님 + (이번 달이면) 오늘 >= 반영일(말일 보정)
+  function recurringAutoDue(rule, mk, todayYmd) {
+    if (!rule || rule.active === false || rule.autoPost !== true) return false;
+    if (!recurringScheduleCoversMonth(rule, mk)) return false;
+    var today = todayYmd || todayYMD();
+    var mi = monthIndexOf(mk), ci = monthIndexOf(today.slice(0, 7));
+    if (isNaN(mi) || isNaN(ci) || mi > ci) return false; // 미래 월은 자동 생성 안 함
+    if (mi === ci && today < recurringPostDate(mk, rule.dayOfMonth)) return false; // 아직 반영일 전
+    return true;
+  }
+  // 중복 판정: 'rule'(같은 규칙·같은 월 recurring_rule_id) · 'match'(같은 book·월·금액·정규화 merchant/title) · null
+  function recurringDupReason(rule, mk) {
+    if (!rule) return null;
+    var month = String(mk).slice(0, 7);
+    var titleKey = normRecurKey(rule.name);
+    var amount = Math.round(Number(rule.amount) || 0);
+    var list = (store && store.transactions) || [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || String(t.date || '').slice(0, 7) !== month) continue;
+      if (rule.id && t.recurringRuleId === rule.id) return 'rule';
+      if (t.bookId !== rule.bookId) continue;
+      if (Math.round(Number(t.amount) || 0) !== amount) continue;
+      var txKey = normRecurKey(t.merchant || txnTitle(t));
+      if (txKey && titleKey && txKey === titleKey) return 'match';
+    }
+    return null;
+  }
+  function buildRecurringTxn(rule, mk) {
+    var month = String(mk).slice(0, 7);
+    return {
+      id: uid('tx'), bookId: rule.bookId, date: recurringPostDate(month, rule.dayOfMonth), time: '08:00',
+      kind: rule.kind || 'expense', amount: Math.round(Number(rule.amount) || 0),
+      categoryId: rule.categoryId || null, assetId: rule.assetId || null, toAssetId: rule.toAssetId || null,
+      cardId: rule.cardId || null, merchant: rule.name, memo: rule.memo || '', tags: (rule.tags || []).slice(),
+      instant: false, settlementStatus: 'none', settledDate: null,
+      recurringRuleId: rule.id, source: 'recurring',
+      ingestHash: RECUR_INGEST_PREFIX + rule.id + ':' + month,
+      rawSms: null, importBatchId: null, createdAt: new Date().toISOString()
+    };
+  }
+  // 같은 탭 동시 실행: promise 큐 락 / 같은 브라우저 다른 탭: Web Locks API(있으면)로 직렬화
+  function withRecurringLock(fn) {
+    return new Promise(function (resolve, reject) {
+      var start = function () {
+        RECUR_LOCK.busy = true;
+        var p;
+        try { p = Promise.resolve(fn()); } catch (e) { p = Promise.reject(e); }
+        p.then(function (v) { resolve(v); }, function (e) { reject(e); }).then(function () {
+          var next = RECUR_LOCK.waiters.shift();
+          if (next) next(); else RECUR_LOCK.busy = false;
+        });
+      };
+      if (RECUR_LOCK.busy) RECUR_LOCK.waiters.push(start); else start();
+    });
+  }
+  function runWithRecurringLock(fn) {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+        return navigator.locks.request(RECUR_WEB_LOCK_NAME, function () { return withRecurringLock(fn); });
+      }
+    } catch (e) { /* Web Locks 미지원 → 같은 탭 큐 락만 사용 */ }
+    return withRecurringLock(fn);
+  }
+
+  async function doRecurringPost(month, manual, opts) {
+    opts = opts || {};
+    month = String(month || '').slice(0, 7);
+    if (!store || !month) return { posted: 0, skipped: 0, ignored: 0, rows: [], month: month };
+    // 데모: 다른 탭이 localStorage 에 쓴 최신 내용을 반영(편집 중이 아닐 때만 호출됨)
+    if (!isSupabaseSession() && opts.reloadDemo !== false) {
+      try {
+        var lsRaw = localStorage.getItem(LS_STORE);
+        var parsed = lsRaw ? JSON.parse(lsRaw) : null;
+        if (parsed && parsed.transactions && parsed.books && parsed.categories) store = parsed;
+      } catch (e) { /* ignore */ }
+    }
+    var today = todayYMD();
+    var picks = [];
+    var skipped = 0, ignored = 0;
+    (store.recurring || []).forEach(function (rule) {
+      if (!rule || !rule.id) return;
+      if (rule.active === false) { if (manual) ignored++; return; }
+      if (!manual && rule.autoPost !== true) return;
+      if (!recurringScheduleCoversMonth(rule, month)) { if (manual) ignored++; return; }
+      if (!manual && !recurringAutoDue(rule, month, today)) return; // 반영일 전(이번 달) · 미래 월
+      if (recurringDupReason(rule, month)) { skipped++; return; }
+      picks.push(rule);
+    });
+    if (!picks.length) return { posted: 0, skipped: skipped, ignored: ignored, rows: [], month: month };
+
+    var postedRows = [];
+    if (!isSupabaseSession()) {
+      postedRows = picks.map(function (rule) { return buildRecurringTxn(rule, month); });
+      postedRows.forEach(function (t) { store.transactions.push(t); });
+      persist();
+    } else {
+      // Supabase: 다른 기기/탭이 동시에 반영하면 ingest_hash unique 충돌(409/23505)이 난다.
+      // → 최신 DB 를 다시 읽어 중복 규칙을 건너뛰고 남은 것만 재시도한다 (최대 4회).
+      var remaining = picks.slice();
+      var rounds = 0;
+      while (remaining.length && rounds < 4) {
+        rounds++;
+        if (SYNC_STATE.inFlight || SYNC_STATE.dirty) { try { await syncChain; } catch (e0) { /* ignore */ } }
+        var batchRows = remaining.map(function (rule) { return buildRecurringTxn(rule, month); });
+        try {
+          await supaUpsertRows('ledger_transactions', batchRows.map(function (t) { return TABLE_BY_KEY.transactions.toDb(t); }), 150);
+          batchRows.forEach(function (t) { store.transactions.push(t); });
+          postedRows = postedRows.concat(batchRows);
+          lastSynced = snapshotStore(store);
+          SYNC_STATE.lastSyncAt = Date.now();
+          remaining = [];
+        } catch (e) {
+          var emsg = String((e && e.message) || e || '');
+          var isDup = !!(e && (e.code === '23505' || e.status === 409)) || /duplicate key|unique constraint|23505/i.test(emsg);
+          if (!isDup) throw e;
+          try { await loadFromSupabase(); } catch (e2) { /* ignore */ }
+          var beforeN = remaining.length;
+          remaining = remaining.filter(function (rule) { return !recurringDupReason(rule, month); });
+          var dropped = beforeN - remaining.length;
+          skipped += dropped;
+          if (!dropped) break; // 원인이 다르면 무한 재시도 방지
+        }
+      }
+    }
+    if (postedRows.length && ui.screen === 'app' && !isEditingNow()) renderApp();
+    return { posted: postedRows.length, skipped: skipped, ignored: ignored, rows: postedRows, month: month };
+  }
+
+  // 수동 버튼 · 자동 트리거 공용 진입점 (직렬화 락 적용)
+  function runRecurringPost(mk, opts) {
+    opts = opts || {};
+    var month = String(mk || (ui && ui.month) || monthKeyOf(new Date())).slice(0, 7);
+    var manual = !!opts.manual;
+    return runWithRecurringLock(function () { return doRecurringPost(month, manual, opts); });
+  }
+
+  // 자동 실행: 반영 대상이 없으면 아무 일도 하지 않는다(빠른 메모리 사전 검사).
+  function autoPostRecurring(mk, reason) {
+    if (!store || ui.screen !== 'app') return Promise.resolve(null);
+    if (isEditingNow()) return Promise.resolve(null); // 입력 중에는 방해하지 않음(닫힌 뒤 refresh/전환에서 재시도)
+    var month = String(mk || ui.month || monthKeyOf(new Date())).slice(0, 7);
+    var today = todayYMD();
+    var hasDue = (store.recurring || []).some(function (rule) {
+      return recurringAutoDue(rule, month, today) && !recurringDupReason(rule, month);
+    });
+    if (!hasDue) return Promise.resolve({ posted: 0, skipped: 0, ignored: 0, rows: [], month: month });
+    return runRecurringPost(month, { manual: false, reason: reason || 'auto' }).then(function (res) {
+      if (res && res.posted > 0 && ui.screen === 'app' && !isEditingNow()) {
+        toast('고정지출 ' + res.posted + '건을 ' + monthLabel(month) + '에 자동 반영했습니다' + (res.skipped ? ' · 이미 반영/중복 ' + res.skipped + '건 건너뜀' : ''), 'ok');
+      }
+      return res;
+    }).catch(function (e) {
+      if (e && e.auth) return null;
+      console.error('Recurring auto-post failed:', e);
+      return null;
+    });
+  }
+  function triggerAutoPostRecurring(mk, reason) {
+    try { return autoPostRecurring(mk, reason); } catch (e) { console.error('Recurring auto-post failed:', e); return Promise.resolve(null); }
+  }
 
   function rangeForStartDay(mk, startDay) {
     var p = String(mk).split('-').map(Number);
@@ -1640,6 +1847,7 @@
     var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
     ui.bookId = b ? b.id : BOOK_SOEUN;
     renderApp();
+    triggerAutoPostRecurring(ui.month, 'enter');
   }
 
   function enterDemo() {
@@ -1654,6 +1862,7 @@
     var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
     ui.bookId = b ? b.id : BOOK_SOEUN;
     renderApp();
+    triggerAutoPostRecurring(ui.month, 'enter');
   }
 
   function logoutToLogin() {
@@ -1825,6 +2034,7 @@
     }
     ui.dailyDate = ui.selectedDate;
     renderApp();
+    triggerAutoPostRecurring(mk, 'month');
   }
 
   function moveDayTxn(id, dir, ds) {
@@ -3455,8 +3665,8 @@
   }
 
   function settingsRecurringHtml() {
-    var h = '<div class="card mt8"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정지출 가계부에 매월 반영할 항목. “이번 달 반영”을 누르면 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래가 생성됩니다.</p></div>' +
-      '<button type="button" class="btn sm primary" data-action="rec-add">＋ 고정 금액 추가</button></div><div class="master-list">';
+    var h = '<div class="card mt8"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정지출 가계부에 매월 반영할 항목입니다. <b>자동 반영</b>을 켠 활성 규칙은 로그인·데이터 로드·월/가계부 전환 시 반영일(말일 보정)이 지나면 자동으로 거래가 생성됩니다. “이번 달 반영”은 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래를 생성합니다.</p></div>' +
+      '<div class="row wrap rec-head-actions"><button type="button" class="btn sm primary" data-action="rec-post-all">이번 달 고정지출 반영</button><button type="button" class="btn sm" data-action="rec-add">＋ 고정 금액 추가</button></div></div><div class="master-list">';
     var list = store.recurring.slice().sort(function (a, b) { return a.dayOfMonth - b.dayOfMonth; });
     if (!list.length) h += '<div class="empty">등록된 고정 금액이 없어요.</div>';
     list.forEach(function (r) {
@@ -3464,16 +3674,20 @@
       var card = r.cardId ? cardById(r.cardId) : null;
       var asset = r.assetId ? assetById(r.assetId) : null;
       var postedThisMonth = store.transactions.some(function (t) { return t.recurringRuleId === r.id && t.date.slice(0, 7) === ui.month; });
-      h += '<div class="settings-row" data-rec-id="' + esc(r.id) + '">' +
-        '<div class="sr-main"><div class="sr-title">' + esc(r.name) + ' <span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? ' <span class="badge accent">자동 반영 예정</span>' : '') + (!r.active ? ' <span class="badge">중지</span>' : '') + (postedThisMonth ? ' <span class="badge ok">이번 달 반영됨</span>' : '') + '</div>' +
+      var dupThisMonth = !postedThisMonth && !!recurringDupReason(r, ui.month);
+      h += '<div class="settings-row rec-row" data-rec-id="' + esc(r.id) + '" data-auto-post="' + (r.autoPost ? '1' : '0') + '" data-active="' + (r.active ? '1' : '0') + '">' +
+        '<div class="sr-main"><div class="sr-title">' + esc(r.name) + ' <span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? ' <span class="badge accent">자동 반영</span>' : '') + (!r.active ? ' <span class="badge">중지</span>' : '') + (postedThisMonth ? ' <span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? ' <span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
         '<div class="sr-sub">' + esc(bookName(r.bookId)) + ' · 매월 ' + r.dayOfMonth + '일 · ' + fmtWon(r.amount) + ' · ' + esc(c ? c.parent + ' · ' + c.name : '분류 없음') + (card ? ' · ' + card.name : asset ? ' · ' + asset.name : '') + '</div></div>' +
         '<div class="sr-actions">' +
           (postedThisMonth
             ? '<button type="button" class="btn xs" data-action="rec-unpost" data-id="' + esc(r.id) + '">반영 취소</button>'
             : '<button type="button" class="btn xs primary" data-action="rec-post" data-id="' + esc(r.id) + '">이번 달 반영</button>') +
-          '<button type="button" class="btn xs" data-action="rec-toggle" data-id="' + esc(r.id) + '">' + (r.active ? '중지' : '재개') + '</button>' +
           '<button type="button" class="icon-btn" data-action="rec-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
           '<button type="button" class="icon-btn" data-action="rec-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
+        '</div>' +
+        '<div class="rec-toggle-bar">' +
+          '<button type="button" class="btn xs rec-toggle-btn' + (r.autoPost ? ' primary' : '') + '" data-action="rec-toggle-auto" data-id="' + esc(r.id) + '" aria-pressed="' + (r.autoPost ? 'true' : 'false') + '">자동 반영 ' + (r.autoPost ? '켜짐' : '꺼짐') + '</button>' +
+          '<button type="button" class="btn xs rec-toggle-btn' + (r.active ? ' primary' : '') + '" data-action="rec-toggle" data-id="' + esc(r.id) + '" aria-pressed="' + (r.active ? 'true' : 'false') + '">' + (r.active ? '사용 중 (중지하기)' : '중지됨 (재개하기)') + '</button>' +
         '</div></div>';
     });
     h += '</div></div>';
@@ -4835,6 +5049,8 @@
 
   function openRecurringModal(id) {
     var r = id ? store.recurring.filter(function (x) { return x.id === id; })[0] : null;
+    var startMk = r && r.startMonth ? String(r.startMonth).slice(0, 7) : ui.month;
+    var endMk = r && r.endMonth ? String(r.endMonth).slice(0, 7) : '';
     var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
       modalHead(r ? '고정 금액 수정' : '고정 금액 추가') +
       '<form data-form="recurring" data-id="' + (r ? esc(r.id) : '') + '">' +
@@ -4843,13 +5059,16 @@
           '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" min="1" required value="' + esc(r ? r.amount : '') + '"></div>' +
           '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입']], r ? r.kind : 'expense') + '</select></div>' +
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(r ? r.bookId : BOOK_FIXED) + '</select></div>' +
-          '<div class="field"><label>매월 반영일</label><input type="number" class="input" name="dayOfMonth" min="1" max="31" required value="' + esc(r ? r.dayOfMonth : 1) + '"></div>' +
+          '<div class="field"><label>매월 반영일</label><input type="number" class="input" name="dayOfMonth" min="1" max="31" required value="' + esc(r ? r.dayOfMonth : 1) + '"><span class="hint">31일 설정 시 짧은 달은 말일(28/29/30일)로 자동 보정</span></div>' +
+          '<div class="field"><label>반복 주기 (개월)</label><input type="number" class="input" name="intervalMonths" min="1" max="24" value="' + esc(r ? (r.intervalMonths || 1) : 1) + '"><span class="hint">1 = 매월, 2 = 격월 …</span></div>' +
+          '<div class="field"><label>시작 월</label><input type="month" class="input" name="startMonth" value="' + esc(startMk) + '"></div>' +
+          '<div class="field"><label>종료 월 (선택)</label><input type="month" class="input" name="endMonth" value="' + esc(endMk) + '"><span class="hint">비우면 계속 반복</span></div>' +
           '<div class="field span2"><label>분류</label><select class="select" name="categoryId">' + categoryOptionsHtml(r ? r.categoryId : '') + '</select></div>' +
           '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml(r ? r.assetId : '', '자산 없음') + '</select></div>' +
           '<div class="field"><label>카드</label><select class="select" name="cardId">' + cardOptionsHtml(r ? r.cardId : '') + '</select></div>' +
           '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(r && r.tags ? r.tags.join(', ') : '') + '"></div>' +
           '<div class="field"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(r ? r.memo : '') + '"></div>' +
-          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 자동 반영 예정 (pg_cron / Edge Function 매월 자동 생성용 플래그)</label>' +
+          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 매월 자동 반영 (활성 규칙은 로그인·데이터 로드·월 전환 시 반영일이 지나면 자동으로 거래를 생성)</label>' +
         '</div>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
@@ -6293,7 +6512,7 @@
         break;
       }
 
-      case 'set-book': ui.bookId = el.dataset.book; ui.cardBoardFilter = 'all'; ui.dayEdit = false; resetSelection(); ui.statsDrill = null; renderApp(); break;
+      case 'set-book': ui.bookId = el.dataset.book; ui.cardBoardFilter = 'all'; ui.dayEdit = false; resetSelection(); ui.statsDrill = null; renderApp(); triggerAutoPostRecurring(ui.month, 'book'); break;
       case 'quick-tx': openTxnEntry({ date: ui.selectedDate, bookId: ui.bookId }); break;
       case 'search-open': navigate('search'); break;
       case 'quick-todo': openTodoSheet(); break;
@@ -6933,7 +7152,37 @@
       case 'rec-edit': openRecurringModal(el.dataset.id); break;
       case 'rec-toggle': {
         var r0 = store.recurring.filter(function (x) { return x.id === el.dataset.id; })[0];
-        if (r0) { r0.active = !r0.active; persist(); renderApp(); toast(r0.name + (r0.active ? ' 재개' : ' 중지')); }
+        if (r0) {
+          r0.active = !r0.active;
+          persist(); renderApp();
+          toast(r0.name + (r0.active ? ' 재개' : ' 중지'));
+          if (r0.active && r0.autoPost) triggerAutoPostRecurring(ui.month, 'toggle');
+        }
+        break;
+      }
+      case 'rec-toggle-auto': {
+        var ra = store.recurring.filter(function (x) { return x.id === el.dataset.id; })[0];
+        if (ra) {
+          ra.autoPost = !ra.autoPost;
+          persist(); renderApp();
+          toast(ra.name + ' 자동 반영 ' + (ra.autoPost ? '켜짐' : '꺼짐'));
+          if (ra.autoPost && ra.active !== false) triggerAutoPostRecurring(ui.month, 'toggle-auto');
+        }
+        break;
+      }
+      case 'rec-post-all': {
+        runRecurringPost(ui.month, { manual: true, reason: 'manual' }).then(function (res) {
+          if (!res) return;
+          var msg = monthLabel(res.month) + ' 고정지출 반영: ' + res.posted + '건 반영';
+          if (res.skipped) msg += ' · ' + res.skipped + '건 건너뜀(이미 반영/중복)';
+          if (res.ignored) msg += ' · ' + res.ignored + '건 제외(중지/주기 외)';
+          if (!res.posted && !res.skipped && !res.ignored) msg = '반영할 고정 금액 규칙이 없습니다';
+          toast(msg, res.posted ? 'ok' : undefined);
+        }).catch(function (e) {
+          if (e && e.auth) return;
+          console.error('Recurring manual post failed:', e);
+          toast('고정지출 반영 오류: ' + friendlyDbError(e), 'err');
+        });
         break;
       }
       case 'rec-delete': {
@@ -6947,16 +7196,10 @@
       case 'rec-post': {
         var r1 = store.recurring.filter(function (x) { return x.id === el.dataset.id; })[0];
         if (!r1) break;
-        var dd = Math.min(r1.dayOfMonth, daysInMonth(ui.month));
-        var ds = ui.month + '-' + pad2(dd);
-        var exists = store.transactions.some(function (t) { return t.recurringRuleId === r1.id && t.date.slice(0, 7) === ui.month; });
-        if (exists) { toast('이번 달(' + monthLabel(ui.month) + ')에는 이미 반영되어 있습니다', 'err'); break; }
-        var t = {
-          id: uid('tx'), bookId: r1.bookId, date: ds, time: '08:00', kind: r1.kind, amount: r1.amount,
-          categoryId: r1.categoryId || null, assetId: r1.assetId || null, toAssetId: null, cardId: r1.cardId || null,
-          merchant: r1.name, memo: r1.memo || '', tags: (r1.tags || []).slice(), instant: false, settlementStatus: 'none', settledDate: null,
-          recurringRuleId: r1.id, source: 'recurring', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString()
-        };
+        var dup1 = recurringDupReason(r1, ui.month);
+        if (dup1 === 'rule') { toast('이번 달(' + monthLabel(ui.month) + ')에는 이미 반영되어 있습니다', 'err'); break; }
+        if (dup1 === 'match') { toast('같은 달에 동일한 내역(같은 가계부·금액·이름)이 이미 있어 건너뜁니다', 'err'); break; }
+        var t = buildRecurringTxn(r1, ui.month);
         store.transactions.push(t);
         persist(); renderApp();
         toast(r1.name + ' ' + fmtWon(r1.amount) + '을 ' + monthLabel(ui.month) + '에 반영했습니다', 'ok');
@@ -7194,18 +7437,30 @@
       var rname = String(f6.get('name') || '').trim();
       var ramt = Math.round(Number(f6.get('amount')) || 0);
       if (!rname || !ramt) { showFormError(form, '이름과 금액을 입력해 주세요.'); return; }
+      var normMonth = function (v, fallback) {
+        var s = String(v || '').trim();
+        if (!/^\d{4}-\d{2}$/.test(s)) s = fallback || monthKeyOf(new Date());
+        return s;
+      };
+      var startMkV = normMonth(f6.get('startMonth'), monthKeyOf(new Date()));
+      var endMkV = String(f6.get('endMonth') || '').trim();
+      if (endMkV && !/^\d{4}-\d{2}$/.test(endMkV)) endMkV = '';
+      if (endMkV && monthIndexOf(endMkV) < monthIndexOf(startMkV)) { showFormError(form, '종료 월은 시작 월과 같거나 이후여야 합니다.'); return; }
       var id6 = form.getAttribute('data-id');
       var existing6 = id6 ? store.recurring.filter(function (x) { return x.id === id6; })[0] : null;
       var obj6 = {
         bookId: String(f6.get('bookId') || BOOK_FIXED), name: rname, kind: String(f6.get('kind') || 'expense'), amount: ramt,
         categoryId: String(f6.get('categoryId') || '') || null, assetId: String(f6.get('assetId') || '') || null,
         cardId: String(f6.get('cardId') || '') || null, dayOfMonth: Math.min(31, Math.max(1, Number(f6.get('dayOfMonth')) || 1)),
-        intervalMonths: 1, startMonth: ui.month + '-01', endMonth: null, autoPost: !!f6.get('autoPost'),
+        intervalMonths: Math.min(24, Math.max(1, Math.round(Number(f6.get('intervalMonths')) || 1))),
+        startMonth: startMkV + '-01', endMonth: endMkV ? endMkV + '-01' : null, autoPost: !!f6.get('autoPost'),
         tags: splitTags(f6.get('tags')), memo: String(f6.get('memo') || '').trim(), active: true
       };
-      if (existing6) { var keepActive = existing6.active; Object.assign(existing6, obj6); existing6.active = keepActive; existing6.startMonth = existing6.startMonth || obj6.startMonth; }
+      if (existing6) { var keepActive = existing6.active; Object.assign(existing6, obj6); existing6.active = keepActive; }
       else { obj6.id = uid('rec'); store.recurring.push(obj6); }
       persist(); closeModal(); renderApp(); toast(existing6 ? '고정 금액을 수정했습니다' : '고정 금액을 추가했습니다', 'ok');
+      // 저장한 규칙이 자동 반영 대상이면 지금 바로 반영(이번 달 등)
+      triggerAutoPostRecurring(ui.month, 'rule-save');
       return;
     }
     if (kind === 'sms-route') {
@@ -7464,6 +7719,7 @@
         resetSelection();
         ui.statsDrill = null;
         renderApp();
+        triggerAutoPostRecurring(ui.month, 'book');
         return;
       }
       if (el.closest && el.closest('#txEntryForm')) {
