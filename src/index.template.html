@@ -667,6 +667,27 @@ ul{margin:0;padding:0}
 .settle-check.on{border-color:var(--ok);background:var(--ok-soft);color:var(--ok)}
 .settle-check.on .sc-box{background:var(--ok);border-color:var(--ok);color:#fff}
 
+/* 6-b) 은호·소이 월 미정산 / 정산 완료 합산 줄 · 모아보기 팝업 */
+.settle-summary{display:flex;gap:6px;margin-top:6px;min-width:0}
+@media (min-width:1024px){ .settle-summary{max-width:560px} }
+.settle-pill{flex:1 1 0;min-width:0;display:flex;align-items:baseline;gap:4px;padding:5px 8px 5px 9px;border-radius:11px;border:1px solid var(--line);background:var(--surface);box-shadow:0 1px 2px rgba(30,36,33,.04);text-align:left;white-space:nowrap;overflow:hidden;line-height:1.35}
+.settle-pill:active{transform:translateY(1px)}
+.settle-pill .ss-lbl{flex:none;font-size:10px;font-weight:800;letter-spacing:-.01em}
+.settle-pill .ss-val{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:11px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--ink)}
+.settle-pill .ss-chev{margin-left:auto;flex:none;font-size:12px;font-weight:800;line-height:1;color:var(--muted)}
+.settle-pill.unsettled{border-color:#efd3a5;background:linear-gradient(180deg,#fff,#fdf5e8)}
+.settle-pill.unsettled .ss-lbl{color:var(--warn)}
+.settle-pill.settled{border-color:#c4e3cf;background:linear-gradient(180deg,#fff,#f0f9f3)}
+.settle-pill.settled .ss-lbl{color:var(--ok)}
+.settle-drill-modal{position:relative;max-width:560px;padding-bottom:14px}
+.settle-drill-tabs{margin-bottom:8px}
+.settle-drill-tabs .seg-btn{font-size:12px;padding:6px 8px}
+.settle-drill-list .tx-item{padding-left:2px;padding-right:2px}
+.settle-edit-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);margin-bottom:8px}
+.settle-edit-row .settle-check{margin-top:0;font-size:11px;padding:3px 8px 3px 5px}
+.settle-edit-row .settle-check .sc-box{width:15px;height:15px;font-size:10px}
+.settle-edit-hint{font-size:10.5px;color:var(--muted);font-weight:600;min-width:0}
+
 /* 4) 태그 리포트 — 항목 카드 · 추이 SVG */
 .tag-report-block{overflow:hidden;padding:10px 10px 12px}
 .tag-total-list{display:flex;flex-direction:column;gap:6px;min-width:0}
@@ -775,11 +796,11 @@ ul{margin:0;padding:0}
 .daily-sum.exp{color:var(--expense)}
 
 /* 5) 내역 수정 팝업 개편 */
-#txEditModal,#catDrillModal{position:relative;transition:transform .16s ease}
-#txEditModal.tx-pulling,#catDrillModal.tx-pulling{transition:none}
+#txEditModal,#catDrillModal,#settleDrillModal{position:relative;transition:transform .16s ease}
+#txEditModal.tx-pulling,#catDrillModal.tx-pulling,#settleDrillModal.tx-pulling{transition:none}
 .tx-pull-hint{display:flex;align-items:center;justify-content:center;gap:5px;font-size:10.5px;color:var(--muted);font-weight:700;padding:0 0 4px;user-select:none}
 .tx-pull-hint .tph-ic{display:inline-block;transition:transform .15s}
-#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic,#settleDrillModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
 .tx-datetime{display:grid !important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important;gap:8px}
 .tx-datetime input{width:100%;min-width:0;padding:8px 6px;font-size:13px}
 .tx-modal .form-grid{gap:8px}

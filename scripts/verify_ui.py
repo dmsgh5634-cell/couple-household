@@ -25,6 +25,11 @@
      더보기 → 고정 금액 관리 auto_post/is_active 토글 · '이번 달 고정지출 반영' 버튼/토스트 ·
      mock POST /rest/v1/ledger_transactions(source='recurring', recurring_rule_id) + 재로드 중복 미발생 ·
      source='recurring' 거래에 '고정' 배지 미표시(ae70999 유지)
+  6) 은호·소이 개인 가계부 미정산 / 정산 완료 합산 표시(데모 + Supabase mock):
+     소은가게부·고정지출에서는 숨김 · 은호·소이 달력·일일 탭 월 요약 바로 아래 한 줄(미정산 N건 · 00,000원 / 정산 완료 N건 · 00,000원) ·
+     월 전환 시 해당 월 기준 재계산 · 달력 하단·일일 탭·수정 모달 정산 체크 토글 즉시 갱신 ·
+     미정산/정산 완료 영역 탭 → 모아보기 팝업(목록에서 바로 정산 체크/해제 즉시 동기화 · 내역 수정 연결 · 닫으면 팝업 복귀) ·
+     Supabase mock PATCH(settlement_status/settled_date/is_instant_settlement) · 새로고침 후 DB 값 유지 · 운영 DB 쓰기 0회
 
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -4136,6 +4141,416 @@ def run_recurring_supabase_mock(browser):
     return r
 
 
+
+def _settle_expected(page, book_id, mk):
+    """데모 localStorage 거래 기준 해당 월(monthStartDay=1) 미정산/정산 완료 지출 기대값."""
+    return page.evaluate("""(args) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const rows = s.transactions.filter(t => t.bookId === args.book && t.kind === 'expense' && t.date.slice(0, 7) === args.mk);
+      const un = rows.filter(t => t.settlementStatus !== 'settled');
+      const se = rows.filter(t => t.settlementStatus === 'settled');
+      const sum = a => a.reduce((x, t) => x + (Number(t.amount) || 0), 0);
+      return {unsettled: {count: un.length, total: sum(un)}, settled: {count: se.length, total: sum(se)},
+              unIds: un.map(t => t.id), seIds: se.map(t => t.id)};
+    }""", {"book": book_id, "mk": mk})
+
+
+def _settle_pill_state(page):
+    return page.evaluate("""() => {
+      const box = document.getElementById('settleSummary');
+      if (!box) return null;
+      const g = id => { const e = document.getElementById(id); if (!e) return null; const r2 = e.getBoundingClientRect();
+        return {count: Number(e.dataset.count), total: Number(e.dataset.total), filter: e.dataset.filter,
+                lbl: e.querySelector('.ss-lbl').textContent.trim(), val: e.querySelector('.ss-val').textContent.trim(),
+                x: Math.round(r2.x), y: Math.round(r2.y), w: Math.round(r2.width), h: Math.round(r2.height), right: Math.round(r2.right),
+                sw: e.scrollWidth, cw: e.clientWidth}; };
+      const r = box.getBoundingClientRect();
+      return {month: box.dataset.month, book: box.dataset.book, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom),
+              unsettled: g('settlePill-unsettled'), settled: g('settlePill-settled')};
+    }""")
+
+
+def _settle_drill_state(page):
+    return page.evaluate("""() => {
+      const m = document.getElementById('settleDrillModal'); if (!m) return null;
+      const r = m.getBoundingClientRect();
+      const checks = Array.from(m.querySelectorAll('.settle-check'));
+      return {filter: m.dataset.filter, month: m.dataset.month, book: m.dataset.book,
+              count: Number(m.dataset.drillCount), total: Number(m.dataset.drillTotal),
+              rows: m.querySelectorAll('.tx-item').length, checks: checks.length,
+              ids: Array.from(m.querySelectorAll('.tx-item')).map(e => e.dataset.id),
+              allUnchecked: checks.length > 0 && checks.every(e => e.getAttribute('aria-checked') === 'false'),
+              allChecked: checks.length > 0 && checks.every(e => e.getAttribute('aria-checked') === 'true'),
+              title: (m.querySelector('.modal-head h2') || {}).textContent || '',
+              cntTxt: (document.getElementById('settleDrillCount') || {}).textContent || '',
+              totTxt: (document.getElementById('settleDrillTotal') || {}).textContent || '',
+              segUn: (m.querySelector('.settle-drill-tabs [data-filter="unsettled"]') || {}).textContent || '',
+              segSe: (m.querySelector('.settle-drill-tabs [data-filter="settled"]') || {}).textContent || '',
+              x: Math.round(r.x), w: Math.round(r.width), sw: m.scrollWidth, cw: m.clientWidth,
+              overflow: document.documentElement.scrollWidth - window.innerWidth};
+    }""")
+
+
+def run_settle_summary(browser, name, width, height):
+    """은호·소이 개인 가계부 미정산 / 정산 완료 합산 표시 — 데모 모드 검증 (운영 DB 접근 없음).
+    - 소은가게부·고정지출에서는 숨김 · 은호·소이의 달력·일일 탭 모두 상단 월 요약 바로 아래 한 줄 표시
+    - 선택한 월 기준 재계산(월 전환) · 390px 한 줄 나열·가로 넘침 0
+    - 달력 하단 · 일일 탭 · 수정 모달에서 정산 체크 토글 시 상단 합산 즉시 갱신
+    - 미정산/정산 완료 영역 탭 → 모아보기 팝업: 목록에서 바로 정산 체크/해제 즉시 동기화 · 내역 수정 연결
+    """
+    r = Runner(f"settle-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"settle-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    mobile = width < 1024
+    cur_mk = date.today().strftime("%Y-%m")
+    prev_mk = _add_months(cur_mk, -1)
+
+    # 1) 노출 범위 — 소은가게부 · 고정지출은 기존 화면 그대로(합산 줄 숨김)
+    r.check("소은가게부(달력) — 미정산/정산 완료 합산 줄 숨김", page.locator("#settleSummary").count() == 0 and page.locator("#summaryBar .settle-pill").count() == 0)
+    go_view(page, "daily", width)
+    r.check("소은가게부(일일) — 미정산/정산 완료 합산 줄 숨김", page.locator("#settleSummary").count() == 0)
+    go_view(page, "calendar", width)
+    select_book(page, BOOK_FIXED)
+    r.check("고정지출(달력) — 미정산/정산 완료 합산 줄 숨김", page.locator("#settleSummary").count() == 0)
+    go_view(page, "daily", width)
+    r.check("고정지출(일일) — 미정산/정산 완료 합산 줄 숨김", page.locator("#settleSummary").count() == 0)
+    go_view(page, "calendar", width)
+
+    # 2) 은호 — 달력·일일 모두 표시 + 값 일치 + 위치/레이아웃
+    select_book(page, BOOK_EUNHO)
+    exp = _settle_expected(page, BOOK_EUNHO, cur_mk)
+    ps = _settle_pill_state(page)
+    r.check("은호(달력) — 월 요약 바로 아래 미정산·정산 완료 합산 줄 표시",
+            ps is not None and ps["book"] == BOOK_EUNHO and ps["month"] == cur_mk and ps["unsettled"] is not None and ps["settled"] is not None, str(ps))
+    sz = page.evaluate("""() => { const sl = document.querySelector('.summary-line').getBoundingClientRect(); const ss = document.getElementById('settleSummary').getBoundingClientRect(); const v = document.querySelector('#viewRoot .cal-card').getBoundingClientRect(); return {slBottom: Math.round(sl.bottom), ssTop: Math.round(ss.top), ssBottom: Math.round(ss.bottom), ssH: Math.round(ss.height), viewTop: Math.round(v.top)}; }""")
+    r.check("합산 줄 위치 — 월 요약 바(.summary-line) 바로 아래 한 줄 · 달력 카드 위",
+            bool(sz) and 0 <= sz["ssTop"] - sz["slBottom"] <= 12 and sz["ssBottom"] <= sz["viewTop"] and sz["ssH"] <= 40, str(sz))
+    r.check("은호(달력) — 미정산 건수·합계 금액 일치 · '미정산 N건 · 00,000원' 표시",
+            ps["unsettled"]["count"] == exp["unsettled"]["count"] and ps["unsettled"]["total"] == exp["unsettled"]["total"]
+            and ps["unsettled"]["lbl"] == "미정산" and ps["unsettled"]["val"] == f"{exp['unsettled']['count']}건 · {exp['unsettled']['total']:,}원",
+            f"{ps['unsettled']} vs {exp['unsettled']}")
+    r.check("은호(달력) — 정산 완료 건수·합계 금액 일치 · '정산 완료 N건 · 00,000원' 표시",
+            ps["settled"]["count"] == exp["settled"]["count"] and ps["settled"]["total"] == exp["settled"]["total"]
+            and ps["settled"]["lbl"] == "정산 완료" and ps["settled"]["val"] == f"{exp['settled']['count']}건 · {exp['settled']['total']:,}원",
+            f"{ps['settled']} vs {exp['settled']}")
+    r.check("합산 줄 한 줄 나열(미정산 | 정산 완료) · 가로 넘침 0 · 글자 잘림 없음",
+            ps["unsettled"]["y"] == ps["settled"]["y"] and ps["unsettled"]["right"] <= ps["settled"]["x"]
+            and ps["settled"]["right"] <= width and r.overflow(page) <= 0
+            and ps["unsettled"]["sw"] <= ps["unsettled"]["cw"] + 1 and ps["settled"]["sw"] <= ps["settled"]["cw"] + 1,
+            str({k: ps[k] for k in ("unsettled", "settled")}))
+
+    go_view(page, "daily", width)
+    ps_d = _settle_pill_state(page)
+    r.check("은호(일일) — 상단 합산 줄 표시 · 달력과 같은 건수/금액",
+            ps_d is not None and ps_d["unsettled"]["count"] == exp["unsettled"]["count"] and ps_d["unsettled"]["total"] == exp["unsettled"]["total"]
+            and ps_d["settled"]["count"] == exp["settled"]["count"] and ps_d["settled"]["total"] == exp["settled"]["total"], str(ps_d))
+    dpos = page.evaluate("""() => { const sl = document.querySelector('.summary-line').getBoundingClientRect(); const ss = document.getElementById('settleSummary').getBoundingClientRect(); const head = document.querySelector('#viewRoot .daily-head-card').getBoundingClientRect(); return {slBottom: Math.round(sl.bottom), ssTop: Math.round(ss.top), ssBottom: Math.round(ss.bottom), headTop: Math.round(head.top)}; }""")
+    r.check("은호(일일) — 합산 줄은 요약 바 바로 아래 · 일일 카드 위 · 가로 넘침 0",
+            bool(dpos) and 0 <= dpos["ssTop"] - dpos["slBottom"] <= 12 and dpos["ssBottom"] <= dpos["headTop"] and r.overflow(page) <= 0, str(dpos))
+
+    # 3) 소이 — 일일·달력 모두 표시 + 값 일치
+    select_book(page, BOOK_SOI)
+    exp_s = _settle_expected(page, BOOK_SOI, cur_mk)
+    ps_s = _settle_pill_state(page)
+    r.check("소이(일일) — 합산 줄 표시 · 데모 데이터 건수/금액 일치",
+            ps_s is not None and ps_s["book"] == BOOK_SOI and ps_s["unsettled"]["count"] == exp_s["unsettled"]["count"]
+            and ps_s["unsettled"]["total"] == exp_s["unsettled"]["total"] and ps_s["settled"]["count"] == exp_s["settled"]["count"]
+            and ps_s["settled"]["total"] == exp_s["settled"]["total"], f"{ps_s} vs {exp_s}")
+    go_view(page, "calendar", width)
+    ps_sc = _settle_pill_state(page)
+    r.check("소이(달력) — 합산 줄 표시 · 같은 건수/금액",
+            ps_sc is not None and ps_sc["unsettled"]["count"] == exp_s["unsettled"]["count"] and ps_sc["unsettled"]["total"] == exp_s["unsettled"]["total"]
+            and ps_sc["settled"]["count"] == exp_s["settled"]["count"] and ps_sc["settled"]["total"] == exp_s["settled"]["total"], str(ps_sc))
+
+    # 4) 월 전환 — 선택한 월 기준으로 재계산
+    select_book(page, BOOK_EUNHO)
+    base = _settle_pill_state(page)
+    page.click('.month-bar [data-action="month-prev"]')
+    page.wait_for_timeout(280)
+    exp_prev = _settle_expected(page, BOOK_EUNHO, prev_mk)
+    ps_prev = _settle_pill_state(page)
+    r.check("월 전환(이전 달) — 해당 월 기준으로 미정산/정산 완료 건수·금액 재계산",
+            ps_prev is not None and ps_prev["month"] == prev_mk
+            and ps_prev["unsettled"]["count"] == exp_prev["unsettled"]["count"] and ps_prev["unsettled"]["total"] == exp_prev["unsettled"]["total"]
+            and ps_prev["settled"]["count"] == exp_prev["settled"]["count"] and ps_prev["settled"]["total"] == exp_prev["settled"]["total"]
+            and ps_prev["settled"]["count"] > 0 and base["settled"]["count"] == 0
+            and ps_prev["unsettled"]["val"] == f"{exp_prev['unsettled']['count']}건 · {exp_prev['unsettled']['total']:,}원"
+            and ps_prev["settled"]["val"] == f"{exp_prev['settled']['count']}건 · {exp_prev['settled']['total']:,}원",
+            f"prev={ps_prev} exp={exp_prev}")
+    go_view(page, "daily", width)
+    ps_prev_d = _settle_pill_state(page)
+    r.check("월 전환 이전 달 — 일일 탭에서도 같은 월 기준 값 유지", ps_prev_d is not None and ps_prev_d["month"] == prev_mk and ps_prev_d["unsettled"]["count"] == exp_prev["unsettled"]["count"] and ps_prev_d["settled"]["count"] == exp_prev["settled"]["count"])
+    go_view(page, "calendar", width)
+    page.click('.month-bar [data-action="month-next"]')
+    page.wait_for_timeout(280)
+    ps_back = _settle_pill_state(page)
+    r.check("월 전환(이번 달 복귀) — 원래 건수·금액으로 복귀",
+            ps_back is not None and ps_back["month"] == cur_mk and ps_back["unsettled"]["count"] == base["unsettled"]["count"]
+            and ps_back["unsettled"]["total"] == base["unsettled"]["total"] and ps_back["settled"]["count"] == base["settled"]["count"]
+            and ps_back["settled"]["total"] == base["settled"]["total"], str(ps_back))
+
+    # 5) 내역 정산 체크 토글 → 상단 미정산/정산 완료 즉시 갱신 (달력 하단 → 일일 탭 → 수정 모달)
+    pick = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const d = new Date(), p = n => String(n).padStart(2, '0'); const cur = d.getFullYear() + '-' + p(d.getMonth() + 1);
+      const t = s.transactions.find(t => t.bookId === '11111111-1111-4111-8111-111111111103' && t.kind === 'expense' && t.date.slice(0, 7) === cur && t.settlementStatus !== 'settled');
+      return t ? {id: t.id, date: t.date, amount: t.amount} : null; }""")
+    r.check("토글 대상 — 이번 달 은호 미정산 지출 존재", pick is not None, str(pick))
+    page.locator(f'.cal-cell[data-date="{pick["date"]}"]').first.click()
+    page.wait_for_timeout(200)
+    b4 = _settle_pill_state(page)
+    day_chk = page.locator(f'#dayPanel .settle-check[data-id="{pick["id"]}"]')
+    r.check("달력 하단 선택 날짜 내역에 정산 체크박스 표시(미체크)", day_chk.count() == 1 and day_chk.get_attribute("aria-checked") == "false")
+    day_chk.click()
+    page.wait_for_timeout(220)
+    af = _settle_pill_state(page)
+    st_after = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? [t.settlementStatus, t.settledDate || ''] : null; }""", pick["id"])
+    r.check("달력 하단 정산 체크 → 상단 미정산 1건·금액 감소 / 정산 완료 1건·금액 증가 즉시 갱신",
+            af["unsettled"]["count"] == b4["unsettled"]["count"] - 1 and af["unsettled"]["total"] == b4["unsettled"]["total"] - pick["amount"]
+            and af["settled"]["count"] == b4["settled"]["count"] + 1 and af["settled"]["total"] == b4["settled"]["total"] + pick["amount"]
+            and af["unsettled"]["val"] == f"{af['unsettled']['count']}건 · {af['unsettled']['total']:,}원"
+            and af["settled"]["val"] == f"{af['settled']['count']}건 · {af['settled']['total']:,}원"
+            and bool(st_after) and st_after[0] == "settled" and st_after[1] != ""
+            and page.locator(f'#dayPanel .settle-check[data-id="{pick["id"]}"]').get_attribute("aria-checked") == "true",
+            f"{b4['unsettled']},{b4['settled']} -> {af['unsettled']},{af['settled']} st={st_after}")
+
+    go_view(page, "daily", width)
+    r.check("일일 탭 — 합산 줄이 방금 체크한 값으로 유지", _settle_pill_state(page)["unsettled"]["count"] == af["unsettled"]["count"] and _settle_pill_state(page)["settled"]["count"] == af["settled"]["count"])
+    daily_chk = page.locator(f'#viewRoot .daily-day-group .settle-check[data-id="{pick["id"]}"]')
+    r.check("일일 탭 내역 행 — 방금 체크한 거래가 정산 완료 체크 상태", daily_chk.count() == 1 and daily_chk.get_attribute("aria-checked") == "true")
+    daily_chk.click()
+    page.wait_for_timeout(220)
+    af2 = _settle_pill_state(page)
+    r.check("일일 탭에서 정산 체크 해제 → 상단 즉시 원복",
+            af2["unsettled"]["count"] == b4["unsettled"]["count"] and af2["unsettled"]["total"] == b4["unsettled"]["total"]
+            and af2["settled"]["count"] == b4["settled"]["count"] and af2["settled"]["total"] == b4["settled"]["total"],
+            f"{af2['unsettled']},{af2['settled']}")
+
+    go_view(page, "calendar", width)
+    page.locator(f'.cal-cell[data-date="{pick["date"]}"]').first.click()
+    page.wait_for_timeout(180)
+    page.locator(f'#dayPanel .tx-item[data-id="{pick["id"]}"] .tx-main').click()
+    page.wait_for_timeout(200)
+    mchk = page.locator("#txEditModal .settle-check")
+    r.check("내역 수정 모달 — 은호 지출 항목에 정산 체크박스 표시(미체크)", page.locator("#txEditModal").count() == 1 and mchk.count() == 1 and mchk.get_attribute("aria-checked") == "false")
+    c4 = _settle_pill_state(page)
+    mchk.click()
+    page.wait_for_timeout(220)
+    c5 = _settle_pill_state(page)
+    r.check("수정 모달에서 정산 체크 → 모달 유지 · 체크 표시 on · 상단 미정산/정산 완료 즉시 갱신",
+            page.locator("#txEditModal").count() == 1 and mchk.get_attribute("aria-checked") == "true" and "on" in (mchk.get_attribute("class") or "")
+            and c5["unsettled"]["count"] == c4["unsettled"]["count"] - 1 and c5["unsettled"]["total"] == c4["unsettled"]["total"] - pick["amount"]
+            and c5["settled"]["count"] == c4["settled"]["count"] + 1 and c5["settled"]["total"] == c4["settled"]["total"] + pick["amount"],
+            f"{c4['unsettled']},{c4['settled']} -> {c5['unsettled']},{c5['settled']}")
+    mchk.click()
+    page.wait_for_timeout(200)
+    page.click("#txEditModal .modal-head .modal-close")
+    page.wait_for_timeout(180)
+    r.check("수정 모달 닫기 — 합산 원상복귀 · 모달 닫힘", page.locator("#modalRoot .modal").count() == 0 and _settle_pill_state(page)["unsettled"]["count"] == b4["unsettled"]["count"] and _settle_pill_state(page)["settled"]["count"] == b4["settled"]["count"])
+
+    # 6) 미정산 영역 탭 → 모아보기 팝업(바로 정산 체크 · 즉시 동기화 · 내역 수정 연결)
+    ps0 = _settle_pill_state(page)
+    page.click("#settlePill-unsettled")
+    page.wait_for_timeout(220)
+    d0 = _settle_drill_state(page)
+    r.check("미정산 영역 탭 → 미정산 모아보기 팝업 열림(해당 월·해당 가계부)", d0 is not None and d0["filter"] == "unsettled" and d0["month"] == cur_mk and d0["book"] == BOOK_EUNHO and "미정산" in d0["title"], str(d0)[:300])
+    r.check("팝업 목록 = 해당 월 미정산 지출만 · 건수/합계 일치 · 모든 행 정산 체크박스(미체크)",
+            d0 is not None and d0["count"] == exp["unsettled"]["count"] and d0["rows"] == d0["count"] and d0["checks"] == d0["rows"]
+            and d0["total"] == exp["unsettled"]["total"] and set(d0["ids"]) == set(exp["unIds"]) and d0["allUnchecked"]
+            and d0["cntTxt"] == f"{d0['count']}건" and d0["totTxt"] == f"합계 {d0['total']:,}원"
+            and d0["segUn"] == f"미정산 {exp['unsettled']['count']}건" and d0["segSe"] == f"정산 완료 {exp['settled']['count']}건", str(d0)[:400])
+    r.check("모아보기 팝업 가로 넘침 0 · 모달 폭 화면 안", d0 is not None and d0["overflow"] <= 0 and d0["sw"] <= d0["cw"] + 1 and d0["x"] >= 0 and d0["x"] + d0["w"] <= width + 1, str({k: d0[k] for k in ("x", "w", "sw", "cw", "overflow")}) if d0 else "")
+    if mobile:
+        page.screenshot(path=str(SHOT_DIR / f"settle_popup_{name}.png"))
+
+    first_chk = page.locator("#settleDrillList .settle-check").first
+    pop_id = first_chk.get_attribute("data-id")
+    pop = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? {amount: t.amount, date: t.date} : null; }""", pop_id)
+    first_chk.click()
+    page.wait_for_timeout(250)
+    d1 = _settle_drill_state(page)
+    p1 = _settle_pill_state(page)
+    pop_st = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? [t.settlementStatus, t.settledDate || ''] : null; }""", pop_id)
+    r.check("팝업에서 정산 체크 → 팝업 목록·건수·합계 즉시 동기화(미정산 1건 감소)",
+            d1 is not None and d1["filter"] == "unsettled" and d1["count"] == d0["count"] - 1 and d1["rows"] == d1["count"]
+            and d1["total"] == d0["total"] - pop["amount"] and pop_id not in d1["ids"] and d1["totTxt"] == f"합계 {d1['total']:,}원"
+            and d1["cntTxt"] == f"{d1['count']}건" and d1["segUn"] == f"미정산 {d1['count']}건" and d1["segSe"] == f"정산 완료 {exp['settled']['count'] + 1}건"
+            and bool(pop_st) and pop_st[0] == "settled" and pop_st[1] != "", f"{d0} -> {d1} row={pop_st}")
+    r.check("팝업에서 정산 체크 → 상단 미정산/정산 완료 합산도 즉시 동기화",
+            p1["unsettled"]["count"] == ps0["unsettled"]["count"] - 1 and p1["unsettled"]["total"] == ps0["unsettled"]["total"] - pop["amount"]
+            and p1["settled"]["count"] == ps0["settled"]["count"] + 1 and p1["settled"]["total"] == ps0["settled"]["total"] + pop["amount"]
+            and p1["unsettled"]["val"] == f"{p1['unsettled']['count']}건 · {p1['unsettled']['total']:,}원"
+            and p1["settled"]["val"] == f"{p1['settled']['count']}건 · {p1['settled']['total']:,}원",
+            f"{ps0['unsettled']},{ps0['settled']} -> {p1['unsettled']},{p1['settled']}")
+    behind = page.evaluate("""(id) => { const el = document.getElementById('dayPanel') && document.getElementById('dayPanel').querySelector('.settle-check[data-id="' + id + '"]'); return el ? el.getAttribute('aria-checked') : null; }""", pop_id)
+    r.check("팝업 정산 체크 → 뒤 달력 하단 목록의 같은 내역도 정산 완료 체크 상태로 동기화", behind in (None, "true"), str(behind))
+
+    page.click('#settleDrillModal .seg-btn[data-filter="settled"]')
+    page.wait_for_timeout(220)
+    d2 = _settle_drill_state(page)
+    r.check("팝업 '정산 완료' 탭 — 방금 체크한 내역이 정산 완료 목록에 표시(건수·합계 일치)",
+            d2 is not None and d2["filter"] == "settled" and d2["count"] == exp["settled"]["count"] + 1 and pop_id in d2["ids"]
+            and d2["total"] == exp["settled"]["total"] + pop["amount"] and d2["allChecked"], str(d2)[:300])
+    page.locator(f'#settleDrillList .settle-check[data-id="{pop_id}"]').click()
+    page.wait_for_timeout(250)
+    d3 = _settle_drill_state(page)
+    p3 = _settle_pill_state(page)
+    r.check("팝업 정산 완료 탭에서 체크 해제 → 팝업 목록·건수·상단 합산 즉시 원복",
+            d3 is not None and d3["filter"] == "settled" and d3["count"] == exp["settled"]["count"] and pop_id not in d3["ids"]
+            and p3["unsettled"]["count"] == ps0["unsettled"]["count"] and p3["unsettled"]["total"] == ps0["unsettled"]["total"]
+            and p3["settled"]["count"] == ps0["settled"]["count"] and p3["settled"]["total"] == ps0["settled"]["total"],
+            f"{d3} / {p3['unsettled']},{p3['settled']}")
+
+    page.click('#settleDrillModal .seg-btn[data-filter="unsettled"]')
+    page.wait_for_timeout(200)
+    d4 = _settle_drill_state(page)
+    edit_id2 = d4["ids"][0]
+    page.locator(f'#settleDrillList .tx-item[data-id="{edit_id2}"] .tx-main').click()
+    page.wait_for_timeout(220)
+    r.check("모아보기 팝업 내역 탭 → 내역 수정 모달 열림", page.locator("#txEditModal").count() == 1 and page.locator("#settleDrillModal").count() == 0 and page.input_value('#txEditForm input[name="kind"]') == "expense")
+    r.check("팝업에서 연 수정 모달에도 정산 체크박스 표시", page.locator("#txEditModal .settle-check").count() == 1 and page.locator("#txEditModal .settle-check").get_attribute("aria-checked") == "false")
+    page.click("#txEditModal .modal-head .modal-close")
+    page.wait_for_timeout(220)
+    d5 = _settle_drill_state(page)
+    r.check("수정 모달 닫기 → 모아보기 팝업으로 복귀(목록 유지)", d5 is not None and d5["filter"] == "unsettled" and d5["count"] == d0["count"] and set(d5["ids"]) == set(d0["ids"]), str(d5)[:200])
+    page.click("#settleDrillModal .modal-head .modal-close")
+    page.wait_for_timeout(200)
+    r.check("모아보기 팝업 닫기 → 닫힘", page.locator("#modalRoot .modal").count() == 0)
+
+    # 7) '정산 완료' 영역 탭 → 해당 월 정산 완료 내역 모아보기 (이전 달: 정산 완료 내역 존재)
+    page.click('.month-bar [data-action="month-prev"]')
+    page.wait_for_timeout(280)
+    page.click("#settlePill-settled")
+    page.wait_for_timeout(220)
+    dsp = _settle_drill_state(page)
+    r.check("'정산 완료' 영역 탭 → 해당 월 정산 완료 내역만 모아보기 팝업",
+            dsp is not None and dsp["filter"] == "settled" and dsp["month"] == prev_mk and dsp["count"] == exp_prev["settled"]["count"]
+            and set(dsp["ids"]) == set(exp_prev["seIds"]) and dsp["total"] == exp_prev["settled"]["total"] and dsp["allChecked"]
+            and "정산 완료" in dsp["title"], str(dsp)[:300])
+    first_se = page.locator("#settleDrillList .settle-check").first
+    se_id = first_se.get_attribute("data-id")
+    se_amt = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? t.amount : 0; }""", se_id)
+    pp = _settle_pill_state(page)
+    first_se.click()
+    page.wait_for_timeout(250)
+    dsp2 = _settle_drill_state(page)
+    pp2 = _settle_pill_state(page)
+    r.check("정산 완료 팝업에서 체크 해제 → 미정산으로 이동 · 팝업·상단 합산 즉시 동기화",
+            dsp2 is not None and dsp2["filter"] == "settled" and dsp2["count"] == dsp["count"] - 1 and se_id not in dsp2["ids"]
+            and dsp2["total"] == dsp["total"] - se_amt
+            and pp2["settled"]["count"] == pp["settled"]["count"] - 1 and pp2["settled"]["total"] == pp["settled"]["total"] - se_amt
+            and pp2["unsettled"]["count"] == pp["unsettled"]["count"] + 1 and pp2["unsettled"]["total"] == pp["unsettled"]["total"] + se_amt,
+            f"popup {dsp['count']}->{dsp2['count']} pills {pp['settled']},{pp['unsettled']} -> {pp2['settled']},{pp2['unsettled']}")
+    page.click('#settleDrillModal .seg-btn[data-filter="unsettled"]')
+    page.wait_for_timeout(200)
+    dsp3 = _settle_drill_state(page)
+    r.check("정산 완료 팝업에서 해제한 내역이 '미정산' 탭 목록에 즉시 등장", dsp3 is not None and se_id in dsp3["ids"] and dsp3["count"] == dsp3["rows"], str(dsp3)[:200])
+    page.click("#settleDrillModal .modal-head .modal-close")
+    page.wait_for_timeout(180)
+    r.check("은호 최종 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_settle_summary_supabase_mock(browser):
+    """은호·소이 미정산/정산 완료 합산 — Supabase 네트워크 mock 검증 (운영 DB 쓰기 0회).
+    mock DB(소이: 스타벅스 15,000 미정산 + 김밥천국 8,000 미정산)에서 정산 체크 → ledger_transactions PATCH →
+    팝업·상단 합산 즉시 갱신 · 새로고침 후 DB 재조회 값 유지 · 체크 해제 원복 · 모든 REST 쓰기는 브라우저 mock 이 응답.
+    """
+    r = Runner("settle-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    today = today_iso()
+    cur_mk = today[:7]
+    seoul_id = "eeeeeeee-0000-4000-8000-000000000001"   # 스타벅스 15,000 (즉시결제, 미정산)
+    kimbap_id = "eeeeeeee-0000-4000-8000-000000000002"  # 김밥천국 8,000 (미정산)
+
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    page = ctx.new_page()
+    r.attach(page, "settle-mock")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(500)
+
+    r.check("mock 소은가게부(달력) — 합산 줄 숨김", page.locator("#settleSummary").count() == 0)
+    select_book(page, BOOK_SOI)
+    ps0 = _settle_pill_state(page)
+    r.check("mock 소이(달력) — DB 지출 2건 기준 미정산 2건 · 23,000원 / 정산 완료 0건 · 0원",
+            ps0 is not None and ps0["book"] == BOOK_SOI and ps0["month"] == cur_mk
+            and ps0["unsettled"]["count"] == 2 and ps0["unsettled"]["total"] == 23000
+            and ps0["settled"]["count"] == 0 and ps0["settled"]["total"] == 0
+            and ps0["unsettled"]["val"] == "2건 · 23,000원" and ps0["settled"]["val"] == "0건 · 0원", str(ps0))
+    r.check("mock 합산 줄 — 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    go_view(page, "daily", width=390)
+    r.check("mock 소이(일일) — 합산 줄 표시 · 같은 값", _settle_pill_state(page) is not None and _settle_pill_state(page)["unsettled"]["count"] == 2 and _settle_pill_state(page)["unsettled"]["total"] == 23000)
+    go_view(page, "calendar", width=390)
+
+    patches_before = len(mock.rest("ledger_transactions", "PATCH"))
+    page.click("#settlePill-unsettled")
+    page.wait_for_timeout(220)
+    d0 = _settle_drill_state(page)
+    r.check("mock 미정산 팝업 — 스타벅스·김밥천국 2건 · 23,000원 · 모두 미체크",
+            d0 is not None and d0["count"] == 2 and d0["rows"] == 2 and d0["total"] == 23000 and set(d0["ids"]) == {seoul_id, kimbap_id} and d0["allUnchecked"], str(d0)[:300])
+    page.locator(f'#settleDrillList .settle-check[data-id="{seoul_id}"]').click()
+    page.wait_for_timeout(600)
+    patches = mock.rest("ledger_transactions", "PATCH")
+    row_db = [x for x in mock.rows["ledger_transactions"] if x.get("id") == seoul_id]
+    r.check("mock 정산 체크 → ledger_transactions PATCH 1회(settled + settled_date + is_instant_settlement)",
+            len(patches) == patches_before + 1 and patches[-1]["query"].get("id") == ["eq." + seoul_id]
+            and patches[-1]["body"].get("settlement_status") == "settled" and patches[-1]["body"].get("settled_date") == today
+            and patches[-1]["body"].get("is_instant_settlement") is True
+            and bool(row_db) and row_db[0].get("settlement_status") == "settled",
+            str(patches[-1]["body"]) if patches else "none")
+    d1 = _settle_drill_state(page)
+    p1 = _settle_pill_state(page)
+    r.check("mock 팝업·상단 합산 즉시 동기화 — 미정산 1건(김밥천국 8,000원) / 정산 완료 1건(스타벅스 15,000원)",
+            d1 is not None and d1["count"] == 1 and d1["ids"] == [kimbap_id] and d1["total"] == 8000
+            and p1["unsettled"]["count"] == 1 and p1["unsettled"]["total"] == 8000
+            and p1["settled"]["count"] == 1 and p1["settled"]["total"] == 15000
+            and p1["unsettled"]["val"] == "1건 · 8,000원" and p1["settled"]["val"] == "1건 · 15,000원",
+            f"{d1} / {p1['unsettled']},{p1['settled']}")
+    r.check("mock 팝업 정산 체크 후 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    page.click("#settleDrillModal .modal-head .modal-close")
+    page.wait_for_timeout(180)
+
+    # 새로고침 → DB 재조회(서버 저장 상태) 기준으로 합산 유지 · 추가 쓰기 없음
+    n_writes = len([q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")])
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+    select_book(page, BOOK_SOI)
+    n_writes2 = len([q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")])
+    p_re = _settle_pill_state(page)
+    r.check("mock 새로고침(DB 재조회) — 정산 상태 저장 유지(미정산 1건 8,000원 / 정산 완료 1건 15,000원) · 추가 DB 쓰기 0회",
+            p_re is not None and p_re["unsettled"]["count"] == 1 and p_re["unsettled"]["total"] == 8000
+            and p_re["settled"]["count"] == 1 and p_re["settled"]["total"] == 15000 and n_writes2 == n_writes,
+            f"{p_re['unsettled']},{p_re['settled']} writes {n_writes}->{n_writes2}")
+
+    go_view(page, "daily", width=390)
+    page.locator(f'#viewRoot .daily-day-group .settle-check[data-id="{seoul_id}"]').click()
+    page.wait_for_timeout(600)
+    patches2 = mock.rest("ledger_transactions", "PATCH")
+    row_db2 = [x for x in mock.rows["ledger_transactions"] if x.get("id") == seoul_id]
+    p2 = _settle_pill_state(page)
+    r.check("mock 일일 탭에서 정산 체크 해제 → ledger_transactions PATCH(unsettled) · 합산 원복(2건 23,000원 / 0건)",
+            len(patches2) == patches_before + 2 and patches2[-1]["body"].get("settlement_status") == "unsettled"
+            and bool(row_db2) and row_db2[0].get("settlement_status") == "unsettled"
+            and p2["unsettled"]["count"] == 2 and p2["unsettled"]["total"] == 23000
+            and p2["settled"]["count"] == 0 and p2["settled"]["total"] == 0,
+            f"{p2['unsettled']},{p2['settled']}")
+
+    all_writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("운영 DB 쓰기 0회 (모든 REST 쓰기는 브라우저 mock 이 응답)", len(all_writes) >= 2 and len(mock.rest("ledger_transactions", "PATCH")) == 2, f"mock writes={len(all_writes)}")
+    ctx.close()
+    return r
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -4162,9 +4577,12 @@ def main() -> int:
             runners.append(run_carddrill(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_recurring_demo(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_settle_summary(browser, name, w, h))
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
         runners.append(run_recurring_supabase_mock(browser))
+        runners.append(run_settle_summary_supabase_mock(browser))
         runners.extend(run_ios_ptr(browser))
         runners.append(run_reset_all_mock(browser))
 

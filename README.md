@@ -18,7 +18,7 @@
 | `scripts/build_index.py` | `src/` → `index.html` 단일 파일 빌드 |
 | `scripts/verify_sql.py` · `verify_sql_runtime.py` | `schema.sql` 정적 검증(pglast) + PGlite(PostgreSQL 17) 실제 실행·RLS·제약·시드 검증 |
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
-| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
+| `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
 | `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
@@ -28,6 +28,13 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (11차 — 은호·소이 미정산 / 정산 완료 합산 표시, 2026-12-20)
+- **노출 범위**: `은호` · `소이` 개인 가계부를 보고 있을 때만 표시하고 `소은가게부` · `고정지출` 화면은 기존 그대로 유지합니다. 기존 정산 완료 체크박스 대상 판별(`BOOK_EUNHO` · `BOOK_SOI`)과 같은 기준입니다.
+- **월 요약 바로 아래 한 줄**: `달력` · `일일` 탭 상단 월 요약 바(`.summary-line`) 바로 아래에 선택한 달(`ui.month`) 기준 **미정산 N건 · 00,000원** / **정산 완료 N건 · 00,000원** 두 칸을 한 줄로 표시합니다(390px 가로 넘침·글자 잘림 없음, 데스크탑은 최대 560px). 해당 월 `은호`/`소이` 지출 거래를 `settlementStatus === 'settled'` 여부로 나눠 건수와 합계를 계산하며, 입금·이체는 제외합니다.
+- **실시간 갱신**: 달력 하단 선택 날짜 내역 · 일일 탭 목록 · 내역 수정 모달(`은호`/`소이` 지출에 정산 체크박스 추가)에서 정산 체크를 토글하면 상단 미정산/정산 완료 건수와 합계가 즉시 다시 계산됩니다.
+- **모아보기 팝업**: `미정산`(또는 `정산 완료`) 영역을 누르면 해당 월의 미정산(정산 완료) 지출만 최신순으로 모은 팝업(`#settleDrillModal`)이 열립니다. 팝업 안에서 바로 정산 체크/해제하면 팝업 목록·건수·합계와 뒤 목록·상단 합산이 모두 즉시 동기화되고(`정산 체크한 내역은 반대 탭으로 이동`), `미정산 | 정산 완료` 탭 전환이 가능합니다. 내역을 누르면 기존 `내역 수정` 모달이 열리고 닫으면 팝업으로 복귀하며, 아래로 당겨 닫기(pull-to-close)도 지원합니다.
+- **배포 메모**: DB 스키마 변경·추가 SQL 없음(`sms-ingest` Edge Function·`schema.sql` 무변경). `settlement_status`·`settled_date`·`is_instant_settlement` 기존 컬럼만 사용합니다.
 
 ## 앱 기능 (10차 — 고정 금액 반복 규칙 매월 자동 반영·중복 방지, 2026-12-20)
 - **매월 자동 반영**: `ledger_recurring_rules` 의 `is_active = true` 이고 `auto_post = true` 인 규칙을 로그인·데이터 로드·가계부 전환·월 전환 시 자동으로 확인해, 해당 월의 `day_of_month`(말일 보정: 31일 설정 시 2월 28/29일, 4·6·9·11월 30일)가 오늘 이하이면 `ledger_transactions` 에 거래를 자동 생성합니다. 미래 월은 자동 생성하지 않으며 `start_month`·`interval_months`·`end_month` 주기(예: 격월·종료 월)를 지킵니다. 생성 거래는 `source = 'recurring'`, `recurring_rule_id = rule.id`, `merchant = rule.name`, `book_id`·`kind`·`amount`·`category_id`·`asset_id`·`card_id`·`tags`·`memo` 를 반영하고, 기존 `ingest_hash` unique 인덱스에 `recurring:<ruleId>:<YYYY-MM>` 키를 넣어 다른 기기·탭의 동시 실행도 중복 없이 수렴시킵니다(동시 실행 락: 같은 탭 promise 큐 + Web Locks API, unique 충돌 시 최신 DB 재조회 후 중복 제외 재시도).

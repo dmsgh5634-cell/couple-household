@@ -728,6 +728,7 @@
     statsUsers: { '소이': true, '은호': true },
     statsDrill: null,
     catDrill: null,
+    settleDrill: null,
     tagPeriod: 'month',
     tagReportTab: 'category',
     tagReportEdit: false,
@@ -1665,7 +1666,9 @@
   function userCloseModal() {
     var root = byId('modalRoot');
     if (root && root.querySelector('#catDrillModal')) { ui.catDrill = null; closeModal(); return; }
+    if (root && root.querySelector('#settleDrillModal')) { ui.settleDrill = null; closeModal(); return; }
     if (ui.catDrill) { if (reopenCatDrillIfAny()) return; ui.catDrill = null; }
+    if (ui.settleDrill) { if (reopenSettleDrillIfAny()) return; ui.settleDrill = null; }
     closeModal();
   }
   function modalHead(title) {
@@ -1872,6 +1875,7 @@
     lastSynced = null;
     stopSyncTimers();
     ui.catDrill = null;
+    ui.settleDrill = null;
     closeModal();
     ui.screen = 'login';
     ui.loginTab = 'supabase';
@@ -2000,7 +2004,119 @@
     bar.innerHTML = '<div class="summary-line" data-savings="' + s.savings + '">' +
       '<div class="sum-items">' + items + '</div>' +
       '<button type="button" class="opt-btn" data-action="summary-opts" aria-label="표기옵션">표기옵션</button>' +
+    '</div>' +
+      (settleSummaryVisible() ? settleSummaryHtml() : '');
+  }
+
+  // ---- 은호·소이 개인 가계부: 선택한 월의 미정산 / 정산 완료 지출 합산 ----
+  function isSettleLedgerBook(bookId) { return bookId === BOOK_EUNHO || bookId === BOOK_SOI; }
+  function settleMonthStats(bookId, month) {
+    var range = periodRange(month);
+    var unsettled = { count: 0, total: 0 }, settled = { count: 0, total: 0 };
+    store.transactions.forEach(function (t) {
+      if (t.bookId !== bookId || t.kind !== 'expense') return;
+      if (t.date < range.from || t.date > range.to) return;
+      var amt = Number(t.amount) || 0;
+      if (t.settlementStatus === 'settled') { settled.count += 1; settled.total += amt; }
+      else { unsettled.count += 1; unsettled.total += amt; }
+    });
+    return { unsettled: unsettled, settled: settled };
+  }
+  function settleSummaryVisible() {
+    return (ui.view === 'calendar' || ui.view === 'daily') && isSettleLedgerBook(ui.bookId);
+  }
+  function settleSummaryHtml() {
+    var st = settleMonthStats(ui.bookId, ui.month);
+    function pill(kind, label, d) {
+      return '<button type="button" class="settle-pill ' + kind + '" id="settlePill-' + kind + '" data-action="settle-drill-open" data-filter="' + kind + '" data-count="' + d.count + '" data-total="' + d.total + '" aria-label="' + esc(monthLabel(ui.month) + ' ' + label + ' ' + d.count + '건 ' + fmtWon(d.total) + ' 모아보기') + '">' +
+        '<span class="ss-lbl">' + esc(label) + '</span> ' +
+        '<span class="ss-val">' + d.count + '건 · ' + fmtNum(d.total) + '원</span>' +
+        '<span class="ss-chev" aria-hidden="true">›</span>' +
+      '</button>';
+    }
+    return '<div class="settle-summary" id="settleSummary" data-month="' + esc(ui.month) + '" data-book="' + esc(ui.bookId) + '">' +
+      pill('unsettled', '미정산', st.unsettled) +
+      pill('settled', '정산 완료', st.settled) +
     '</div>';
+  }
+  function settleDrillRows(drill) {
+    var range = periodRange(drill.month);
+    var wantSettled = drill.filter === 'settled';
+    return store.transactions.filter(function (t) {
+      if (t.bookId !== drill.bookId || t.kind !== 'expense') return false;
+      if (t.date < range.from || t.date > range.to) return false;
+      return (t.settlementStatus === 'settled') === wantSettled;
+    }).sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      var ta = a.time || '99:99', tb = b.time || '99:99';
+      if (ta !== tb) return ta < tb ? 1 : -1;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+  }
+  function settleDrillModalHtml(drill) {
+    if (!drill || !isSettleLedgerBook(drill.bookId)) return '';
+    var st = settleMonthStats(drill.bookId, drill.month);
+    var wantSettled = drill.filter === 'settled';
+    var rows = settleDrillRows(drill);
+    var total = rows.reduce(function (sum, t) { return sum + (Number(t.amount) || 0); }, 0);
+    var title = bookName(drill.bookId) + ' ' + (wantSettled ? '정산 완료' : '미정산');
+    var h = '<div class="modal-backdrop cat-drill-backdrop" data-action="modal-close">' +
+      '<div class="modal cat-drill-modal settle-drill-modal" id="settleDrillModal" role="dialog" aria-modal="true" aria-label="' + esc(title) + ' 내역" data-filter="' + (wantSettled ? 'settled' : 'unsettled') + '" data-month="' + esc(drill.month) + '" data-book="' + esc(drill.bookId) + '" data-drill-count="' + rows.length + '" data-drill-total="' + total + '">' +
+        modalHead((wantSettled ? '✅ ' : '🧾 ') + title) +
+        '<div class="tx-pull-hint"><span class="tph-ic">↓</span><span>아래로 당겨서 닫기</span></div>' +
+        '<div class="cat-drill-summary">' +
+          '<div class="cds-main"><span class="cds-count" id="settleDrillCount">' + rows.length + '건</span><span class="cds-total" id="settleDrillTotal">합계 ' + fmtWon(total) + '</span></div>' +
+          '<span class="cds-meta" id="settleDrillMeta">' + esc(monthLabel(drill.month) + ' · ' + bookName(drill.bookId)) + '</span>' +
+        '</div>' +
+        '<div class="seg settle-drill-tabs" role="tablist" aria-label="정산 상태">' +
+          '<button type="button" class="seg-btn' + (!wantSettled ? ' active' : '') + '" data-action="settle-drill-filter" data-filter="unsettled" role="tab" aria-selected="' + (!wantSettled ? 'true' : 'false') + '">미정산 ' + st.unsettled.count + '건</button>' +
+          '<button type="button" class="seg-btn' + (wantSettled ? ' active' : '') + '" data-action="settle-drill-filter" data-filter="settled" role="tab" aria-selected="' + (wantSettled ? 'true' : 'false') + '">정산 완료 ' + st.settled.count + '건</button>' +
+        '</div>' +
+        '<div class="cat-drill-list tx-list settle-drill-list" id="settleDrillList">';
+    if (!rows.length) h += '<div class="empty">' + (wantSettled ? '정산 완료된 지출이 없어요.' : '미정산 지출이 없어요.') + '</div>';
+    else rows.forEach(function (t) { h += txItemHtml(t, { showDate: true, settle: true }); });
+    h += '</div>';
+    if (rows.length) h += '<p class="note mt8 cat-drill-note">정산을 누르면 바로 반영돼요. 내역을 탭하면 수정할 수 있어요.</p>';
+    h += '</div></div>';
+    return h;
+  }
+  function openSettleDrill(filter) {
+    var next = { filter: filter === 'settled' ? 'settled' : 'unsettled', month: ui.month, bookId: ui.bookId };
+    var html = settleDrillModalHtml(next);
+    if (!html) return false;
+    ui.settleDrill = next;
+    openModal(html);
+    return true;
+  }
+  function reopenSettleDrillIfAny() {
+    if (!ui.settleDrill) return false;
+    var html = settleDrillModalHtml(ui.settleDrill);
+    if (!html) { ui.settleDrill = null; return false; }
+    openModal(html);
+    return true;
+  }
+  function refreshSettleDrillIfOpen() {
+    if (!ui.settleDrill) return false;
+    var cur = byId('settleDrillModal');
+    if (!cur) return false;
+    var st = cur.scrollTop;
+    var html = settleDrillModalHtml(ui.settleDrill);
+    if (!html) { ui.settleDrill = null; closeModal(); return false; }
+    openModal(html);
+    var nm = byId('settleDrillModal');
+    if (nm) nm.scrollTop = st;
+    return true;
+  }
+  function syncSettleCheckInModal(id, settled) {
+    var root = byId('modalRoot');
+    if (!root) return;
+    var btns = root.querySelectorAll('.settle-check');
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].getAttribute('data-id') === id) {
+        btns[i].classList.toggle('on', settled);
+        btns[i].setAttribute('aria-checked', settled ? 'true' : 'false');
+      }
+    }
   }
 
   function openSummaryOptions() {
@@ -2061,9 +2177,16 @@
     // DB 제약(ledger_transactions_settlement_flag_chk: status != none 이면 is_instant_settlement=true)을 맞춘다.
     // 화면에서는 즉시결제 관련 문구를 노출하지 않는다.
     if (!t.instant) t.instant = true;
+    function applySettleUi() {
+      renderApp();
+      // 모아보기 팝업이 열려 있으면 목록·건수·합계를 즉시 다시 그린다(정산 체크한 행은 반대 탭으로 이동).
+      // 수정 모달 등 다른 팝업이 위에 떠 있으면 그 안의 체크 표시만 맞춘다.
+      if (refreshSettleDrillIfOpen()) return;
+      syncSettleCheckInModal(t.id, next === 'settled');
+    }
     if (isSupabaseSession()) {
       var patch = { settlement_status: t.settlementStatus, settled_date: t.settledDate, is_instant_settlement: true };
-      renderApp();
+      applySettleUi();
       supaFetch('/rest/v1/ledger_transactions?id=eq.' + encodeURIComponent(t.id), { method: 'PATCH', headers: { 'Prefer': 'return=minimal' }, body: JSON.stringify(patch) })
         .then(function (res) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -2073,11 +2196,11 @@
         .catch(function (e) {
           if (e && e.auth) return;
           toast('정산 상태 저장 오류: ' + friendlyDbError(e), 'err');
-          loadFromSupabase().then(function () { renderApp(); }).catch(function () {});
+          loadFromSupabase().then(function () { applySettleUi(); }).catch(function () {});
         });
     } else {
       persist();
-      renderApp();
+      applySettleUi();
       toast(next === 'settled' ? '정산 완료로 표시했습니다' : '정산을 취소했습니다', 'ok');
     }
   }
@@ -3821,6 +3944,7 @@
 
   function navigate(view) {
     ui.catDrill = null;
+    ui.settleDrill = null;
     closeModal();
     resetSelection();
     ui.view = view;
@@ -4292,6 +4416,9 @@
           }).join('') +
         '</div>' +
         '<input type="hidden" name="kind" value="' + esc(kind) + '">' +
+        ((bookId === BOOK_EUNHO || bookId === BOOK_SOI) && kind === 'expense'
+          ? '<div class="settle-edit-row"><button type="button" class="settle-check' + (t.settlementStatus === 'settled' ? ' on' : '') + '" data-action="toggle-settle" data-id="' + esc(t.id) + '" role="checkbox" aria-checked="' + (t.settlementStatus === 'settled' ? 'true' : 'false') + '" aria-label="정산 완료"><span class="sc-box" aria-hidden="true">✓</span>정산</button><span class="settle-edit-hint">정산 체크는 즉시 저장되고 상단 미정산·정산 완료 합산에 반영됩니다</span></div>'
+          : '') +
         '<input type="hidden" name="date" value="' + esc(date) + '">' +
         '<div class="form-grid two tx-datetime">' +
           '<div class="field dt-field"><label>날짜</label><input type="date" class="input" name="dateInput" value="' + esc(date) + '" required></div>' +
@@ -4444,6 +4571,7 @@
     renderApp();
     toast(existing ? '내역을 수정했습니다' : '내역을 추가했습니다', 'ok');
     if (ui.catDrill && !form.getAttribute('data-entry')) reopenCatDrillIfAny();
+    else if (ui.settleDrill && !form.getAttribute('data-entry')) reopenSettleDrillIfAny();
   }
 
   // ===========================================================================
@@ -6583,6 +6711,15 @@
       case 'day-order-up': moveDayTxn(el.dataset.id, -1, el.dataset.date); break;
       case 'day-order-down': moveDayTxn(el.dataset.id, 1, el.dataset.date); break;
       case 'toggle-settle': toggleTxnSettle(el.dataset.id); break;
+      case 'settle-drill-open': openSettleDrill(el.dataset.filter); break;
+      case 'settle-drill-filter': {
+        if (ui.settleDrill) {
+          ui.settleDrill.filter = el.dataset.filter === 'settled' ? 'settled' : 'unsettled';
+          var sdh = settleDrillModalHtml(ui.settleDrill);
+          if (sdh) openModal(sdh);
+        }
+        break;
+      }
       case 'tx-add-date': openTxnEntry({ date: el.dataset.date, bookId: ui.bookId }); break;
       case 'tx-edit': openTxnModal({ txnId: el.dataset.id }); break;
 
@@ -6793,10 +6930,12 @@
         var tt = txnById(tid);
         if (!tt) break;
         var fromDrill = !!ui.catDrill;
+        var fromSettleDrill = !!ui.settleDrill;
         confirmDialog('내역 삭제', '<b>' + esc(txnTitle(tt)) + '</b> · ' + fmtWon(tt.amount) + ' (' + esc(tt.date) + ') 내역을 삭제할까요?', '삭제', function () {
           store.transactions = store.transactions.filter(function (x) { return x.id !== tid; });
           persist(); closeModal(); renderApp(); toast('삭제했습니다', 'ok');
           if (fromDrill) reopenCatDrillIfAny();
+          else if (fromSettleDrill) reopenSettleDrillIfAny();
         }, true);
         break;
       }
@@ -7963,7 +8102,7 @@
     }
     document.addEventListener('pointerdown', function (ev) {
       if (ev.pointerType === 'touch') return;
-      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal') : null;
+      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal, #settleDrillModal') : null;
       if (!m || ev.button !== 0) return;
       editPull = editPullStart(ev.clientY, ev.clientX, m);
     });
@@ -7975,7 +8114,7 @@
     document.addEventListener('pointercancel', function (ev) { if (ev.pointerType !== 'touch') editPullEnd(); });
     document.addEventListener('touchstart', function (ev) {
       if (!ev.touches || ev.touches.length !== 1) return;
-      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal') : null;
+      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal, #settleDrillModal') : null;
       if (!m) return;
       editPull = editPullStart(ev.touches[0].clientY, ev.touches[0].clientX, m);
     }, { passive: true });
