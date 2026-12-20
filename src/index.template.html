@@ -618,6 +618,126 @@ ul{margin:0;padding:0}
 .danger-zone h4{font-size:13px;font-weight:800;color:var(--expense);margin-bottom:4px}
 .backup-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .reset-warn{font-size:12px;line-height:1.65;color:var(--ink-2)}
+
+/* ============================== 7종 UI/UX 개편 ============================== */
+/* 2) 상단 헤더 불투명 · blur 제거 (iOS Safari/PWA 글씨 흐림 수정) */
+.topbar{background:#ffffff !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;-webkit-font-smoothing:antialiased;z-index:30;isolation:isolate;position:relative}
+@media (min-width:1024px){ .topbar{background:#ffffff !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30} }
+.app-header,.book-tabs,.book-tabs button,.month-bar,.subtab-bar{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.app-header{background:#ffffff;position:relative;z-index:1}
+/* 3) 가계부 4개 원터치 칩 */
+.book-tabs{flex:1 1 auto;display:flex;align-items:center;gap:4px;min-width:0}
+.book-tabs button{flex:1 1 0;min-width:0;display:flex;align-items:center;justify-content:center;gap:3px;height:32px;padding:5px 2px;border-radius:10px;border:1px solid var(--line);background:#fff;font-weight:800;font-size:11px;letter-spacing:-.03em;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.book-tabs button .dot{width:6px;height:6px;flex:none}
+.book-tabs button .ellipsis{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.book-tabs button.active{color:#fff !important;border-color:transparent;background:var(--book-color,var(--accent));box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.book-tabs button.active .dot{background:#fff !important}
+@media (min-width:400px){ .book-tabs{gap:5px} .book-tabs button{font-size:11.5px;padding:5px 4px} }
+@media (min-width:1024px){ .book-tabs{flex:none;gap:6px} .book-tabs button{flex:none;height:34px;padding:6px 13px;font-size:12.5px;gap:5px} }
+.book-select-sr{position:absolute !important;width:1px !important;height:1px !important;padding:0 !important;margin:-1px !important;overflow:hidden !important;clip:rect(0 0 0 0) !important;white-space:nowrap !important;border:0 !important;opacity:0 !important;pointer-events:none !important}
+
+/* 1) 달력 일별 내역 — 왼쪽 스와이프 삭제 · 편집 순서 변경 */
+.tx-swipe{position:relative;overflow:hidden;border-bottom:1px solid var(--line);min-width:0;background:var(--expense)}
+.tx-swipe:last-child{border-bottom:0}
+.tx-swipe .tx-swipe-del{position:absolute;top:0;right:0;bottom:0;width:76px;background:var(--expense);color:#fff;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;letter-spacing:.02em}
+.tx-swipe .tx-swipe-del:active{background:#b91c36}
+.tx-swipe-content{position:relative;z-index:1;background:#fff;transform:translateX(0);transition:transform .18s ease;touch-action:pan-y;will-change:transform;border-bottom:0 !important}
+.tx-swipe.open .tx-swipe-content{transform:translateX(-76px)}
+.tx-swipe.dragging .tx-swipe-content{transition:none}
+.tx-swipe.dragging{cursor:grabbing}
+.tx-swipe.swipe-no-click .tx-swipe-content{pointer-events:none}
+.day-edit .tx-item.tx-compact{grid-template-columns:34px minmax(0,1fr) auto auto}
+.tx-order-tools{display:flex;flex-direction:column;gap:2px;flex:none}
+.tx-order-btn{width:26px;height:22px;border-radius:7px;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);font-size:11px;font-weight:800;line-height:1;display:inline-flex;align-items:center;justify-content:center}
+.tx-order-btn:active{background:var(--accent-soft)}
+.tx-order-btn:disabled{opacity:.3}
+.day-edit-hint{font-size:10.5px;color:var(--muted);font-weight:600;margin:-1px 2px 4px}
+
+/* 6) 은호·소이 정산 완료 체크박스 */
+.settle-check{display:inline-flex;align-items:center;gap:3px;margin-top:2px;padding:1px 5px 1px 3px;border-radius:999px;border:1px solid var(--line-strong);background:#fff;color:var(--ink-2);font-size:9.5px;font-weight:800;white-space:nowrap;line-height:1.4}
+.settle-check .sc-box{width:13px;height:13px;border-radius:4px;border:1.5px solid var(--line-strong);display:inline-flex;align-items:center;justify-content:center;font-size:9px;color:transparent;background:#fff;flex:none}
+.settle-check.on{border-color:var(--ok);background:var(--ok-soft);color:var(--ok)}
+.settle-check.on .sc-box{background:var(--ok);border-color:var(--ok);color:#fff}
+
+/* 4) 태그 리포트 — 항목 카드 · 추이 SVG */
+.tag-report-block{overflow:hidden;padding:10px 10px 12px}
+.tag-total-list{display:flex;flex-direction:column;gap:6px;min-width:0}
+.tag-total-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0;width:100%;text-align:left}
+.tag-total-card:hover{border-color:var(--line-strong);background:var(--surface-2)}
+.tag-total-card .tt-ic{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:800;border:1.5px solid;flex:none}
+.tag-total-card .tt-main{min-width:0}
+.tag-total-card .tt-top{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
+.tag-total-card .tt-name{font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tag-total-card .tt-meta{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:10px;color:var(--muted);font-weight:600;margin-top:2px}
+.tag-total-card .tt-pills{display:flex;gap:3px;flex-wrap:wrap;margin-top:3px}
+.tag-total-card .tt-pill{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;border:1px solid;font-size:9.5px;font-weight:800;line-height:1.5}
+.tag-total-card .tt-right{display:flex;flex-direction:column;align-items:flex-end;gap:1px;flex:none}
+.tag-total-card .tt-amount{font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tag-total-card .tt-count{font-size:9.5px;color:var(--muted);font-weight:700;white-space:nowrap}
+.tag-trend-chart{margin-top:4px;padding:4px 4px 2px;border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden;min-width:0}
+.tag-trend-svg{display:block;width:100%;height:auto;overflow:visible}
+.tag-trend-svg text{font-family:var(--font)}
+.tag-trend-lbl{font-size:10px;fill:var(--ink-2);font-weight:700}
+.tag-trend-cur-lbl{fill:var(--accent-ink);font-weight:800}
+.tag-trend-point{fill:#0f766e;stroke:#fff;stroke-width:1.5}
+.tag-trend-point.cur{fill:#059669}
+.tag-trend-pill-box{fill:#fff;stroke:#bfe0db;stroke-width:1}
+.tag-trend-pill-txt{font-size:9.5px;font-weight:800;fill:var(--accent-ink)}
+
+/* 5) 내역 수정 팝업 개편 */
+#txEditModal{position:relative;transition:transform .16s ease}
+#txEditModal.tx-pulling{transition:none}
+.tx-pull-hint{display:flex;align-items:center;justify-content:center;gap:5px;font-size:10.5px;color:var(--muted);font-weight:700;padding:0 0 4px;user-select:none}
+.tx-pull-hint .tph-ic{display:inline-block;transition:transform .15s}
+#txEditModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+.tx-datetime{display:grid !important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important;gap:8px}
+.tx-datetime input{width:100%;min-width:0;padding:8px 6px;font-size:13px}
+.tx-modal .form-grid{gap:8px}
+.tx-modal .field .input,.tx-modal .field .select{padding:8px 9px;font-size:13px}
+.tx-quick-books{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}
+.tx-qb{flex:1;padding:4px 6px;border-radius:8px;border:1px solid var(--line-strong);background:#fff;font-size:10.5px;font-weight:800;color:var(--ink-2);white-space:nowrap}
+.tx-qb.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
+.tx-pick-field{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;border:1px solid var(--line-strong);border-radius:10px;padding:8px 9px;background:#fff;font-size:13px;text-align:left;min-width:0;color:var(--ink)}
+.tx-pick-field .tx-pick-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tx-pick-field .chev{color:var(--ink-2);font-size:12px;flex:none}
+.tx-card-combo{display:flex;align-items:center;gap:4px;min-width:0}
+.tx-card-combo .tx-card-text{flex:1;min-width:0}
+.tx-card-combo .tx-card-pick{flex:none;width:32px;height:34px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface-2);font-size:13px;color:var(--ink-2);display:inline-flex;align-items:center;justify-content:center}
+.native-hidden{position:absolute !important;width:1px !important;height:1px !important;opacity:0 !important;pointer-events:none !important;overflow:hidden !important;clip:rect(0 0 0 0) !important;margin:-1px !important;padding:0 !important;border:0 !important}
+.tx-edit-keypad{margin-top:8px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--surface-2)}
+.tx-edit-keypad .calc-grid{padding:5px 5px 7px}
+.tx-edit-keypad .calc-key{height:38px;font-size:15px}
+.tx-amount-confirm{font-size:10px;color:var(--ok);font-weight:800}
+
+/* 7) 분류 · 카드 2단 선택 팝업 */
+.picker-backdrop{position:fixed;inset:0;z-index:130;background:rgba(18,24,21,.42);display:flex;align-items:flex-end;justify-content:center;padding:0}
+@media (min-width:640px){ .picker-backdrop{align-items:center;padding:24px} }
+.picker-modal{width:100%;max-width:620px;height:min(620px,86vh);max-height:86vh;background:#fff;border-radius:20px 20px 0 0;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 -10px 40px rgba(0,0,0,.22)}
+@media (min-width:640px){ .picker-modal{border-radius:20px;box-shadow:0 24px 80px -20px rgba(0,0,0,.45)} }
+.picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px 10px;border-bottom:1px solid var(--line);flex:none}
+.picker-head h2{font-size:15px;font-weight:800}
+.picker-body{display:grid;grid-template-columns:96px minmax(0,1fr);flex:1;min-height:0}
+.picker-groups{border-right:1px solid var(--line);background:var(--surface-2);overflow-y:auto;padding:8px 6px;display:flex;flex-direction:column;gap:3px}
+.picker-group-btn{width:100%;text-align:left;padding:8px 8px;border-radius:10px;font-size:11.5px;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.picker-group-btn.active{background:#fff;color:var(--accent-ink);font-weight:800;box-shadow:0 1px 2px rgba(0,0,0,.08),inset 0 0 0 1px var(--accent)}
+.picker-items-wrap{overflow-y:auto;padding:10px;min-width:0}
+.picker-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.pick-card{position:relative;display:flex;flex-direction:column;gap:4px;padding:8px 8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;text-align:left;min-width:0}
+.pick-card:hover{border-color:var(--line-strong);background:var(--surface-2)}
+.pick-card.sel{border-color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.pick-card-top{display:flex;align-items:center;gap:4px;min-width:0}
+.pick-star{width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;color:#c2b8a3;flex:none;line-height:1}
+.pick-star.on{color:#f59e0b;background:#fef3c7}
+.pick-group-name{font-size:9.5px;font-weight:800;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.pick-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--ink-2);font-size:8.5px;font-weight:800;white-space:nowrap;flex:none}
+.pick-card-name{font-size:12px;font-weight:800;color:var(--ink);line-height:1.3;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;min-height:31px;word-break:keep-all}
+.picker-empty{padding:26px 8px;text-align:center;color:var(--muted);font-size:12px;font-weight:600}
+.picker-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:#fff;flex:none}
+.picker-foot .btn{min-width:86px}
+.picker-foot .btn.picker-done{background:#16a34a;border-color:#16a34a;color:#fff}
+.picker-foot .btn.picker-done:disabled{opacity:.45}
+.picker-edit-hint{font-size:10px;color:var(--muted);font-weight:700;padding:0 10px 6px}
+.picker-modal.edit-mode .pick-star{box-shadow:0 0 0 1px #f59e0b}
 </style>
 </head>
 <body>

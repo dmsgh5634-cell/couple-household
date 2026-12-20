@@ -117,8 +117,24 @@ class Runner:
 # 조작 헬퍼 (새 레이아웃)
 # =============================================================================
 def select_book(page, book_id):
-    page.select_option("#bookSelect", book_id)
+    chip = page.locator(f'.book-tabs .book-chip[data-book="{book_id}"]')
+    if chip.count():
+        chip.first.click()
+    else:
+        page.select_option("#bookSelect", book_id)
     page.wait_for_timeout(160)
+
+
+def pick_tx_option(page, form_selector, picker, group, name):
+    """분류/카드 2단 픽커에서 그룹 → 항목 선택 → 선택 완료."""
+    page.click(f'{form_selector} [data-action="open-picker"][data-picker="{picker}"]')
+    page.wait_for_timeout(150)
+    page.locator('#txPickerModal .picker-group-btn', has_text=group).first.click()
+    page.wait_for_timeout(110)
+    page.locator('#txPickerModal .pick-card', has_text=name).first.click()
+    page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]')
+    page.wait_for_timeout(150)
 
 
 def open_entry(page, desktop=False):
@@ -402,6 +418,14 @@ class MockSupabase:
                     else:
                         self.rows[table].append(it)
                 return js(201, None)
+            if method == "PATCH":
+                idq = (query.get("id") or [""])[0]
+                tid = idq[3:] if idq.startswith("eq.") else None
+                patch = body if isinstance(body, dict) else {}
+                for row in self.rows[table]:
+                    if tid is None or row.get("id") == tid:
+                        row.update(patch)
+                return js(204, None)
             if method == "DELETE":
                 idq = (query.get("id") or [""])[0]
                 ibq = (query.get("import_batch_id") or [""])[0]
@@ -447,12 +471,14 @@ def run_demo_viewport(browser, name, width, height):
     r.check("데모 진입 후 앱 표시", page.is_visible("#appRoot") and page.is_hidden("#loginRoot"))
     r.check("데모 세션은 localStorage 데모 모드", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1') || 'null')?.mode") == "demo")
 
-    # --- 1. 상단 슬림 헤더: 가계부 드롭다운 + 검색 ---
+    # --- 1. 상단 슬림 헤더: 가계부 4개 원터치 칩 + 검색 ---
     opts = page.eval_on_selector_all("#bookSelect option", "els => els.map(e => e.textContent.trim())")
     r.check("상단 헤더 — 가계부 드롭다운 4개(소은가게부·고정지출·은호·소이)", opts == list(BOOK_NAMES), str(opts))
-    r.check("가계부 드롭다운 기본 선택 = 소은가게부", page.input_value("#bookSelect") == BOOK_SOEUN)
-    hdr = page.evaluate("""() => { const h = document.querySelector('.app-header').getBoundingClientRect(); const s = document.querySelector('#bookSelect').getBoundingClientRect(); const b = document.querySelector('#headerSearchBtn').getBoundingClientRect(); return {h: Math.round(h.height), selRight: Math.round(s.right), btnLeft: Math.round(b.left), btnRight: Math.round(b.right), vw: window.innerWidth}; }""")
-    r.check("슬림 헤더 1줄(높이 60px 미만) + 좌측 드롭다운·우측 검색", hdr["h"] < 60 and hdr["btnLeft"] > hdr["selRight"] and hdr["btnRight"] <= hdr["vw"], str(hdr))
+    chips0 = page.eval_on_selector_all(".book-tabs .book-chip", "els => els.map(e => e.textContent.trim())")
+    r.check("상단 헤더 — 가계부 4개 원터치 칩 나열(소은가게부·고정지출·은호·소이)", chips0 == list(BOOK_NAMES), str(chips0))
+    r.check("가계부 칩 기본 선택 = 소은가게부(활성 + 숨은 #bookSelect 동기화)", page.input_value("#bookSelect") == BOOK_SOEUN and "active" in (page.get_attribute(f'.book-chip[data-book="{BOOK_SOEUN}"]', "class") or ""))
+    hdr = page.evaluate("""() => { const h = document.querySelector('.app-header').getBoundingClientRect(); const t = document.querySelector('.book-tabs').getBoundingClientRect(); const b = document.querySelector('#headerSearchBtn').getBoundingClientRect(); const chips = Array.from(document.querySelectorAll('.book-chip')).map(c => Math.round(c.getBoundingClientRect().top)); return {h: Math.round(h.height), selRight: Math.round(t.right), btnLeft: Math.round(b.left), btnRight: Math.round(b.right), vw: window.innerWidth, oneRow: new Set(chips).size === 1}; }""")
+    r.check("슬림 헤더 1줄(높이 60px 미만) + 좌측 가계부 칩·우측 검색", hdr["h"] < 60 and hdr["btnLeft"] > hdr["selRight"] and hdr["btnRight"] <= hdr["vw"] and hdr["oneRow"], str(hdr))
 
     # --- 2. 연월 바 (1줄): < 26년 12월 > · 12월 1일 - 12월 31일 ---
     today_js = page.evaluate("() => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return {y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate(), ymd: d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()), dim: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()}; }")
@@ -487,7 +513,7 @@ def run_demo_viewport(browser, name, width, height):
     sum_before = page.inner_text(".sum-items")
     select_book(page, BOOK_SOI)
     sum_soi = page.inner_text(".sum-items")
-    r.check("가계부 드롭다운 전환(소이) → 요약 변경", sum_before != sum_soi and page.input_value("#bookSelect") == BOOK_SOI)
+    r.check("가계부 칩 원터치 전환(소이) → 요약 변경", sum_before != sum_soi and page.input_value("#bookSelect") == BOOK_SOI)
     select_book(page, BOOK_EUNHO)
     sum_eunho = page.inner_text(".sum-items")
     r.check("소이 ↔ 은호 요약 서로 다름", sum_soi != sum_eunho)
@@ -704,7 +730,7 @@ def run_demo_viewport(browser, name, width, height):
     today = today_js["ymd"]
     open_entry(page, desktop=not mobile)
     page.wait_for_timeout(120)
-    page.select_option('#txEntryForm select[name="categoryId"]', label="🍚 외식")
+    pick_tx_option(page, '#txEntryForm', 'category', '식비', '외식')
     page.fill('#txEntryForm input[name="merchant"]', "QA테스트식당")
     page.fill('#txEntryForm input[name="tags"]', "qa, 테스트")
     page.click(".entry-amount-display")
@@ -959,7 +985,8 @@ def run_demo_viewport(browser, name, width, height):
             and page.locator('.tag-report-block[data-metric="tag_trend"]').count() == 1
             and page.locator('.tag-report-block[data-metric="tag_card"]').count() == 1)
     r.check("태그 리포트 — 추이 그래프·카드별 본문 렌더링",
-            page.locator(".tag-trend-grid .tag-trend-col").count() == 6
+            page.locator(".tag-trend-svg .tag-trend-point").count() == 6
+            and page.locator(".tag-trend-svg .tag-trend-lbl").count() == 6
             and page.locator('.tag-report-block[data-metric="tag_card"] .bar-row').count() >= 1)
     page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(150)
     page.fill('form[data-form="tag-group"] input[name="name"]', "QA그룹")
@@ -1298,6 +1325,29 @@ def run_supabase_mock(browser):
     r.check("소이 가계부 DB 거래 반영(지출 ₩ 23,000 = 스타벅스 15,000 + 김밥천국 8,000)", "23,000" in sum_soi_exp and "₩" in sum_soi_exp, sum_soi_exp.replace("\n", " "))
     r.check("DB에서 불러온 오늘 내역 표시", "스타벅스" in page.inner_text("#viewRoot") and "김밥천국" in page.inner_text("#viewRoot"))
     r.check("DB 거래 등록자명 표시(구성원 created_by → 이소이)", "이소이" in page.inner_text("#dayPanel"), page.inner_text("#dayPanel")[:160].replace("\n", " | "))
+    # --- 은호·소이 정산 완료 체크박스 → 실DB ledger_transactions PATCH ---
+    r.check("DB 소이 가계부 — 내역 카드마다 정산 완료 체크박스 표시", page.locator("#dayPanel .tx-item").count() == 2 and page.locator("#dayPanel .settle-check").count() == 2)
+    sb_row = page.locator("#dayPanel .tx-item", has_text="스타벅스").first
+    sb_check = sb_row.locator(".settle-check")
+    sb_id = sb_check.get_attribute("data-id")
+    r.check("정산 체크 초기 상태 — 미정산(체크 해제)", sb_check.count() == 1 and sb_check.get_attribute("aria-checked") == "false")
+    sb_check.click(); page.wait_for_timeout(500)
+    patches = mock.rest("ledger_transactions", "PATCH")
+    sb_row_db = [x for x in mock.rows["ledger_transactions"] if x.get("id") == sb_id]
+    r.check("정산 완료 체크 → ledger_transactions PATCH (settled + settled_date + is_instant_settlement)",
+            len(patches) == 1 and patches[0]["query"].get("id") == ["eq." + sb_id]
+            and patches[0]["body"].get("settlement_status") == "settled" and patches[0]["body"].get("settled_date") == today_iso()
+            and patches[0]["body"].get("is_instant_settlement") is True
+            and bool(sb_row_db) and sb_row_db[0].get("settlement_status") == "settled"
+            and page.locator("#dayPanel .tx-item", has_text="스타벅스").first.locator(".settle-check").get_attribute("aria-checked") == "true",
+            str(patches[-1]["body"]) if patches else "none")
+    page.locator("#dayPanel .tx-item", has_text="스타벅스").first.locator(".settle-check").click(); page.wait_for_timeout(500)
+    patches2 = mock.rest("ledger_transactions", "PATCH")
+    sb_row_db2 = [x for x in mock.rows["ledger_transactions"] if x.get("id") == sb_id]
+    r.check("정산 체크 해제 → ledger_transactions PATCH (unsettled)",
+            len(patches2) == 2 and patches2[-1]["body"].get("settlement_status") == "unsettled"
+            and bool(sb_row_db2) and sb_row_db2[0].get("settlement_status") == "unsettled"
+            and page.locator("#dayPanel .tx-item", has_text="스타벅스").first.locator(".settle-check").get_attribute("aria-checked") == "false")
     side_txt = page.inner_text("#sidebar")
     r.check("사이드바 — Supabase 연동 중 표시 + 구성원", "Supabase 연동" in side_txt and "soi@example.test" in side_txt)
     page.click('.sidebar [data-view="settings"]')
@@ -1314,7 +1364,7 @@ def run_supabase_mock(browser):
     r.check("+ 입력 화면 — DB 거래 추가 시 선택 날짜(오늘) 기본값 + 즐겨찾기에 DB 분류 노출", page.input_value('#txEntryForm input[name="dateInput"]') == today and "외식" in page.inner_text("#entryFavBox"))
     tx_book_opts = page.eval_on_selector_all('#txEntryForm select[name="bookId"] option', "els => els.map(e => e.textContent.trim())")
     r.check("거래 입력 가계부 선택 4개(DB)", tx_book_opts == list(BOOK_NAMES), str(tx_book_opts))
-    page.select_option('#txEntryForm select[name="categoryId"]', label="🍚 외식")
+    pick_tx_option(page, '#txEntryForm', 'category', '식비', '외식')
     page.fill('#txEntryForm input[name="merchant"]', "DB신규식당")
     page.fill('#txEntryForm input[name="tags"]', "qa, db")
     page.click(".entry-amount-display"); page.wait_for_timeout(100)
@@ -1909,6 +1959,242 @@ def run_reset_all_mock(browser):
     return r
 
 
+def run_ui7(browser, name, width, height):
+    """7종 UI/UX 개편 검증 (데모 모드, 운영 DB 접근 없음)."""
+    r = Runner(f"ui7-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"ui7-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    mobile = width < 1024
+
+    # ---------- 2) 상단 헤더 글씨 흐려짐 수정 (iOS) ----------
+    hd = page.evaluate("""() => { const t = document.querySelector('.topbar'); const cs = getComputedStyle(t); const desc = Array.from(t.querySelectorAll('*')).map(e => getComputedStyle(e).backdropFilter).filter(x => x && x !== 'none'); const h = document.querySelector('.app-header').getBoundingClientRect(); const bs = document.querySelector('#bookSelect').getBoundingClientRect(); return {bg: cs.backgroundColor, bf: cs.backdropFilter, wbf: cs.getPropertyValue('-webkit-backdrop-filter'), fs: cs.getPropertyValue('-webkit-font-smoothing'), descBlur: desc, h: Math.round(h.height), z: cs.zIndex, selW: Math.round(bs.width)}; }""")
+    r.check("2) 헤더 불투명(#fff) + backdrop-filter blur 제거", hd["bg"] == "rgb(255, 255, 255)" and hd["bf"] == "none" and hd["wbf"] in ("", "none") and hd["descBlur"] == [], str(hd))
+    r.check("2) 헤더 -webkit-font-smoothing: antialiased + 레이어 z-index", str(hd["fs"]).lower() == "antialiased" and hd["z"] != "auto", str(hd))
+
+    # ---------- 3) 가계부 4개 원터치 칩 ----------
+    chips = page.eval_on_selector_all(".book-tabs .book-chip", "els => els.map(e => ({t: e.textContent.trim(), book: e.dataset.book, fit: e.scrollWidth <= e.clientWidth + 1, top: Math.round(e.getBoundingClientRect().top)}))")
+    r.check("3) 가계부 4개 원터치 칩 나열(소은가게부·고정지출·은호·소이) · 글자 잘림/줄바꿈 없음",
+            [c["t"] for c in chips] == list(BOOK_NAMES) and all(c["fit"] for c in chips) and len(set(c["top"] for c in chips)) == 1, str(chips))
+    r.check("3) 드롭다운 대신 칩 — 숨은 #bookSelect는 내부 호환용(화면 폭 1px)", hd["selW"] <= 2 and page.locator("#bookSelect").count() == 1, str(hd["selW"]))
+    sum0 = page.inner_text(".sum-items")
+    page.locator(f'.book-chip[data-book="{BOOK_SOI}"]').click(); page.wait_for_timeout(180)
+    r.check("3) 칩 한 번 탭 → 소이 가계부 즉시 전환(요약·활성·#bookSelect 동기화)",
+            page.input_value("#bookSelect") == BOOK_SOI and "active" in (page.get_attribute(f'.book-chip[data-book="{BOOK_SOI}"]', "class") or "")
+            and page.inner_text(".sum-items") != sum0 and r.overflow(page) <= 0)
+    page.locator(f'.book-chip[data-book="{BOOK_EUNHO}"]').click(); page.wait_for_timeout(150)
+    r.check("3) 칩 원터치 전환(은호) + 가로 넘침 0", page.input_value("#bookSelect") == BOOK_EUNHO and r.overflow(page) <= 0)
+    page.locator(f'.book-chip[data-book="{BOOK_SOEUN}"]').click(); page.wait_for_timeout(150)
+    r.check("3) 칩 원터치 전환(소은가게부 복귀)", page.input_value("#bookSelect") == BOOK_SOEUN and "active" in (page.get_attribute(f'.book-chip[data-book="{BOOK_SOEUN}"]', "class") or ""))
+
+    # ---------- 4) 태그 리포트 ----------
+    go_view(page, "tags", width)
+    total_block = page.locator('.tag-report-block[data-metric="tag_total"]').first
+    total_card = total_block.locator(".tag-total-card").first
+    tc_txt = total_card.inner_text() if total_card.count() else ""
+    r.check("4) 항목 탭 — 항목별 가독성 카드(아이콘·이름·지출 배지·금액·기간·태그 pill)",
+            total_block.locator(".tag-total-card").count() >= 1 and total_block.locator(".tag-total-card .tt-ic").count() >= 1
+            and total_block.locator(".tag-total-card .badge.expense").first.inner_text().strip() == "지출"
+            and total_block.locator(".tt-amount").first.inner_text().strip().endswith("원")
+            and "12월" in total_block.locator(".tt-period").first.inner_text() and "기간" not in total_block.locator(".tt-period").first.inner_text()
+            and total_block.locator(".tt-pill").first.inner_text().strip().startswith("#") and "#" in tc_txt, tc_txt.replace("\n", " ")[:120])
+    trend = page.locator('.tag-report-block[data-metric="tag_trend"]').first
+    exp_lbls = page.evaluate("""() => { const d = new Date(); const out = []; for (let i = 5; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); out.push((x.getMonth() + 1) + '월'); } return out; }""")
+    r.check("4) 추이 탭 — 월별 꺾은선/영역 SVG + 6개월 포인트·금액 pill·이번 달 연초록 강조 기둥",
+            trend.locator(".tag-trend-svg").count() == 1 and trend.locator(".tag-trend-point").count() == 6
+            and trend.locator(".tag-trend-pill-txt").count() == 6 and trend.locator(".tag-trend-line, path[stroke='#0f766e']").count() >= 1
+            and trend.locator(".tag-trend-cur-col").count() == 1 and trend.locator(".tag-trend-point.cur").count() == 1)
+    inside = page.evaluate("""() => { const b = document.querySelector('.tag-report-block[data-metric="tag_trend"]').getBoundingClientRect(); return Array.from(document.querySelectorAll('.tag-report-block[data-metric="tag_trend"] .tag-trend-lbl')).map(e => { const x = e.getBoundingClientRect(); return {text: e.textContent.trim(), bottom: Math.round(x.bottom), blockBottom: Math.round(b.bottom), left: x.left >= b.left - 0.5, right: x.right <= b.right + 0.5, inside: x.bottom <= b.bottom - 2 && x.top >= b.top && x.left >= b.left - 0.5 && x.right <= b.right + 0.5}; }); }""")
+    lbls = [x["text"] for x in inside]
+    r.check("4) 추이 탭 — n월 라벨 6개가 카드 둥근 테두리 안에 여유 있게 안착",
+            lbls == exp_lbls and len(inside) == 6 and all(x["inside"] for x in inside), str(inside))
+    r.check("4) 태그 리포트 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # ---------- 1) 달력 하단 일별 내역: 왼쪽 스와이프 삭제 · 편집 순서 변경 ----------
+    go_home(page, width)
+    page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(200)
+    r.check("1) 12월 6일 내역 2건(스와이프/순서 테스트 준비)", page.locator("#dayPanel .tx-swipe").count() == 2, str(page.locator("#dayPanel .tx-swipe").count()))
+    day_tool_txt = page.inner_text("#dayPanel .day-tools")
+    r.check("1) 날짜 헤더 — 선택 버튼 옆 편집 버튼", "선택" in day_tool_txt and "편집" in day_tool_txt and page.locator('#dayPanel [data-action="day-edit-toggle"]').count() == 1, day_tool_txt)
+    before = page.eval_on_selector_all("#dayPanel .tx-item", "els => els.map(e => e.dataset.txnId)")
+    page.click('#dayPanel [data-action="day-edit-toggle"]'); page.wait_for_timeout(180)
+    r.check("1) 편집 모드 — 행마다 ↑/↓ 이동 버튼 표시", page.locator("#dayPanel .tx-order-btn").count() == len(before) * 2 and "순서" in page.inner_text("#dayPanel"))
+    page.locator("#dayPanel .tx-order-btn[data-action='day-order-down']").first.click(); page.wait_for_timeout(200)
+    after = page.eval_on_selector_all("#dayPanel .tx-item", "els => els.map(e => e.dataset.txnId)")
+    stored = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}'); return {dayOrder: (s.settings.extra || {}).dayOrder || {}, lsDayOrder: ex.dayOrder || {}}; }""")
+    r.check("1) ↓ 이동 → 같은 날 내역 순서 변경 + extra.dayOrder·localStorage 저장",
+            after == [before[1], before[0]] and stored["dayOrder"].get("2026-12-06") == after and stored["lsDayOrder"].get("2026-12-06") == after, str(stored))
+    page.locator("#dayPanel .tx-order-btn[data-action='day-order-up']").nth(1).click(); page.wait_for_timeout(200)
+    restored = page.eval_on_selector_all("#dayPanel .tx-item", "els => els.map(e => e.dataset.txnId)")
+    r.check("1) ↑ 이동 → 원래 순서 복원", restored == before, str(restored))
+    page.click('#dayPanel [data-action="day-edit-toggle"]'); page.wait_for_timeout(150)
+    # 왼쪽 스와이프 → 삭제 버튼 노출 → 기존 삭제 확인창
+    sw = page.locator("#dayPanel .tx-swipe").first
+    box = sw.bounding_box()
+    page.mouse.move(box["x"] + box["width"] - 26, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    for i in range(1, 9):
+        page.mouse.move(box["x"] + box["width"] - 26 - i * 12, box["y"] + box["height"] / 2)
+    page.mouse.up(); page.wait_for_timeout(220)
+    r.check("1) 항목 왼쪽 스와이프 → 삭제 버튼 노출", "open" in (sw.get_attribute("class") or "") and sw.locator(".tx-swipe-del").is_visible())
+    del_box = sw.locator(".tx-swipe-del").bounding_box()
+    r.check("1) 노출된 삭제 버튼이 행 오른쪽에 배치", bool(del_box) and del_box["x"] + del_box["width"] <= box["x"] + box["width"] + 1, str(del_box))
+    sw.locator(".tx-swipe-del").click(); page.wait_for_timeout(180)
+    r.check("1) 스와이프 삭제 버튼 클릭 → 기존 삭제 확인창 유지", "내역 삭제" in page.inner_text("#modalRoot") and page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot .modal-foot [data-action="modal-close"]'); page.wait_for_timeout(160)
+    r.check("1) 확인창 취소 → 내역 유지(2건)", page.locator("#dayPanel .tx-item").count() == 2)
+
+    # ---------- 5) 내역 수정 팝업 개편 ----------
+    page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(150)
+    edit_id = page.locator("#dayPanel .tx-item").first.get_attribute("data-txn-id")
+    page.locator("#dayPanel .tx-item").first.click(); page.wait_for_timeout(200)
+    modal_txt = page.locator("#txEditModal").inner_text()
+    r.check("5) 내역 수정 팝업 — '즉시결제' 문구·노란 안내 박스 0건", page.locator("#txEditModal").count() == 1 and "즉시결제" not in modal_txt and "⚡" not in modal_txt and page.locator("#txInstantHint").count() == 0, modal_txt[:100].replace("\n", " "))
+    dt = page.evaluate("""() => { const a = document.querySelector('#txEditForm input[name="dateInput"]').getBoundingClientRect(); const b = document.querySelector('#txEditForm input[name="time"]').getBoundingClientRect(); return {sameRow: Math.abs(a.top - b.top) < 6, aRight: Math.round(a.right), bLeft: Math.round(b.left), h: Math.round(a.height)}; }""")
+    r.check("5) 날짜 + 시간(선택) 가로 1줄 2열 배치", dt["sameRow"] and dt["aRight"] <= dt["bLeft"] + 1, str(dt))
+    qbs = page.eval_on_selector_all('#txEditForm [data-action="tx-quick-book"]', "els => els.map(e => e.textContent.trim())")
+    r.check("5) 은호 / 소이 가계부 원터치 이동 버튼", qbs == ["은호", "소이"], str(qbs))
+    page.locator('#txEditForm [data-action="tx-quick-book"]', has_text="은호").click(); page.wait_for_timeout(100)
+    r.check("5) 은호 원터치 버튼 → book_id=은호 선택·활성 표시", page.input_value('#txEditForm select[name="bookId"]') == BOOK_EUNHO and "active" in (page.locator('#txEditForm [data-action="tx-quick-book"]').first.get_attribute("class") or ""))
+    page.locator('#txEditForm [data-action="tx-quick-book"]', has_text="소이").click(); page.wait_for_timeout(100)
+    r.check("5) 소이 원터치 버튼 → book_id=소이 선택", page.input_value('#txEditForm select[name="bookId"]') == BOOK_SOI)
+    page.locator('#txEditForm [data-action="tx-quick-book"]', has_text="은호").click(); page.wait_for_timeout(100)
+    # 금액 입력칸 탭 → 커스텀 계산기
+    page.locator('#txEditForm input[name="amount"]').click(); page.wait_for_timeout(180)
+    r.check("5) 금액 입력칸 탭 → + 신규 내역과 동일한 커스텀 계산기 키패드 열림", page.is_visible("#txEditKeypad") and page.eval_on_selector_all("#txEditKeypad .calc-key", "els => els.map(e => e.dataset.key)") == CALC_KEYS)
+    for k in ["C", "1", "2", "0", "0", "0", "+", "3", "5", "0", "0", "="]:
+        page.click(f'#txEditKeypad .calc-key[data-key="{k}"]'); page.wait_for_timeout(25)
+    r.check("5) 계산기 사칙연산(12000+3500=15500)으로 금액 수정", page.input_value('#txEditForm input[name="amount"]') == "15500" and "15,500" in page.inner_text("#txEditPreview"))
+    page.click('#txEditKeypad .calc-key[data-key="OK"]'); page.wait_for_timeout(150)
+    r.check("5) OK → 금액 확정(15500) + 키패드 닫힘", page.input_value('#txEditForm input[name="amount"]') == "15500" and not page.is_visible("#txEditKeypad"))
+    # 분류 2단 픽커
+    page.click('#txEditForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    cat_groups = page.eval_on_selector_all("#txPickerModal .picker-group-btn", "els => els.map(e => e.textContent.trim())")
+    r.check("7) 분류 2단 팝업 — 좌측 즐겨찾기 + 실제 ledger_categories parent_name 동적 그룹", cat_groups[0].endswith("즐겨찾기") and "식비" in cat_groups and "생활" in cat_groups and "교통" in cat_groups and len(cat_groups) >= 8, str(cat_groups))
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(150)
+    first_pick = page.locator('#txPickerModal .pick-card').first
+    grid_cols = page.evaluate("() => { const g = document.querySelector('#txPickerModal .picker-grid'); return g ? getComputedStyle(g).gridTemplateColumns.split(' ').length : 0; }")
+    r.check("7) 분류/카드 2단 팝업 — 우측 2열 카드 그리드 + 카드 상단 ⭐·그룹명·pill",
+            grid_cols == 2 and first_pick.locator(".pick-star").count() == 1 and first_pick.locator(".pick-group-name").count() == 1 and first_pick.locator(".pick-pill").count() == 1, f"cols={grid_cols}")
+    first_pick.locator(".pick-star").click(); page.wait_for_timeout(160)
+    pf_after = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}').pickerFav || {}")
+    r.check("7) ⭐ 북마크 토글 → ledger_settings.extra·localStorage 즐겨찾기 저장", len(pf_after.get("categories", [])) >= 1, str(pf_after))
+    page.locator('#txPickerModal .picker-group-btn', has_text="즐겨찾기").first.click(); page.wait_for_timeout(150)
+    r.check("7) 즐겨찾기 그룹에 방금 북마크한 분류 표시", page.locator('#txPickerModal .pick-card').count() >= 1, str(page.locator('#txPickerModal .pick-card').count()))
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="외식").first.click(); page.wait_for_timeout(100)
+    r.check("7) 픽커 하단 — 편집 / 초록 선택 완료 버튼", page.locator('#txPickerModal [data-action="picker-edit"]').count() == 1 and page.locator('#txPickerModal [data-action="picker-done"]').count() == 1 and page.evaluate("() => getComputedStyle(document.querySelector('#txPickerModal .picker-done')).backgroundColor") in ("rgb(22, 163, 74)", "rgb(15, 118, 110)"))
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(180)
+    r.check("5) 분류 선택 완료 → 수정 폼 분류 반영(식비 · 외식)", page.locator("#txPickerModal").count() == 0 and "식비 · 외식" in page.inner_text('#txEditForm .tx-pick-label') and page.input_value('#txEditForm select[name="categoryId"]') != "")
+    # 카드 2단 픽커 + 직접 입력
+    page.click('#txEditForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(200)
+    card_groups = page.eval_on_selector_all("#txPickerModal .picker-group-btn", "els => els.map(e => e.textContent.trim())")
+    fav_cards = page.eval_on_selector_all("#txPickerModal .pick-card-name", "els => els.map(e => e.textContent.trim())")
+    r.check("7) 카드 2단 팝업 — 좌측 즐겨찾기·은호·소이·이체 + 기본 즐겨찾기 4개", card_groups == ["⭐ 즐겨찾기", "은호", "소이", "이체"] and fav_cards == ["은호네이버", "은호삼성", "소이네이버", "모임카드"], str(card_groups) + " / " + str(fav_cards))
+    page.locator('#txPickerModal .picker-group-btn', has_text="은호").first.click(); page.wait_for_timeout(120)
+    eunho_cards = page.eval_on_selector_all("#txPickerModal .pick-card-name", "els => els.map(e => e.textContent.trim())")
+    r.check("7) 카드 은호 그룹 — 은호네이버·은호에너지·은호현백·은호롯데·은호삼성·은호행복·현대체크·은호국민", all(n in eunho_cards for n in ["은호네이버", "은호에너지", "은호현백", "은호롯데", "은호삼성", "은호행복", "현대체크", "은호국민"]), str(eunho_cards))
+    page.locator('#txPickerModal .picker-group-btn', has_text="소이").first.click(); page.wait_for_timeout(120)
+    soi_cards = page.eval_on_selector_all("#txPickerModal .pick-card-name", "els => els.map(e => e.textContent.trim())")
+    r.check("7) 카드 소이 그룹 — 소이네이버·소이Z워크·모임카드·소이삼성", all(n in soi_cards for n in ["소이네이버", "소이Z워크", "모임카드", "소이삼성"]), str(soi_cards))
+    page.locator('#txPickerModal .picker-group-btn', has_text="이체").first.click(); page.wait_for_timeout(120)
+    r.check("7) 카드 이체 그룹 — 이체", page.eval_on_selector_all("#txPickerModal .pick-card-name", "els => els.map(e => e.textContent.trim())") == ["이체"])
+    # 즐겨찾기 토글(은호현백) → 저장 확인
+    page.locator('#txPickerModal .picker-group-btn', has_text="은호").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="은호현백").locator(".pick-star").click(); page.wait_for_timeout(160)
+    pf_cards = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}').pickerFav.cards || []")
+    r.check("7) 카드 ⭐ 토글 → 기본 즐겨찾기에 은호현백 추가 저장", "은호현백" in pf_cards, str(pf_cards))
+    page.locator('#txPickerModal .pick-card', has_text="은호삼성").first.click(); page.wait_for_timeout(100)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(180)
+    r.check("5) 카드 목록 선택 → 카드 입력칸에 은호삼성 반영", page.input_value('#txEditForm input[name="cardName"]') == "은호삼성")
+    page.fill('#txEditForm input[name="cardName"]', "은호네이버"); page.wait_for_timeout(150)
+    r.check("5) 카드 텍스트 직접 입력 → 일치 카드(은호네이버) 자동 연결", page.input_value('#txEditForm select[name="cardId"]') == "cd_3")
+    page.fill('#txEditForm input[name="cardName"]', "현대체크"); page.wait_for_timeout(150)
+    r.check("5) 카드 텍스트 직접 입력(목록에 없는 이름) 허용", page.input_value('#txEditForm input[name="cardName"]') == "현대체크")
+    page.click('#txEditForm button[type="submit"]'); page.wait_for_timeout(300)
+    saved = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); const c = t && t.categoryId ? s.categories.find(x => x.id === t.categoryId) : null; return t ? {bookId: t.bookId, amount: t.amount, cardText: t.cardText || '', cardId: t.cardId || '', cat: c ? (c.parent + '·' + c.name) : '', extraCard: ((s.settings.extra || {}).cardText || {})[id] || ''} : null; }""", edit_id)
+    r.check("5) 수정 저장 → 금액·분류·카드 직접입력·은호 가계부 이동 반영(현황 UI 닫힘)",
+            page.locator("#txEditModal").count() == 0 and bool(saved) and saved["bookId"] == BOOK_EUNHO and saved["amount"] == 15500 and saved["cat"] == "식비·외식" and saved["cardText"] == "현대체크" and saved["extraCard"] == "현대체크" and "내역을 수정했습니다" in page.inner_text("#toastRoot"), str(saved))
+    # pull-to-close
+    page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(150)
+    if page.locator("#dayPanel .tx-item").count() == 0:
+        page.click('.book-chip[data-book="%s"]' % BOOK_EUNHO); page.wait_for_timeout(150)
+        page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(150)
+    page.locator("#dayPanel .tx-item").first.click(); page.wait_for_timeout(200)
+    mk = page.locator("#txEditModal .modal-head").bounding_box()
+    page.mouse.move(mk["x"] + mk["width"] / 2, mk["y"] + mk["height"] / 2)
+    page.mouse.down()
+    for i in range(1, 9):
+        page.mouse.move(mk["x"] + mk["width"] / 2, mk["y"] + mk["height"] / 2 + i * 14)
+    page.mouse.up(); page.wait_for_timeout(250)
+    r.check("5) 내역 수정 팝업 — 스크롤 맨 위에서 아래로 당기면 닫힘(pull-to-close)", page.locator("#txEditModal").count() == 0)
+
+    # ---------- 6) 은호·소이 정산 완료 체크박스 ----------
+    page.locator(f'.book-chip[data-book="{BOOK_EUNHO}"]').click(); page.wait_for_timeout(180)
+    page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(180)
+    r.check("6) 은호 가계부 — 내역 카드에 정산 완료 체크박스 표시", page.locator("#dayPanel .tx-item").count() >= 2 and page.locator("#dayPanel .settle-check").count() == page.locator("#dayPanel .tx-item").count(), f"items={page.locator('#dayPanel .tx-item').count()} checks={page.locator('#dayPanel .settle-check').count()}")
+    r.check("6) 은호 12/6에 수정 저장한 내역(현대체크·15,500원) 표시", "현대체크" in page.inner_text("#dayPanel") and "15,500원" in page.inner_text("#dayPanel"))
+    first_sc = page.locator("#dayPanel .settle-check").first
+    s_id = first_sc.get_attribute("data-id")
+    init_status = "settled" if first_sc.get_attribute("aria-checked") == "true" else "none"
+    first_sc.click(); page.wait_for_timeout(220)
+    st_after = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? [t.settlementStatus, t.settledDate || '', !!t.instant] : null; }""", s_id)
+    r.check("6) 정산 체크 원터치 토글 → settled + settledDate 저장 · 체크 표시", bool(st_after) and st_after[0] == "settled" and st_after[1] != "" and st_after[2] is True and page.locator(f'#dayPanel .settle-check[data-id="{s_id}"]').get_attribute("aria-checked") == "true", str(st_after))
+    page.locator(f'#dayPanel .settle-check[data-id="{s_id}"]').click(); page.wait_for_timeout(220)
+    st_after2 = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? [t.settlementStatus, t.settledDate || ''] : null; }""", s_id)
+    r.check("6) 정산 체크 해제 → unsettled로 원복", bool(st_after2) and st_after2[0] == "unsettled" and page.locator(f'#dayPanel .settle-check[data-id="{s_id}"]').get_attribute("aria-checked") == "false", str(st_after2))
+    page.locator(f'.book-chip[data-book="{BOOK_SOI}"]').click(); page.wait_for_timeout(180)
+    soi_day = page.evaluate("() => { const c = Array.from(document.querySelectorAll('.cal-cell:not(.out)')).find(x => x.dataset.income !== '0' || x.dataset.expense !== '0'); return c ? c.dataset.date : null; }")
+    if soi_day:
+        page.click(f'.cal-cell[data-date="{soi_day}"]'); page.wait_for_timeout(160)
+    r.check("6) 소이 가계부에도 정산 완료 체크박스 표시", bool(soi_day) and page.locator("#dayPanel .tx-item").count() >= 1 and page.locator("#dayPanel .settle-check").count() == page.locator("#dayPanel .tx-item").count(), f"day={soi_day} items={page.locator('#dayPanel .tx-item').count()}")
+    page.locator(f'.book-chip[data-book="{BOOK_SOEUN}"]').click(); page.wait_for_timeout(180)
+    page.click('.cal-cell[data-date="2026-12-05"]'); page.wait_for_timeout(160)
+    r.check("6) 소은가게부(공용)에는 정산 체크박스 미표시", page.locator("#dayPanel .tx-item").count() >= 1 and page.locator("#dayPanel .settle-check").count() == 0)
+
+    # ---------- 7) + 신규 내역 모달에서도 2단 픽커 사용 ----------
+    open_entry(page, desktop=not mobile)
+    r.check("7) + 신규 내역 — 분류/카드 입력칸이 픽커 필드로 구성", page.locator('#txEntryForm .tx-pick-field[data-picker="category"]').count() == 1 and page.locator('#txEntryForm .tx-card-combo input[name="cardName"]').count() == 1 and page.evaluate("() => { const s = document.querySelector('#txEntryForm select[name=\"categoryId\"]'); return !!s && (s.getBoundingClientRect().width <= 2 || parseFloat(getComputedStyle(s).opacity) === 0); }"))
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(180)
+    egroups = page.eval_on_selector_all("#txPickerModal .picker-group-btn", "els => els.map(e => e.textContent.trim())")
+    r.check("7) + 신규 내역 분류 픽커 — 즐겨찾기 + 동적 그룹", egroups[0].endswith("즐겨찾기") and "식비" in egroups, str(egroups))
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(110)
+    page.locator('#txPickerModal .pick-card', has_text="장보기").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(150)
+    r.check("7) + 신규 내역 분류 선택 완료 → 반영", "식비 · 마트·장보기" in page.inner_text('#txEntryForm .tx-pick-label') and page.input_value('#txEntryForm select[name="categoryId"]') != "")
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(180)
+    page.locator('#txPickerModal .picker-group-btn', has_text="은호").first.click(); page.wait_for_timeout(110)
+    page.locator('#txPickerModal .pick-card', has_text="은호네이버").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(150)
+    r.check("7) + 신규 내역 카드 선택 완료 → 반영", page.input_value('#txEntryForm input[name="cardName"]') == "은호네이버" and page.input_value('#txEntryForm select[name="cardId"]') == "cd_3")
+    close_entry(page)
+    r.check("7) + 신규 내역 닫기 → 모달 닫힘", page.locator("#modalRoot .modal").count() == 0, page.locator("#modalRoot").inner_text()[:80])
+
+    # ---------- 1-b) 스와이프 삭제 실제 실행(은호 12/6 2건 → 1건) ----------
+    page.locator(f'.book-chip[data-book="{BOOK_EUNHO}"]').click(); page.wait_for_timeout(180)
+    page.click('.cal-cell[data-date="2026-12-06"]'); page.wait_for_timeout(180)
+    r.check("1) 스와이프 삭제 전 — 12/6 목록 표시(모달 없음)", page.locator("#modalRoot .modal").count() == 0 and page.locator("#dayPanel .tx-swipe").count() >= 2, f"modal={page.locator('#modalRoot .modal').count()} rows={page.locator('#dayPanel .tx-swipe').count()}")
+    cnt_before_del = page.locator("#dayPanel .tx-item").count()
+    sw2 = page.locator("#dayPanel .tx-swipe").first
+    b2 = sw2.bounding_box()
+    sx2 = b2["x"] + b2["width"] * 0.62
+    page.mouse.move(sx2, b2["y"] + b2["height"] / 2)
+    page.mouse.down()
+    for i in range(1, 9):
+        page.mouse.move(sx2 - i * 12, b2["y"] + b2["height"] / 2)
+    page.mouse.up(); page.wait_for_timeout(220)
+    sw2.locator(".tx-swipe-del").click(); page.wait_for_timeout(160)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(280)
+    r.check("1) 스와이프 삭제 확인 → 내역 삭제·토스트·가로 넘침 0", cnt_before_del >= 2 and page.locator("#dayPanel .tx-item").count() == cnt_before_del - 1 and "삭제했습니다" in page.inner_text("#toastRoot") and r.overflow(page) <= 0, f"{cnt_before_del} → {page.locator('#dayPanel .tx-item').count()}")
+
+    r.check(f"ui7 {name} 전체 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -1923,6 +2209,8 @@ def main() -> int:
         runners = []
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_demo_viewport(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_ui7(browser, name, w, h))
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
         runners.extend(run_ios_ptr(browser))
