@@ -3,8 +3,8 @@
  * -----------------------------------------------------------------------------
  * - 데모 모드: 모든 데이터를 localStorage 에 저장 (Supabase DB에는 아무것도 쓰지 않음)
  * - Supabase 모드: Auth 이메일+비밀번호 로그인 후 ledger_* 테이블을 REST 로 읽고 쓰며,
- *   탭 복귀/포커스 즉시 동기화 + 10초 폴링, 토큰 자동 갱신, Excel 가져오기/되돌리기까지
- *   실제 DB에 반영한다.
+ *   Realtime(postgres_changes) 실시간 구독 + 탭 복귀/포커스 즉시 동기화 + 30초 백업 폴링,
+ *   토큰 자동 갱신, Excel 가져오기/되돌리기까지 실제 DB에 반영한다.
  * - 외부 차트 라이브러리 없이 SVG/CSS 로 차트를 그린다. Excel 입출력은 인라인 SheetJS 사용.
  * ============================================================================= */
 (function () {
@@ -824,6 +824,25 @@
   // 2-B. Supabase REST 연동 — ledger_* 12종 CRUD · 토큰 자동 갱신 · 동기화
   // ===========================================================================
   var SYNC_STATE = { inFlight: false, dirty: false, pending: false, refreshing: false, timer: null, lastSyncAt: 0, loginNotice: '', listenersBound: false };
+  // ---- Supabase Realtime (postgres_changes) — 실시간 구독 + 30초 백업 폴링 ----
+  var SYNC_POLL_MS = 30000;              // 백업 폴링 주기(Realtime 미구독·끊김·놓친 이벤트 보완)
+  var REALTIME_DEBOUNCE_MS = 350;        // 연속 변경 이벤트를 묶어 재조회 1회로 합침
+  var REALTIME_HEARTBEAT_MS = 25000;     // Phoenix heartbeat 주기
+  var REALTIME_JOIN_TIMEOUT_MS = 10000;  // phx_join 응답 대기 한도
+  var REALTIME_RECONNECT_BASE_MS = 1000; // 재연결 지수 백오프 시작값
+  var REALTIME_RECONNECT_MAX_MS = 30000;
+  var REALTIME_TABLES = [
+    'ledger_settings', 'ledger_books', 'ledger_categories', 'ledger_assets', 'ledger_cards',
+    'ledger_recurring_rules', 'ledger_import_batches', 'ledger_transactions', 'ledger_budgets',
+    'ledger_sms_rules', 'ledger_todos', 'ledger_memos', 'ledger_members'
+  ];
+  var REALTIME = {
+    channel: 'couple-household-sync', ws: null, joined: false, status: 'idle',
+    refSeq: 0, joinRef: null, joinTimer: null,
+    heartbeatTimer: null, heartbeatPendingRef: null,
+    reconnectTimer: null, reconnectAttempt: 0,
+    debounceTimer: null, events: 0, lastEventAt: 0, generation: 0
+  };
   var lastSynced = null;          // 마지막으로 DB와 일치한다고 확인된 스냅샷
   var txExtraColsEnabled = true;  // 확장 컬럼(할부·보조통화·등록자) 지원 여부 (없으면 자동 감지해 제외)
   var settingsExtraEnabled = true; // ledger_settings.extra 컬럼 지원 여부 (v1 DB면 localStorage fallback 사용)
@@ -932,6 +951,8 @@
       obtainedAt: new Date().toISOString()
     };
     saveSession(session);
+    // 토큰이 갱신되면 열려 있는 Realtime 채널에도 새 access_token 을 알려 준다
+    try { realtimeSyncAccessToken(); } catch (e) { /* ignore */ }
   }
 
   var refreshPromise = null;
@@ -1293,13 +1314,218 @@
     setTimeout(function () { refreshFromSupabase({ reason: 'deferred' }); }, 60);
   }
 
+  // ---- Supabase Realtime(postgres_changes) WebSocket 클라이언트 ----
+  // 별도 라이브러리 없이 Phoenix 프로토콜(vsn=1.0.0)을 직접 사용한다.
+  //  * realtime:<channel> 토픽에 phx_join (config.postgres_changes: ledger_* 13종)
+  //  * postgres_changes 이벤트가 오면 350ms debounce 로 refreshFromSupabase({ reason: 'realtime', silent: true })
+  //  * 25초 heartbeat · phx_error/onclose 시 지수 백오프 재연결 · 로그아웃/세션만료 시 phx_leave + close
+  function realtimeTopic() { return 'realtime:' + REALTIME.channel; }
+  function realtimeNextRef() { REALTIME.refSeq += 1; return String(REALTIME.refSeq); }
+  function realtimeSend(obj) {
+    try {
+      if (REALTIME.ws && REALTIME.ws.readyState === 1) { REALTIME.ws.send(JSON.stringify(obj)); return true; }
+    } catch (e) { /* ignore */ }
+    return false;
+  }
+  function realtimeWsUrl() {
+    var cfg = supaCfg();
+    var base = String(cfg.url || '').replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:').replace(/\/+$/, '');
+    return base + '/realtime/v1/websocket?apikey=' + encodeURIComponent(cfg.key) + '&vsn=1.0.0';
+  }
+  function realtimeClearJoinTimer() {
+    if (REALTIME.joinTimer) { clearTimeout(REALTIME.joinTimer); REALTIME.joinTimer = null; }
+  }
+  function realtimeStopHeartbeat() {
+    if (REALTIME.heartbeatTimer) { clearInterval(REALTIME.heartbeatTimer); REALTIME.heartbeatTimer = null; }
+    REALTIME.heartbeatPendingRef = null;
+  }
+  function realtimeStartHeartbeat() {
+    realtimeStopHeartbeat();
+    REALTIME.heartbeatTimer = setInterval(function () {
+      if (!REALTIME.ws || REALTIME.ws.readyState !== 1) return;
+      if (REALTIME.heartbeatPendingRef) {
+        // 직전 heartbeat 응답이 없으면 끊긴 연결로 보고 닫는다(onclose → 재연결)
+        try { REALTIME.ws.close(); } catch (e) { /* ignore */ }
+        return;
+      }
+      var ref = realtimeNextRef();
+      REALTIME.heartbeatPendingRef = ref;
+      realtimeSend({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: ref });
+    }, REALTIME_HEARTBEAT_MS);
+  }
+  function realtimeJoin(ws) {
+    if (!ws || ws.readyState !== 1 || !isSupabaseSession()) return;
+    var ref = realtimeNextRef();
+    REALTIME.joinRef = ref;
+    var changes = REALTIME_TABLES.map(function (t) { return { event: '*', schema: 'public', table: t }; });
+    realtimeSend({
+      topic: realtimeTopic(), event: 'phx_join',
+      payload: {
+        config: { broadcast: { ack: false, self: false }, presence: { key: '' }, postgres_changes: changes, private: false },
+        access_token: session && session.accessToken ? session.accessToken : undefined
+      },
+      ref: ref, join_ref: ref
+    });
+    realtimeClearJoinTimer();
+    REALTIME.joinTimer = setTimeout(function () {
+      REALTIME.joinTimer = null;
+      if (REALTIME.ws === ws && !REALTIME.joined) { try { ws.close(); } catch (e) { /* ignore */ } }
+    }, REALTIME_JOIN_TIMEOUT_MS);
+  }
+  function realtimeSyncAccessToken() {
+    if (!isSupabaseSession() || !REALTIME.ws || REALTIME.ws.readyState !== 1 || !REALTIME.joinRef) return;
+    realtimeSend({
+      topic: realtimeTopic(), event: 'access_token',
+      payload: { access_token: session.accessToken }, ref: realtimeNextRef(), join_ref: REALTIME.joinRef
+    });
+  }
+  function realtimeChangeTable(msg) {
+    var p = msg && msg.payload;
+    var d = (p && p.data) || p || {};
+    var inner = (d && d.data) || {};
+    var table = String(d.table || inner.table || '').replace(/^public\./, '');
+    var schema = d.schema || inner.schema || 'public';
+    if (!table) {
+      var m = /^realtime:public[.:]([a-z_]+)$/.exec(String((msg && msg.topic) || ''));
+      if (m) { table = m[1]; schema = 'public'; }
+    }
+    if (!table || (schema && schema !== 'public')) return '';
+    return REALTIME_TABLES.indexOf(table) >= 0 ? table : '';
+  }
+  function realtimeScheduleRefresh() {
+    REALTIME.events += 1;
+    REALTIME.lastEventAt = Date.now();
+    if (REALTIME.debounceTimer) clearTimeout(REALTIME.debounceTimer);
+    REALTIME.debounceTimer = setTimeout(function () {
+      REALTIME.debounceTimer = null;
+      if (ui.screen !== 'app' || !isSupabaseSession()) return;
+      refreshFromSupabase({ reason: 'realtime', silent: true });
+    }, REALTIME_DEBOUNCE_MS);
+  }
+  function realtimeHandleMessage(ws, raw) {
+    if (ws !== REALTIME.ws) return;
+    var msg = null;
+    try { msg = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return; }
+    if (!msg || typeof msg !== 'object') return;
+    var ev = String(msg.event || '');
+    if (ev === 'phx_reply' && REALTIME.heartbeatPendingRef && String(msg.ref) === String(REALTIME.heartbeatPendingRef)) {
+      REALTIME.heartbeatPendingRef = null;
+      return;
+    }
+    if (ev === 'phx_reply' && REALTIME.joinRef && String(msg.ref) === String(REALTIME.joinRef)) {
+      var status = msg.payload && msg.payload.status;
+      if (status === 'ok') {
+        REALTIME.joined = true; REALTIME.status = 'joined'; REALTIME.reconnectAttempt = 0;
+        realtimeClearJoinTimer();
+      } else {
+        // 구독 거부(예: supabase_realtime publication 미설정) → 30초 백업 폴링으로 폴백, 백오프 재시도
+        REALTIME.joined = false; REALTIME.status = 'error';
+        try { ws.close(); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+    if (ev === 'postgres_changes') {
+      if (realtimeChangeTable(msg)) realtimeScheduleRefresh();
+      return;
+    }
+    if (ev === 'phx_error' || ev === 'phx_close') {
+      if (msg.topic === 'phoenix') return;
+      REALTIME.joined = false;
+      try { ws.close(); } catch (e) { /* ignore */ }
+    }
+  }
+  function realtimeScheduleReconnect() {
+    if (!isSupabaseSession() || ui.screen !== 'app') return;
+    if (REALTIME.reconnectTimer) return;
+    var attempt = REALTIME.reconnectAttempt++;
+    var delay = Math.min(REALTIME_RECONNECT_MAX_MS, REALTIME_RECONNECT_BASE_MS * Math.pow(2, attempt));
+    REALTIME.reconnectTimer = setTimeout(function () {
+      REALTIME.reconnectTimer = null;
+      if (!isSupabaseSession() || ui.screen !== 'app') return;
+      if (document.visibilityState === 'hidden') return; // 복귀(visibilitychange) 시 재연결
+      startRealtime();
+    }, delay);
+  }
+  function realtimeHandleClose(ws) {
+    if (ws !== REALTIME.ws) return;
+    REALTIME.ws = null;
+    REALTIME.joined = false;
+    REALTIME.joinRef = null;
+    realtimeClearJoinTimer();
+    realtimeStopHeartbeat();
+    if (!isSupabaseSession() || ui.screen !== 'app') { REALTIME.status = 'idle'; return; }
+    REALTIME.status = 'reconnecting';
+    realtimeScheduleReconnect();
+  }
+  function startRealtime() {
+    if (!isSupabaseSession() || typeof WebSocket === 'undefined') return;
+    // 중복 구독 방지: 연결 중이거나 열린 소켓이 있으면 새로 만들지 않는다
+    if (REALTIME.ws && (REALTIME.ws.readyState === 0 || REALTIME.ws.readyState === 1)) {
+      if (REALTIME.ws.readyState === 1 && !REALTIME.joined && !REALTIME.joinRef) realtimeJoin(REALTIME.ws);
+      return;
+    }
+    if (REALTIME.reconnectTimer) { clearTimeout(REALTIME.reconnectTimer); REALTIME.reconnectTimer = null; }
+    var gen = ++REALTIME.generation;
+    var ws;
+    try { ws = new WebSocket(realtimeWsUrl()); }
+    catch (e) { REALTIME.status = 'error'; realtimeScheduleReconnect(); return; }
+    REALTIME.ws = ws;
+    REALTIME.joined = false;
+    REALTIME.joinRef = null;
+    REALTIME.status = 'connecting';
+    ws.onopen = function () {
+      if (gen !== REALTIME.generation) return;
+      realtimeJoin(ws);
+      realtimeStartHeartbeat();
+    };
+    ws.onmessage = function (ev) {
+      if (gen !== REALTIME.generation) return;
+      realtimeHandleMessage(ws, ev && ev.data);
+    };
+    ws.onerror = function () { /* onclose 가 정리·재연결을 맡는다 */ };
+    ws.onclose = function () {
+      if (gen !== REALTIME.generation) return;
+      realtimeHandleClose(ws);
+    };
+  }
+  function stopRealtime() {
+    REALTIME.generation += 1;
+    if (REALTIME.debounceTimer) { clearTimeout(REALTIME.debounceTimer); REALTIME.debounceTimer = null; }
+    if (REALTIME.reconnectTimer) { clearTimeout(REALTIME.reconnectTimer); REALTIME.reconnectTimer = null; }
+    realtimeClearJoinTimer();
+    realtimeStopHeartbeat();
+    var ws = REALTIME.ws;
+    var joinRef = REALTIME.joinRef;
+    REALTIME.ws = null;
+    REALTIME.joined = false;
+    REALTIME.joinRef = null;
+    REALTIME.reconnectAttempt = 0;
+    REALTIME.status = 'idle';
+    if (ws) {
+      try {
+        if (ws.readyState === 1 && joinRef) {
+          ws.send(JSON.stringify({ topic: realtimeTopic(), event: 'phx_leave', payload: {}, ref: realtimeNextRef(), join_ref: joinRef }));
+        }
+      } catch (e) { /* ignore */ }
+      ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null;
+      try { ws.close(); } catch (e) { /* ignore */ }
+    }
+  }
+
   function stopSyncTimers() {
     if (SYNC_STATE.timer) { clearInterval(SYNC_STATE.timer); SYNC_STATE.timer = null; }
+    stopRealtime();
   }
   var lastFocusSync = 0;
   function triggerImmediateSync(force) {
     if (ui.screen !== 'app' || !isSupabaseSession()) return;
     if (document.visibilityState === 'hidden') return;
+    // iOS Safari 백그라운드 복귀 등으로 끊긴 Realtime 연결은 즉시 복구한다
+    if (!REALTIME.ws || (REALTIME.ws.readyState !== 0 && REALTIME.ws.readyState !== 1)) {
+      if (REALTIME.reconnectTimer) { clearTimeout(REALTIME.reconnectTimer); REALTIME.reconnectTimer = null; }
+      REALTIME.reconnectAttempt = 0;
+      startRealtime();
+    }
     var now = Date.now();
     if (!force && now - lastFocusSync < 400) return;
     lastFocusSync = now;
@@ -1308,11 +1534,12 @@
   function startSyncTimers() {
     stopSyncTimers();
     if (!isSupabaseSession()) return;
+    // 30초 백업 폴링 — Realtime 이벤트를 놓쳤거나 구독이 끊긴 경우를 보완한다
     SYNC_STATE.timer = setInterval(function () {
       if (ui.screen !== 'app' || !isSupabaseSession()) return;
       if (document.visibilityState === 'hidden') return;
       refreshFromSupabase({ reason: 'poll', silent: true });
-    }, 10000);
+    }, SYNC_POLL_MS);
     if (!SYNC_STATE.listenersBound) {
       SYNC_STATE.listenersBound = true;
       document.addEventListener('visibilitychange', function () {
@@ -1321,6 +1548,7 @@
       window.addEventListener('focus', function () { triggerImmediateSync(false); });
       window.addEventListener('online', function () { triggerImmediateSync(false); });
     }
+    startRealtime();
   }
 
   // ---- iOS 전용 당겨서 새로고침(Pull-to-refresh) ---------------------------------
@@ -1674,14 +1902,30 @@
   // ===========================================================================
   // 4. 토스트 · 모달
   // ===========================================================================
+  // 토스트는 최대 2개만 유지하고, 같은 문구는 새 토스트로 교체한다(무한 누적·중복 방지)
+  var TOAST_MAX = 2;
+  var TOAST_DURATION_MS = 2800;
   function toast(msg, type) {
     var root = byId('toastRoot');
     if (!root) return;
+    var text = String(msg == null ? '' : msg);
+    Array.prototype.slice.call(root.children).forEach(function (el) {
+      if (el.textContent === text) {
+        if (el._toastTimer) clearTimeout(el._toastTimer);
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }
+    });
+    while (root.children.length >= TOAST_MAX) {
+      var first = root.firstElementChild;
+      if (!first) break;
+      if (first._toastTimer) clearTimeout(first._toastTimer);
+      root.removeChild(first);
+    }
     var d = document.createElement('div');
     d.className = 'toast' + (type ? ' ' + type : '');
-    d.textContent = msg;
+    d.textContent = text;
     root.appendChild(d);
-    setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 2800);
+    d._toastTimer = setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, TOAST_DURATION_MS);
   }
   function openModal(html) {
     txPicker = null;
@@ -1775,7 +2019,7 @@
           '<div class="row wrap" style="justify-content:center"><button type="button" class="btn sm" data-action="magic-link">매직링크 보내기</button></div>' +
           '<p class="note" style="line-height:1.55">💡 평소에는 <b>이메일 + 비밀번호 로그인</b>을 사용하세요. 매직링크·이메일 인증은 Supabase 무료 플랜의 기본 메일 발송 한도 때문에 <b>email rate limit exceeded</b> 오류가 날 수 있습니다.</p>' +
         '</form>' +
-        '<p class="note mt12">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, 탭 복귀·포커스 시 즉시 + 10초마다 자동 동기화됩니다.</p>';
+        '<p class="note mt12">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, Realtime 실시간 반영 + 탭 복귀·포커스 시 즉시 동기화 + 30초 백업 동기화로 최신 상태를 유지합니다.</p>';
     }
     root.innerHTML =
       '<div class="login-wrap"><div class="login-card">' +
@@ -3727,7 +3971,7 @@
         '<button type="button" class="btn sm" data-action="logout">로그아웃</button>' +
       '</div>' +
       '<p class="note mt8">' + (supa
-        ? '이 화면의 데이터는 Supabase(PostgreSQL + RLS)의 ledger_* 테이블과 1:1로 동기화됩니다. 다른 기기에서 바꾼 내용은 탭 복귀·포커스 시 즉시, 그 외에는 10초마다 반영됩니다. 저장소에는 공개 publishable 키만 쓰며 service_role 키는 쓰지 않습니다.'
+        ? '이 화면의 데이터는 Supabase(PostgreSQL + RLS)의 ledger_* 테이블과 1:1로 동기화됩니다. 다른 기기에서 바꾼 내용은 Realtime 으로 즉시 반영되고, 탭 복귀·포커스 시 즉시 재조회 + 30초 백업 폴링으로 보완합니다. 저장소에는 공개 publishable 키만 쓰며 service_role 키는 쓰지 않습니다.'
         : '데모 모드 데이터는 이 브라우저의 localStorage 샌드박스에만 저장되며 실제 Supabase DB와는 완전히 분리되어 있습니다.') +
       '</p>' +
     '</div>';
@@ -8395,7 +8639,6 @@
       if (Math.abs(cs.dx) >= 48 && Math.abs(cs.dx) > Math.abs(cs.dy) * 1.4) {
         if (cs.dx > 0) setMonth(addMonths(ui.month, -1));
         else setMonth(addMonths(ui.month, 1));
-        toast(cs.dx > 0 ? '이전 달로 이동했습니다' : '다음 달로 이동했습니다', 'ok');
       }
     }
     document.addEventListener('pointerup', finishCalSwipe);

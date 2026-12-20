@@ -15,7 +15,9 @@
      - 모든 화면 · CRUD · 카드 정산판 · 통계 · 문자 테스터 · Excel 가져오기
   3) Supabase 모드(전부 브라우저 네트워크 mock — 운영 DB 쓰기 0회):
      로그인 → ledger_* 13종 GET → 실제 CRUD(INSERT/UPDATE/DELETE) · 토큰 자동 갱신(사전/401 재시도) ·
-     갱신 실패 로그아웃 · focus/visibility 즉시 동기화 · 모달 중 덮어쓰기 보류 · 10초 폴링 ·
+     갱신 실패 로그아웃 · focus/visibility 즉시 동기화 · 모달 중 덮어쓰기 보류 ·
+     Supabase Realtime(postgres_changes) WebSocket mock 구독·350ms debounce·입력 중 지연·재연결·중복 구독 방지·
+     로그아웃/세션만료 시 phx_leave 정리 · 30초 백업 폴링 ·
      현재 탭/가계부/선택 날짜/검색어 유지 · Excel 가져오기(배치+청크 INSERT) · 되돌리기(import_batch_id 삭제)
   4) iOS 전용 당겨서 새로고침(PTR): iOS 에서만 동작 · 모달 열림/스크롤 최상단 아님 차단 ·
      새로고침 후 상태 유지 · 안드로이드/데스크탑에서는 미동작
@@ -478,6 +480,136 @@ class MockSupabase:
                 return js(204, None)
             return js(405, {"message": "method not allowed"})
         return js(404, {"message": "not found"})
+
+
+# =============================================================================
+# Supabase Realtime WebSocket mock (브라우저 안에서만 동작 — 실제 wss 연결 없음)
+#   window.__rtSockets : 생성된 소켓 기록 [{url, sent, closed, readyState, topic, ...}]
+#   window.__rtEmit(table, type) : postgres_changes 이벤트 수신 시뮬레이션
+#   window.__rtDrop() : 서버가 연결을 끊은 상황(onclose) 시뮬레이션
+#   window.__intervals / __runInterval(ms) : setInterval 등록 주기 기록·수동 실행(30초 백업 폴링 검증)
+# =============================================================================
+WS_MOCK_JS = r"""
+(function () {
+  if (window.__rtMockInstalled) return;
+  window.__rtMockInstalled = true;
+  // setInterval 래퍼: 등록된 주기와 콜백을 기록한다(실행은 원래 타이머가 그대로 수행)
+  var _si = window.setInterval.bind(window);
+  var _ci = window.clearInterval.bind(window);
+  window.__intervals = [];
+  window.setInterval = function (fn, ms) {
+    var id = _si(fn, ms);
+    window.__intervals.push({ id: id, ms: ms, fn: fn });
+    return id;
+  };
+  window.clearInterval = function (id) {
+    window.__intervals = window.__intervals.filter(function (x) { return x.id !== id; });
+    return _ci(id);
+  };
+  window.__runInterval = function (ms) {
+    var hit = window.__intervals.filter(function (x) { return x.ms === ms; });
+    hit.forEach(function (x) { try { x.fn(); } catch (e) { if (window.console) console.error(e); } });
+    return hit.length;
+  };
+
+  window.__rtSockets = [];
+  window.__rtJoinStatus = 'ok';
+  function MockRealtimeSocket(url) {
+    this.url = String(url);
+    this.readyState = 0;
+    this.sent = [];
+    this.closed = false;
+    this.topic = null;
+    this.joinRef = null;
+    this.postgresChanges = null;
+    this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
+    window.__rtSockets.push(this);
+    var self = this;
+    setTimeout(function () {
+      if (self.readyState !== 0) return;
+      self.readyState = 1;
+      if (typeof self.onopen === 'function') self.onopen({ type: 'open' });
+    }, 0);
+  }
+  MockRealtimeSocket.prototype.send = function (data) {
+    var msg = null;
+    try { msg = typeof data === 'string' ? JSON.parse(data) : data; } catch (e) { msg = data; }
+    this.sent.push(msg);
+    if (!msg || typeof msg !== 'object') return;
+    var self = this;
+    if (msg.event === 'phx_join') {
+      this.topic = msg.topic;
+      this.joinRef = msg.ref;
+      this.postgresChanges = ((msg.payload || {}).config || {}).postgres_changes || [];
+      var status = window.__rtJoinStatus || 'ok';
+      setTimeout(function () {
+        self._recv({
+          topic: msg.topic, event: 'phx_reply', ref: msg.ref,
+          payload: status === 'ok'
+            ? { status: 'ok', response: { postgres_changes: self.postgresChanges.map(function (c, i) { return { id: i + 1, event: c.event, schema: c.schema, table: c.table }; }) } }
+            : { status: 'error', response: { reason: 'mock join error' } }
+        });
+      }, 0);
+    } else if (msg.event === 'heartbeat') {
+      this._recv({ topic: 'phoenix', event: 'phx_reply', ref: msg.ref, payload: { status: 'ok', response: {} } });
+    } else if (msg.event === 'access_token' || msg.event === 'phx_leave') {
+      this._recv({ topic: msg.topic, event: 'phx_reply', ref: msg.ref, payload: { status: 'ok', response: {} } });
+    }
+  };
+  MockRealtimeSocket.prototype._recv = function (obj) {
+    if (this.readyState !== 1) return;
+    if (typeof this.onmessage === 'function') this.onmessage({ type: 'message', data: JSON.stringify(obj) });
+  };
+  MockRealtimeSocket.prototype.close = function (code) {
+    if (this.readyState === 3) return;
+    this.closed = true;
+    this.readyState = 3;
+    var self = this;
+    setTimeout(function () {
+      if (typeof self.onclose === 'function') self.onclose({ type: 'close', code: code || 1000 });
+    }, 0);
+  };
+  MockRealtimeSocket.prototype.addEventListener = function (type, fn) {
+    var prop = 'on' + type;
+    var prev = this[prop];
+    this[prop] = function (ev) { if (typeof prev === 'function') prev(ev); fn(ev); };
+  };
+  window.WebSocket = MockRealtimeSocket;
+  window.__rtOpenSockets = function () {
+    return window.__rtSockets.filter(function (s) { return !s.closed && s.readyState === 1; });
+  };
+  window.__rtLatest = function () {
+    var open = window.__rtOpenSockets();
+    return open.length ? open[open.length - 1] : null;
+  };
+  window.__rtEmit = function (table, type, schema) {
+    var s = window.__rtLatest();
+    if (!s) return false;
+    s._recv({
+      topic: s.topic || ('realtime:public:' + table), event: 'postgres_changes', ref: null,
+      payload: { ids: [1], data: { schema: schema || 'public', table: table, type: type || 'UPDATE', commit_timestamp: new Date().toISOString(), record: {}, old_record: {}, errors: null } }
+    });
+    return true;
+  };
+  window.__rtDrop = function () {
+    var s = window.__rtLatest();
+    if (!s) return false;
+    s.close(1006);
+    return true;
+  };
+})();
+"""
+
+WANT_RT_TABLES = [
+    "ledger_assets", "ledger_books", "ledger_budgets", "ledger_cards", "ledger_categories",
+    "ledger_import_batches", "ledger_members", "ledger_memos", "ledger_recurring_rules",
+    "ledger_settings", "ledger_sms_rules", "ledger_todos", "ledger_transactions",
+]
+
+
+def install_ws_mock(ctx):
+    """Supabase mock 컨텍스트에서 실제 wss 연결 대신 Realtime WebSocket mock 을 설치한다."""
+    ctx.add_init_script(WS_MOCK_JS)
 
 
 # =============================================================================
@@ -1584,6 +1716,7 @@ def run_supabase_mock(browser):
     mock = MockSupabase()
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
     ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
     page = ctx.new_page()
     r.attach(page, "supabase-mock")
     page.goto(URL, wait_until="load")
@@ -1624,6 +1757,27 @@ def run_supabase_mock(browser):
     r.check("Supabase 로그인 시 데모 localStorage 저장소를 쓰지 않음", page.evaluate("() => localStorage.getItem('couple-ledger-demo-v1')") is None)
     sess = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1') || '{}')")
     r.check("세션에 access/refresh 토큰 저장(이메일 포함)", sess.get("mode") == "supabase" and sess.get("accessToken") == "AT-1" and sess.get("refreshToken") == "RT-1" and sess.get("email") == "soi@example.test")
+
+    # --- Supabase Realtime(postgres_changes) 구독 ---
+    page.wait_for_function("() => (window.__rtSockets || []).some(s => s.sent.some(m => m && m.event === 'phx_join'))", timeout=6000)
+    page.wait_for_timeout(200)
+    rt0 = page.evaluate("""() => {
+      const ss = window.__rtSockets || [];
+      const s = ss[0];
+      return { n: ss.length, url: s.url, sent: s.sent, closed: s.closed, readyState: s.readyState, open: (window.__rtOpenSockets() || []).length };
+    }""")
+    join0 = next((m for m in rt0["sent"] if m.get("event") == "phx_join"), {})
+    pc0 = ((join0.get("payload") or {}).get("config") or {}).get("postgres_changes") or []
+    pc_tables = sorted(c.get("table") for c in pc0)
+    r.check("Realtime: WebSocket 연결 URL(wss · /realtime/v1/websocket?apikey · vsn=1.0.0 · URL에 토큰 미노출)",
+            rt0["url"].startswith("wss://tyhbefdpywddqjhoaxvp.supabase.co/realtime/v1/websocket?") and ("apikey=" + SUPA_KEY) in rt0["url"] and "vsn=1.0.0" in rt0["url"] and "AT-1" not in rt0["url"], rt0["url"])
+    r.check("Realtime: phx_join config.postgres_changes — 동기화 ledger_* 13종(event '*', schema public)",
+            join0.get("event") == "phx_join" and join0.get("topic") == "realtime:couple-household-sync"
+            and len(pc0) == 13 and all(c.get("event") == "*" and c.get("schema") == "public" for c in pc0)
+            and pc_tables == WANT_RT_TABLES, str(pc_tables))
+    r.check("Realtime: phx_join payload.access_token = 로그인 access token", (join0.get("payload") or {}).get("access_token") == "AT-1")
+    r.check("Realtime: phx_reply(ok) 수신 → 구독 완료 · 소켓 1개 · phx_join 1회(중복 구독 없음)",
+            rt0["n"] == 1 and rt0["open"] == 1 and rt0["readyState"] == 1 and rt0["closed"] is False and len([m for m in rt0["sent"] if m.get("event") == "phx_join"]) == 1, str({k: rt0[k] for k in ("n", "open", "readyState", "closed")}))
 
     # DB 데이터 표시
     opts = page.eval_on_selector_all("#bookSelect option", "els => els.map(e => e.textContent.trim())")
@@ -1979,6 +2133,9 @@ def run_supabase_mock(browser):
     after_todo = mock.rest("ledger_todos", "POST")[-1]
     r.check("재발급 토큰(Bearer AT-2)으로 원래 요청 재시도 성공", after_todo["headers"].get("authorization") == "Bearer AT-2" and any(t.get("title") == "토큰갱신테스트" for t in mock.rows["ledger_todos"]))
     r.check("갱신된 토큰 세션에 저장(AT-2/RT-2)", page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-session-v1')||'{}'); return s.accessToken + '/' + s.refreshToken; }") == "AT-2/RT-2")
+    rt_tok = page.evaluate("() => { const ss = window.__rtOpenSockets(); const s = ss[0]; return s ? { events: s.sent.filter(m => m && m.event === 'access_token').map(m => m.payload && m.payload.access_token), joins: s.sent.filter(m => m && m.event === 'phx_join').length } : null; }")
+    r.check("토큰 갱신 시 Realtime 채널에도 새 access_token 전송(AT-2) · phx_join 재구독 없음",
+            bool(rt_tok) and "AT-2" in rt_tok["events"] and rt_tok["joins"] == 1, str(rt_tok))
 
     # --- 만료 임박 시 사전 refresh (재로딩 부팅) ---
     page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-session-v1')); s.expiresAt = Math.floor(Date.now()/1000) - 10; localStorage.setItem('couple-ledger-session-v1', JSON.stringify(s)); }")
@@ -2032,14 +2189,65 @@ def run_supabase_mock(browser):
     r.check("동기화 후 선택 날짜(2026-12-05) 유지 + 새 내역 반영", page.locator('.cal-cell.sel[data-date="2026-12-05"]').count() == 1 and "상태유지대상" in page.inner_text("#dayPanel"))
     page.click(".mn-label"); page.wait_for_timeout(200)
 
-    # --- 10초 백그라운드 폴링 ---
+    # --- Supabase Realtime: postgres_changes → 350ms debounce → 최신 DB 1회 재조회 ---
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+    mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=31415, merchant="리얼타임반영", category_id=mock.cat_food, asset_id=mock.asset_soi)
+    n_set_before = len(mock.rest("ledger_settings", "GET"))
+    n_tx_before = len(mock.rest("ledger_transactions", "GET"))
+    emitted = page.evaluate("""() => [
+      window.__rtEmit('ledger_transactions', 'INSERT'),
+      window.__rtEmit('ledger_transactions', 'UPDATE'),
+      window.__rtEmit('ledger_categories', 'UPDATE'),
+      window.__rtEmit('ledger_settings', 'UPDATE')
+    ]""")
+    page.wait_for_timeout(140)  # debounce(350ms) 대기 중 — 아직 재조회 없음
+    mid_set = len(mock.rest("ledger_settings", "GET")) - n_set_before
+    page.wait_for_timeout(300)  # debounce 경과 후 재조회 1회
+    page.wait_for_function("() => document.querySelector('#dayPanel') && document.querySelector('#dayPanel').innerText.includes('리얼타임반영')", timeout=5000)
+    page.wait_for_timeout(200)
+    r.check("Realtime: postgres_changes 연속 4건 수신 → 350ms debounce 로 묶어 1회만 재조회",
+            all(emitted) and mid_set == 0 and len(mock.rest("ledger_settings", "GET")) - n_set_before == 1 and len(mock.rest("ledger_transactions", "GET")) - n_tx_before == 1,
+            f"mid={mid_set}, settings_get={len(mock.rest('ledger_settings','GET')) - n_set_before}, tx_get={len(mock.rest('ledger_transactions','GET')) - n_tx_before}")
+    r.check("Realtime: 이벤트 후 최신 DB 재조회로 새 내역 반영", "리얼타임반영" in page.inner_text("#dayPanel"))
+
+    # --- Realtime 이벤트가 입력 중(isEditingNow) 오면 보류 → 모달 닫힘 후 반영 ---
+    open_entry(page, desktop=True)
+    mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=2718, merchant="입력중리얼타임", category_id=mock.cat_food, asset_id=mock.asset_soi)
+    n_set_before = len(mock.rest("ledger_settings", "GET"))
+    page.evaluate("() => window.__rtEmit('ledger_transactions', 'INSERT')")
+    page.wait_for_timeout(800)
+    held = len(mock.rest("ledger_settings", "GET")) == n_set_before and page.is_visible("#txEntry") and "입력중리얼타임" not in page.inner_text("#viewRoot")
+    r.check("Realtime: 모달 입력 중(isEditingNow) 이벤트는 지연(덮어쓰지 않음)", held, f"gets={len(mock.rest('ledger_settings','GET')) - n_set_before}")
+    close_entry(page)
+    page.wait_for_timeout(900)
+    r.check("Realtime: 모달 닫힘(flushPendingSync) 후 보류했던 변경 반영", "입력중리얼타임" in page.inner_text("#dayPanel"))
+
+    # --- 30초 백업 폴링 (Realtime 미구독·끊김 대비) ---
+    intervals = page.evaluate("() => window.__intervals.map(x => x.ms).sort((a, b) => a - b)")
+    r.check("백업 폴링: setInterval 30000ms 등록(10초 폴링 제거)", 30000 in intervals and 10000 not in intervals, str(intervals))
     mock.add_txn(book_id=BOOK_SOI, date=today, kind="expense", amount=2222, merchant="폴링확인", category_id=mock.cat_food, asset_id=mock.asset_soi)
-    try:
-        page.wait_for_function("() => document.querySelector('#dayPanel') && document.querySelector('#dayPanel').innerText.includes('폴링확인')", timeout=14000)
-        polled = True
-    except Exception:
-        polled = False
-    r.check("10초 백그라운드 폴링으로 새 내역 자동 반영", polled)
+    n_tx_before = len(mock.rest("ledger_transactions", "GET"))
+    ran = page.evaluate("() => window.__runInterval(30000)")
+    page.wait_for_function("() => document.querySelector('#dayPanel') && document.querySelector('#dayPanel').innerText.includes('폴링확인')", timeout=5000)
+    r.check("30초 백업 폴링 콜백 실행 → 최신 DB 재조회 + 새 내역 반영", ran >= 1 and len(mock.rest("ledger_transactions", "GET")) > n_tx_before, f"ran={ran}")
+
+    # --- Realtime 연결 끊김 → 지수 백오프 재연결 + 재구독 ---
+    n_sock_before = page.evaluate("() => window.__rtSockets.length")
+    page.evaluate("() => window.__rtDrop()")
+    page.wait_for_function("(n) => window.__rtSockets.length === n + 1 && window.__rtSockets[window.__rtSockets.length - 1].sent.some(m => m && m.event === 'phx_join')", arg=n_sock_before, timeout=5000)
+    page.wait_for_timeout(200)
+    r.check("Realtime: 연결 끊김(onclose) → 자동 재연결 + phx_join 재구독",
+            page.evaluate("() => { const ss = window.__rtSockets; const last = ss[ss.length - 1]; return ss.length >= 2 && ss[0].closed === true && !last.closed && last.readyState === 1 && last.sent.filter(m => m && m.event === 'phx_join').length === 1; }"),
+            str(page.evaluate("() => window.__rtSockets.map(s => ({closed: s.closed, events: s.sent.map(m => m && m.event)}))"))[:300])
+
+    # --- 중복 구독 방지: focus 반복에도 소켓·phx_join 1개 유지 ---
+    n_sock_before = page.evaluate("() => window.__rtSockets.length")
+    for _ in range(3):
+        page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+        page.wait_for_timeout(150)
+    page.wait_for_timeout(500)
+    r.check("Realtime: focus 반복에도 중복 구독 없음(소켓 수 유지 · 활성 소켓 1개 · phx_join 1회)",
+            page.evaluate("(n) => { const ss = window.__rtSockets; const open = window.__rtOpenSockets(); return ss.length === n && open.length === 1 && open[0].sent.filter(m => m && m.event === 'phx_join').length === 1; }", n_sock_before))
 
     # --- Excel 가져오기(실 DB mock): 배치 + 청크 INSERT + 중복 검사 + 되돌리기 ---
     page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(150)
@@ -2118,16 +2326,21 @@ def run_supabase_mock(browser):
     page.click('#viewRoot [data-action="import-rollback"]'); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
 
-    # --- 갱신 실패 → 로그아웃 및 로그인 화면 복귀 ---
+    # --- 갱신 실패 → 로그아웃 및 로그인 화면 복귀 (+ Realtime 채널 정리) ---
     page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(180)
+    n_sock_before_exp = page.evaluate("() => window.__rtSockets.length")
     mock.refresh_fails = True
     mock.next_rest_401 = True
     open_todo_form(page)
     page.fill('form[data-form="todo"] input[name="title"]', "세션만료테스트")
     page.click('form[data-form="todo"] button[type="submit"]')
     page.wait_for_selector("#loginRoot:not([hidden])", timeout=10000)
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(1400)  # 재연결 백오프(1초) 시간 이상 지켜도 새 소켓이 생기지 않아야 한다
     r.check("토큰 갱신 실패 → 세션 삭제 + 로그인 화면 복귀 + 안내", page.is_visible("#loginRoot") and page.is_hidden("#appRoot") and page.evaluate("() => localStorage.getItem('couple-ledger-session-v1')") is None and "세션" in page.inner_text("#loginRoot"))
+    rt_exp = page.evaluate("() => window.__rtSockets.map(s => ({ closed: s.closed, events: s.sent.map(m => m && m.event) }))")
+    r.check("세션 만료 → Realtime 채널 정리(phx_leave 전송 · 소켓 close · 재연결 없음)",
+            len(rt_exp) == n_sock_before_exp and rt_exp[-1]["closed"] is True and "phx_leave" in rt_exp[-1]["events"],
+            str(rt_exp)[-260:])
 
     ctx.close()
     return r, mock
@@ -2161,6 +2374,7 @@ def run_ios_ptr(browser):
     mock = MockSupabase()
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, user_agent=IOS_UA, has_touch=True, is_mobile=True, device_scale_factor=3)
     ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
     expires = int(time.time()) + 3600
     ctx.add_init_script(f"""
       try {{
@@ -2239,6 +2453,7 @@ def run_ios_ptr(browser):
     mock_android = MockSupabase()
     ctx3 = browser.new_context(viewport={"width": 390, "height": 844}, user_agent=ANDROID_UA, has_touch=True, is_mobile=True)
     ctx3.route(SUPA_URL + "/**", mock_android.handle)
+    install_ws_mock(ctx3)
     ctx3.add_init_script(f"""
       try {{
         localStorage.setItem('couple-ledger-supabase-config-v1', JSON.stringify({{projectUrl: '{SUPA_URL}', publishableKey: '{SUPA_KEY}'}}));
@@ -2267,6 +2482,7 @@ def run_reset_all_mock(browser):
     mock = MockSupabase()
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
     ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
     expires = int(time.time()) + 3600
     ctx.add_init_script(f"""
       try {{
@@ -2299,6 +2515,16 @@ def run_reset_all_mock(browser):
     r.check("reset/초기화 후 DB 기록 0건 · 가계부/분류/카드/자산 유지",
             all(v == 0 for v in left.values()) and len(mock.rows["ledger_books"]) == 4 and len(mock.rows["ledger_categories"]) == 4
             and len(mock.rows["ledger_cards"]) == 3 and len(mock.rows["ledger_assets"]) == 2, str(left))
+
+    # --- 로그아웃 시 Realtime 채널 정리(phx_leave + close) · 재연결 없음 ---
+    page.wait_for_function("() => (window.__rtOpenSockets() || []).length === 1", timeout=5000)
+    n_sock_before_logout = page.evaluate("() => window.__rtSockets.length")
+    page.click('.sidebar [data-action="logout"]'); page.wait_for_timeout(220)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(1400)
+    rt_lo = page.evaluate("() => window.__rtSockets.map(s => ({ closed: s.closed, events: s.sent.map(m => m && m.event) }))")
+    r.check("로그아웃 → Realtime 채널 정리(phx_leave 전송 · 소켓 close · 재연결 없음)",
+            page.is_visible("#loginRoot") and len(rt_lo) == n_sock_before_logout and rt_lo[-1]["closed"] is True and "phx_leave" in rt_lo[-1]["events"],
+            str(rt_lo)[-260:])
     ctx.close()
     return r
 
@@ -2719,14 +2945,50 @@ def run_ui7(browser, name, width, height):
 
     _cal_drag(-26)
     r.check("5) 달력 스와이프 — 작은 가로 이동(<48px)은 월 변경 없음(임계값)", page.inner_text(".mn-label").strip() == label0, page.inner_text(".mn-label").strip())
+    page.evaluate("() => { document.getElementById('toastRoot').innerHTML = ''; }")  # 직전 토스트 제거 후 스와이프 토스트 미노출 검증
     _cal_drag(-170)
     label_next = page.inner_text(".mn-label").strip()
-    r.check("5) 달력 왼쪽 스와이프 → 다음 달 이동", label_next != label0 and "다음 달" in page.inner_text("#toastRoot"), f"{label0} → {label_next}")
+    toast_next = page.inner_text("#toastRoot").strip()
+    r.check("5) 달력 왼쪽 스와이프 → 다음 달 이동", label_next != label0, f"{label0} → {label_next}")
+    r.check("5) 달력 스와이프 월 이동(다음 달) → 토스트 미노출", toast_next == "" and page.locator("#toastRoot .toast").count() == 0 and "이동했습니다" not in toast_next, repr(toast_next))
     _cal_drag(170)
     label_back = page.inner_text(".mn-label").strip()
-    r.check("5) 달력 오른쪽 스와이프 → 이전 달 이동(원래 달 복귀)", label_back == label0 and "이전 달" in page.inner_text("#toastRoot"), f"{label_next} → {label_back}")
+    toast_back = page.inner_text("#toastRoot").strip()
+    r.check("5) 달력 오른쪽 스와이프 → 이전 달 이동(원래 달 복귀)", label_back == label0, f"{label_next} → {label_back}")
+    r.check("5) 달력 스와이프 월 이동(이전 달) → 토스트 미노출", toast_back == "" and page.locator("#toastRoot .toast").count() == 0 and "이동했습니다" not in toast_back, repr(toast_back))
     _cal_drag(10, 120)
     r.check("5) 달력 세로 스크롤 제스처는 월 이동 없음", page.inner_text(".mn-label").strip() == label0 and page.locator(".cal-cell.sel").count() == 1)
+
+    # ---------- 5-b) 일반 toast(): 같은 문구 교체 · 최대 2개 유지 ----------
+    go_view(page, "settings", width)
+    open_settings_tab(page, "recurring")
+    t_res = page.evaluate("""() => {
+      const root = document.getElementById('toastRoot');
+      const btns = () => document.querySelectorAll('#viewRoot [data-action="rec-toggle-auto"]');
+      const clickAuto = (i) => { const b = btns()[i]; if (b) b.click(); };
+      root.innerHTML = '';
+      // 같은 규칙을 3회 연속 토글: A(켜짐) → B(꺼짐) → A(켜짐) — 같은 문구는 중복 누적되지 않고 교체
+      clickAuto(0); clickAuto(0); clickAuto(0);
+      const sameTexts = Array.from(root.querySelectorAll('.toast')).map(e => e.textContent);
+      clickAuto(0); // 원래 상태 복원(총 4회)
+      root.innerHTML = '';
+      const names = [0, 1, 2].map(i => (btns()[i] ? btns()[i].closest('.settings-row').querySelector('.rec-name').textContent.trim() : ''));
+      // 서로 다른 규칙 3개를 연속 토글 → 서로 다른 문구 3개 → 최신 2개만 유지
+      clickAuto(0); clickAuto(1); clickAuto(2);
+      const diffTexts = Array.from(root.querySelectorAll('.toast')).map(e => e.textContent);
+      clickAuto(0); clickAuto(1); clickAuto(2); // 원래 상태 복원
+      return { sameTexts: sameTexts, diffTexts: diffTexts, names: names };
+    }""")
+    same_texts = t_res["sameTexts"]
+    diff_texts = t_res["diffTexts"]
+    r.check("5-b) toast() 같은 문구 연속 호출 — 중복 누적 없음(교체) · 최대 2개",
+            1 <= len(same_texts) <= 2 and len(same_texts) == len(set(same_texts)), str(same_texts))
+    r.check("5-b) toast() 서로 다른 문구 연속 3회 — 최신 2개만 표시(최대 2개 제한)",
+            len(diff_texts) == 2 and len(set(diff_texts)) == 2 and len(t_res["names"]) == 3 and all(t_res["names"]),
+            f"{diff_texts} / rules={t_res['names']}")
+    r.check("5-b) toast 최대 2개 검증 후 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    go_home(page, width)  # 일일 탭(홈그룹) 검증으로 복귀
+
 
     # ---------- 6) 일일 탭 — 이번 달 전체 날짜별 그룹 · 수정/스와이프/정산 ----------
     go_view(page, "daily", width)
@@ -4149,6 +4411,7 @@ def run_recurring_supabase_mock(browser):
 
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
     ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
     page = ctx.new_page()
     r.attach(page, "recurring-mock")
     page.goto(URL, wait_until="load")
@@ -4648,6 +4911,7 @@ def run_settle_summary_supabase_mock(browser):
 
     ctx = browser.new_context(viewport={"width": 390, "height": 844})
     ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
     page = ctx.new_page()
     r.attach(page, "settle-mock")
     page.goto(URL, wait_until="load")
@@ -5113,6 +5377,7 @@ def run_round13_supabase_mock(browser):
     mock = MockSupabase()
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
     ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
     page = ctx.new_page()
     r.attach(page, "r13-mock")
     page.goto(URL, wait_until="load")

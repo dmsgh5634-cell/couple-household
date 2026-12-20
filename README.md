@@ -20,7 +20,7 @@
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
 | `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **고정 금액 규칙 카드 3줄 레이아웃 정렬**(짧은/긴 규칙명 카드 액션 버튼 x/y 일치 · 줄 구조 · 겹침 0 · 가로 넘침 0) · **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
-| `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) |
+| `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) + 멱등 `supabase_realtime` publication 활성화(섹션 19) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
 | `supabase/functions/sms-ingest/parser.ts` | 문자 파서 코어(외부 의존성 0, Edge Function·테스트·앱 문자 테스터가 공유) |
 | `supabase/functions/sms-ingest/parser_test.ts` | 파서 단위 테스트 (`deno test supabase/functions/sms-ingest/parser_test.ts`) |
@@ -28,6 +28,14 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (14차 — 달력 스와이프 토스트 제거 · Supabase Realtime 실시간 동기화, 2026-12-21)
+- **달력 스와이프 월 이동 토스트 제거**: 달력 그리드를 좌우로 스와이프해 이전/다음 달로 이동할 때 뜨던 `이전 달로 이동했습니다` · `다음 달로 이동했습니다` 토스트를 완전히 제거했습니다(월 이동 자체와 다른 제스처 토스트는 그대로).
+- **`toast()` 중복·누적 정리**: 같은 문구의 토스트가 이미 떠 있으면 새 토스트로 교체하고, 화면에는 최대 2개만 유지하도록 제한했습니다(오래된 토스트부터 제거, 타이머도 함께 정리).
+- **Supabase Realtime(`postgres_changes`) 실시간 동기화**: 별도 라이브러리 없이 Phoenix 프로토콜(`vsn=1.0.0`) WebSocket 클라이언트를 내장했습니다. `ledger_settings`·`ledger_books`·`ledger_categories`·`ledger_assets`·`ledger_cards`·`ledger_recurring_rules`·`ledger_import_batches`·`ledger_transactions`·`ledger_budgets`·`ledger_sms_rules`·`ledger_todos`·`ledger_memos`·`ledger_members` 13개 테이블을 `phx_join` 의 `config.postgres_changes`(`event: '*'`, `schema: 'public'`)로 구독하고, 이벤트가 오면 **350ms debounce** 로 묶어 `refreshFromSupabase({ reason: 'realtime', silent: true })` 를 1회 호출합니다. 토큰 갱신 시 채널에 새 `access_token` 을 보내고, 25초 heartbeat · 연결 끊김 시 지수 백오프 재연결(1초→최대 30초) · 로그아웃/세션 만료 시 `phx_leave` + close 정리 · 중복 구독 방지(소켓 1개 유지)를 포함합니다.
+- **안전장치 유지**: 탭 복귀(`visibilitychange`)·창 포커스·온라인 복귀 시 즉시 동기화 및 끊긴 Realtime 재연결, **30초 백업 폴링**(Realtime 미구독·끊김 대비, 기존 10초 폴링 대체) 유지, 입력 중(`isEditingNow`) 지연 반영(`flushPendingSync`) 유지.
+- **1회 실행 SQL (Realtime 활성화)**: `schema.sql` 섹션 19에 멱등 `do $$ ... end $$;` 블록을 추가했습니다. `supabase_realtime` publication 존재 여부(`pg_publication`)를 확인해 없으면 만들고(PGlite 등 로컬 테스트·권한 부족 시 건너뜀), `pg_publication_tables` 로 이미 포함된 테이블은 건너뛰며 나머지 13개 ledger_* 테이블만 `alter publication supabase_realtime add table` 합니다. SQL Editor에서 `schema.sql` 전체(또는 섹션 19 블록)를 1회 실행하면 되고 여러 번 실행해도 안전합니다.
+- **배포 메모**: `src/app.js` · `src/index.template.html` → `index.html` 재빌드, `schema.sql`(섹션 19 추가) · `scripts/verify_sql.py` · `scripts/verify_sql_runtime.py` · `scripts/verify_ui.py` 수정. `sms-ingest` Edge Function 무변경, 운영 DB 임의 쓰기 0회. Realtime 즉시 동기화를 켜려면 운영 Supabase SQL Editor에서 섹션 19를 1회 실행하세요(실행 전에도 30초 백업 폴링으로 동작).
 
 ## 앱 기능 (13차 — 고정 금액 모달 통일 · 문자 제목 변환 · 키워드→분류 자동 지정, 2026-12-20)
 - **`고정 금액 수정/추가` 모달을 `내역 수정` 스타일로 통일**: 상단 `↓ 아래로 당겨서 닫기`(pull-to-close) · `지출 | 수입 | 이체` 세그먼트 탭 · 2열 배치(`금액 (원)` | `가계부`, `매월 반영일` | `반복 주기 (개월)`, `시작 월` | `종료 월 (선택)`) · `금액 (원)` 천단위 쉼표 표시 및 탭 시 계산기 키패드(사칙연산 · `OK` 확정 · `⌫`/`C`) · `분류` / `자산` / `카드` 아이콘 2단 선택 팝업 · `이름 (가맹점/제목)` · `자동 반영` · `사용 중` 토글 · 하단 `삭제` | `취소` | `수정 저장` 버튼 바(추가 시 `삭제` 숨김, `추가 저장`). `이체` 선택 시 `이체 도착 계좌` 입력을 표시하고 분류·카드를 숨깁니다. 추가 DB SQL 없음(`ledger_recurring_rules` 기존 컬럼만 사용).
@@ -114,7 +122,7 @@
 - **로그인 화면**: Project URL·Publishable key(publishable/anon, 공개 키) 기본값 프리필. **이메일 + 비밀번호 로그인**을 기본으로 강조하며, 매직링크는 무료 플랜 메일 발송 한도(`email rate limit exceeded`) 안내와 함께 보조 버튼으로 제공. `데모로 둘러보기`는 완전히 분리된 `localStorage` 샌드박스.
 - **실제 DB CRUD**: 로그인 상태에서는 데모 데이터를 섞지 않고 `Authorization: Bearer <access_token>` + `apikey: <publishableKey>` 헤더로 `ledger_books`, `ledger_categories`, `ledger_assets`, `ledger_cards`, `ledger_transactions`, `ledger_budgets`, `ledger_recurring_rules`, `ledger_sms_rules`, `ledger_todos`, `ledger_memos`, `ledger_import_batches`, `ledger_members`, `ledger_settings` 를 읽고 씁니다. 신규 행은 클라이언트 UUID v4로 생성되며, 변경분은 테이블별 upsert / 삭제로 반영됩니다.
 - **세션 관리**: `refresh_token` 자동 갱신 — 만료 임박 시(사전 갱신) 또는 REST 401 응답 시 1회 재발급 후 원래 요청을 재시도합니다. 갱신 실패 시 세션을 지우고 로그인 화면으로 돌아갑니다.
-- **부부 실시간 동기화**: 탭 복귀(`visibilitychange`)·창 포커스·온라인 복귀 시 즉시 재조회 + **10초 백그라운드 폴링**. 모달·폼 입력 중에는 덮어쓰기를 보류하고 닫힌 뒤 반영하며, 현재 탭·가계부·선택 날짜·검색어 상태는 유지합니다.
+- **부부 실시간 동기화**: **Supabase Realtime(`postgres_changes`)** 으로 다른 기기의 변경을 350ms debounce 로 즉시 반영하고, 탭 복귀(`visibilitychange`)·창 포커스·온라인 복귀 시 즉시 재조회 + **30초 백업 폴링**(Realtime 미구독·끊김 대비)을 유지합니다. 모달·폼 입력 중에는 덮어쓰기를 보류하고 닫힌 뒤 반영하며, 현재 탭·가계부·선택 날짜·검색어 상태는 유지합니다.
 - **가계부 4개**: `소은가게부` · `고정지출` · `은호` · `소이` — 상단 가계부 드롭다운(모바일 390px)과 데스크탑 사이드 탭, 거래 입력·예산·고정비·Excel 가져오기의 가계부 선택 모두 4개가 동적으로 들어갑니다.
 - **모바일 홈/탭 레이아웃 개편 (390px)**: 상단 슬림 헤더(가계부 드롭다운·검색) · 연월 바(`‹ 26년 12월 ›` · 월 시작일 기준 기간) · 서브 탭(`달력·일일·자산·카드·예산` + `TODO·메모`) · 월 요약 1줄 바(`표기옵션`: 순수 지출·저축/종신보험 제외·항목 표시) · 컴팩트 달력과 달력 바로 아래 선택 날짜 내역 즉시 표시(원형 아이콘·실선 분류 배지·점선 태그 배지·금액·등록자명) · 하단 5칸 내비게이션(`홈·통계·중앙 +·태그보고서·더보기`, 중앙 + 돌출 원형 버튼). 데스크탑 1280px는 사이드바와 병행해 호환됩니다.
 - **신규 내역 입력 (+)**: 모바일 390px 풀스크린 화면 — 날짜 화살표(`‹ 2026/12/16 ›`, 선택 날짜 기본값), `지출 ⌄ 추가` 드롭다운으로 지출/수입/이체 전환, 지출 시 `할부` 개월 선택, DB 분류·최근 태그 기반 `즐겨 찾는 태그` 칩, 하단 커스텀 계산기 키패드(사칙연산 `=`·`OK`, `키보드 전환`), 내용·태그·메모 입력 시 키패드 자동 숨김/금액칸 탭 시 복귀.

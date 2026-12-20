@@ -209,6 +209,28 @@ window.__runSuite = async (setupSql, schemaSql) => {
     ok('RLS enabled on all 14 ledger_* tables', rlsOn === 14, `rls_on=${rlsOn}`);
     const anonGrants = (await q("select count(*)::int c from information_schema.role_table_grants where grantee='anon' and table_schema='public' and table_name like 'ledger_%'")).rows[0].c;
     ok('anon has 0 table grants on ledger_*', anonGrants === 0, `grants=${anonGrants}`);
+
+    // 11) Supabase Realtime publication 멱등 활성화 (schema.sql 섹션 19)
+    const wantRt = ['ledger_assets','ledger_books','ledger_budgets','ledger_cards','ledger_categories','ledger_import_batches','ledger_members','ledger_memos','ledger_recurring_rules','ledger_settings','ledger_sms_rules','ledger_todos','ledger_transactions'];
+    const pubTables = (await q("select tablename from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' order by tablename")).rows.map(r => r.tablename);
+    ok('realtime: supabase_realtime publication exists and includes 13 ledger_* tables', JSON.stringify(pubTables) === JSON.stringify(wantRt), JSON.stringify(pubTables));
+    const pubInfo = (await q("select pubname from pg_publication where pubname='supabase_realtime'")).rows;
+    ok('realtime: pg_publication has supabase_realtime (not an error-swallowed skip)', pubInfo.length === 1, JSON.stringify(pubInfo));
+
+    // 11-b) 호스팅 Supabase 처럼 supabase_realtime publication 이 이미 있는 경우
+    const db2 = new PGlite();
+    await db2.exec(setupSql);
+    await db2.exec("create publication supabase_realtime");
+    const pubErr = await expectError(async () => db2.exec(schemaSql));
+    const pub2 = (await db2.query("select tablename from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' order by tablename")).rows.map(r => r.tablename);
+    ok('realtime: pre-existing supabase_realtime publication — schema adds all 13 tables without error', !pubErr.threw && JSON.stringify(pub2) === JSON.stringify(wantRt), pubErr.threw ? pubErr.msg : JSON.stringify(pub2));
+    // 일부만 포함된 상태 → 재실행 시 기존은 유지, 누락만 추가(중복 추가 오류 없음)
+    await db2.exec('alter publication supabase_realtime drop table public.ledger_todos');
+    const pubErr2 = await expectError(async () => db2.exec(schemaSql));
+    const todoBack = (await db2.query("select count(*)::int c from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='ledger_todos'")).rows[0].c;
+    const pubCount2 = (await db2.query("select count(*)::int c from pg_publication_tables where pubname='supabase_realtime' and schemaname='public'")).rows[0].c;
+    ok('realtime: re-run top-ups missing table only (no error, no duplicates)', !pubErr2.threw && todoBack === 1 && pubCount2 === 13, pubErr2.threw ? pubErr2.msg : JSON.stringify({ todoBack, pubCount2 }));
+    await db2.close();
   } catch (e) {
     ok('suite crashed', false, String(e && e.stack || e));
   }

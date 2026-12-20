@@ -71,6 +71,25 @@ def main() -> int:
     checks.append(("은호네이버 ↔ 현대 네이버 매칭 주석", "현대 네이버" in sql, ""))
     checks.append(("no client screen-lock codes in SQL code", "1004" not in code and "2999" not in code, ""))
 
+    # 19) Supabase Realtime(postgres_changes) publication 멱등 활성화
+    rt_blocks = [b for b in re.findall(r"do \$\$(.*?)\$\$;", sql, flags=re.S) if "supabase_realtime" in b]
+    rt_sql = rt_blocks[0] if rt_blocks else ""
+    checks.append(("Realtime: supabase_realtime DO block present", bool(rt_blocks), ""))
+    checks.append(("Realtime: publication existence checked before create (pg_publication)",
+                   "pg_publication" in rt_sql and "create publication supabase_realtime" in rt_sql, ""))
+    checks.append(("Realtime: already-published tables skipped (pg_publication_tables + continue)",
+                   "pg_publication_tables" in rt_sql and "continue" in rt_sql
+                   and "alter publication supabase_realtime add table" in rt_sql, ""))
+    rt_tables = re.findall(r"'(ledger_[a-z_]+)'", rt_sql)
+    req_rt = ["ledger_transactions", "ledger_categories", "ledger_cards", "ledger_assets",
+              "ledger_recurring_rules", "ledger_sms_rules", "ledger_settings", "ledger_books",
+              "ledger_budgets", "ledger_todos", "ledger_memos", "ledger_import_batches", "ledger_members"]
+    checks.append(("Realtime: all 13 synced ledger_* tables listed in publication block",
+                   all(t in rt_tables for t in req_rt) and len(set(rt_tables)) == len(req_rt),
+                   f"missing={[t for t in req_rt if t not in rt_tables]}"))
+    checks.append(("Realtime: no destructive DROP publication",
+                   not re.search(r"drop\s+publication", code, flags=re.I), ""))
+
     failed = 0
     for name, ok, detail in checks:
         print(f"[{'OK' if ok else 'FAIL'}] {name}" + (f" — {detail}" if detail and not ok else ""))

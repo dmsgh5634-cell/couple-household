@@ -698,6 +698,47 @@ where not exists (
 -- 실행해 상대를 추가한다. anon 키만 가진 외부인은 ledger_members 에 자신을 추가할 수 없다.
 
 -- =============================================================================
+-- 19. Supabase Realtime(postgres_changes) 활성화 — 멱등(idempotent)
+--     * Supabase Dashboard > Database > Publications 의 supabase_realtime 에
+--       앱이 동기화하는 ledger_* 13개 테이블을 추가한다.
+--     * SQL Editor(postgres 롤)에서 이 블록(또는 파일 전체)을 1회 실행하면 된다.
+--     * 이미 publication 에 포함된 테이블은 건너뛰므로 여러 번 실행해도 안전하다.
+--     * publication 이 없는 프로젝트(PGlite 등 로컬 테스트)에서는 직접 만든 뒤 추가한다.
+--     * Realtime 이벤트도 RLS 를 따른다(허가된 멤버만 수신). 앱은 이벤트가 오면
+--       전체를 REST 로 다시 읽어 최신 상태로 맞춘다(refreshFromSupabase).
+-- =============================================================================
+do $$
+declare
+  t text;
+  has_pub boolean;
+begin
+  select exists (select 1 from pg_publication where pubname = 'supabase_realtime') into has_pub;
+  if not has_pub then
+    begin
+      create publication supabase_realtime;
+    exception
+      when insufficient_privilege or feature_not_supported then
+        raise notice 'supabase_realtime publication 을 만들 수 없어 Realtime 활성화를 건너뜁니다.';
+        return;
+    end;
+  end if;
+  foreach t in array array[
+    'ledger_settings', 'ledger_books', 'ledger_categories', 'ledger_assets', 'ledger_cards',
+    'ledger_recurring_rules', 'ledger_import_batches', 'ledger_transactions', 'ledger_budgets',
+    'ledger_sms_rules', 'ledger_todos', 'ledger_memos', 'ledger_members'
+  ]
+  loop
+    if exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t
+    ) then
+      continue; -- 이미 publication 에 포함된 테이블은 건너뜀
+    end if;
+    execute format('alter publication supabase_realtime add table public.%I', t);
+  end loop;
+end $$;
+
+-- =============================================================================
 -- 끝. 설계 메모
 --   * "순수 지출" = kind='expense' 이면서 분류의 is_savings_or_insurance = false 인 합계.
 --     저축/종신보험은 지출 합계에는 포함하되 순수 지출에서는 뺀다(앱 상단 요약에서 분리 표시).
