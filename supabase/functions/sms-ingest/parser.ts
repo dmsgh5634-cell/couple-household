@@ -50,6 +50,8 @@ export interface ParsedSms {
   time: string | null; // HH:MM (KST)
   merchant: string | null;
   card_last4: string | null;
+  /** 카드 소유자 힌트(정규화: '은호' / '소이'). 요청 본문 owner 최우선, 없으면 문자 원문에서 자동 감지 */
+  owner: string | null;
   installment: string | null;
   canceled: boolean;
   raw_text: string;
@@ -428,15 +430,62 @@ function applyReplace(text: string, rule: SmsRule): { text: string; warning?: st
 }
 
 // -----------------------------------------------------------------------------
-// 6. 카드 매칭
+// 6. 카드 소유자(owner) 힌트 & 카드 매칭
 // -----------------------------------------------------------------------------
 
 function normalizeIssuerKey(v: string): string {
   return v.replace(/\s+/g, "").replace(/카드$/, "").replace(/은행$/, "").toLowerCase();
 }
 
+/**
+ * 소유자 힌트 정규화: 공백 제거·소문자화 후 '이은호'→'은호', '이소이'→'소이'로 축약한다.
+ * '은호님'처럼 존칭이 붙은 값도 처리하며, 빈 값이면 null.
+ */
+export function normalizeOwnerHint(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  let s = normalizeText(input).replace(/\s+/g, "").toLowerCase();
+  s = s.replace(/님$/, "");
+  if (!s) return null;
+  if (s === "이은호") return "은호";
+  if (s === "이소이") return "소이";
+  return s;
+}
+
+/**
+ * 문자 원문에서 소유자 이름 자동 감지: '이은호'/'은호' → '은호', '이소이'/'소이' → '소이'.
+ * 한글 단어 내부(예: '소이마트', '은호네이버')는 경계 규칙(앞: 시작 또는 한글 이외,
+ * 뒤: 끝·한글 이외·'님')으로 제외해 가맹점명 오탐을 막는다.
+ */
+export function detectOwnerFromText(text: string): string | null {
+  const src = typeof text === "string" ? text : "";
+  const re = /(?:^|[^가-힣])(이은호|은호|이소이|소이)(?=\s*님|[^가-힣]|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    const token = m[1];
+    if (token === "이은호" || token === "은호") return "은호";
+    if (token === "이소이" || token === "소이") return "소이";
+  }
+  return null;
+}
+
+/** 소유자 힌트 결정: 요청 본문 owner(최우선) → 없으면 문자 원문 자동 감지. */
+export function resolveOwnerHint(text: string, explicit?: unknown): string | null {
+  const fromRequest = normalizeOwnerHint(explicit);
+  if (fromRequest) return fromRequest;
+  return detectOwnerFromText(text);
+}
+
+function cardMatchesOwner(card: CardRecord, ownerKey: string): boolean {
+  if (!ownerKey) return false;
+  const nm = (card.name ?? "").replace(/\s+/g, "").toLowerCase();
+  return nm.includes(ownerKey);
+}
+
 export function matchCard(
-  parsed: Pick<ParsedSms, "channel" | "issuer" | "card_last4"> & { sub_card?: string | null },
+  parsed: Pick<ParsedSms, "channel" | "issuer" | "card_last4"> & {
+    sub_card?: string | null;
+    owner?: string | null;
+  },
   cards: CardRecord[],
 ): { card: CardRecord | null; confidence: "high" | "medium" | "none" } {
   if (parsed.channel !== "card" || !parsed.issuer) return { card: null, confidence: "none" };
@@ -487,6 +536,16 @@ export function matchCard(
     if (hit) return { card: hit, confidence: "high" };
   }
   if (pool.length === 1) return { card: pool[0], confidence: "medium" };
+  // 소유자 힌트(요청 owner 또는 문자 원문 자동 감지)가 있으면 localeCompare 정렬 전에
+  // 카드 이름에 소유자 이름이 포함된 카드('은호네이버' / '소이네이버' 등)를 우선한다.
+  if (pool.length > 1) {
+    const ownerKey = normalizeOwnerHint(parsed.owner);
+    if (ownerKey) {
+      const byOwner = pool.filter((c) => cardMatchesOwner(c, ownerKey));
+      if (byOwner.length === 1) return { card: byOwner[0], confidence: "high" };
+      if (byOwner.length > 1) pool = byOwner;
+    }
+  }
   const sorted = pool.slice().sort((a, b) => (a.name || "").localeCompare(b.name || ""));
   return { card: sorted[0], confidence: "medium" };
 }
@@ -495,7 +554,12 @@ export function matchCard(
 // 7. 단일 문자 파싱
 // -----------------------------------------------------------------------------
 
-export function parseSms(text: string, receivedAt: Date = new Date(), rawText?: string): ParsedSms {
+export function parseSms(
+  text: string,
+  receivedAt: Date = new Date(),
+  rawText?: string,
+  ownerHint?: unknown,
+): ParsedSms {
   const normalized = normalizeText(text);
   const brand = detectCardBrand(normalized);
   const cardIssuer = brand.issuer;
@@ -509,6 +573,7 @@ export function parseSms(text: string, receivedAt: Date = new Date(), rawText?: 
   const amount = extractAmount(normalized);
   const merchant = extractMerchant(normalized);
   const last4 = channel === "card" ? extractLast4(normalized) : null;
+  const owner = resolveOwnerHint(normalized, ownerHint);
   const installment = channel === "card" ? extractInstallment(normalized) : null;
 
   let kind: "income" | "expense" = "expense";
@@ -529,6 +594,7 @@ export function parseSms(text: string, receivedAt: Date = new Date(), rawText?: 
     time: dt.time,
     merchant,
     card_last4: last4,
+    owner,
     installment,
     canceled,
     raw_text: rawText ?? text,
@@ -542,7 +608,15 @@ export function parseSms(text: string, receivedAt: Date = new Date(), rawText?: 
 // -----------------------------------------------------------------------------
 
 export function processSms(
-  input: { text: string; sender?: string | null; receivedAt?: Date | string | null },
+  input: {
+    text: string;
+    sender?: string | null;
+    receivedAt?: Date | string | null;
+    /** 카드 소유자 힌트(선택): '은호' / '소이' (요청 본문 owner·user·holder 별칭 모두 허용) */
+    owner?: string | null;
+    user?: string | null;
+    holder?: string | null;
+  },
   ctx: { rules?: SmsRule[] | null; cards?: CardRecord[] | null } = {},
 ): ProcessResult {
   const warnings: string[] = [];
@@ -578,8 +652,9 @@ export function processSms(
     }
   }
 
-  // 3) 파싱
-  const parsed = parseSms(transformed, safeDate, rawText);
+  // 3) 파싱 — 요청 본문 owner(또는 user/holder) 최우선, 없으면 문자 원문에서 자동 감지
+  const ownerHint = input.owner ?? input.user ?? input.holder ?? null;
+  const parsed = parseSms(transformed, safeDate, rawText, ownerHint);
   if (parsed.canceled) return { status: "canceled", parsed, warnings };
 
   // 4) 가맹점/메모 치환 규칙 (파싱 후 적용)

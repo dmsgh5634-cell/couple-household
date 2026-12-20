@@ -1217,6 +1217,18 @@ def run_demo_viewport(browser, name, width, height):
     page.wait_for_timeout(150)
     hyundai_check_txt = page.inner_text("#smsTestResult")
     r.check("문자 테스터 — 현대 체크 → 은호현대 매칭", "인식 성공" in hyundai_check_txt and "은호현대" in hyundai_check_txt and "10,000원" in hyundai_check_txt)
+    # 소유자(owner) 힌트 — 문자 원문 자동 감지 + 요청 owner 최우선
+    page.fill('#smsTestInput', '이소이 님, 현대 네이버 승인 100,000원 일시불, 12/16 16:09 가맹점명')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    auto_owner_kv = page.locator('#smsTestResult .kv', has_text='소유자 힌트').first.inner_text()
+    auto_owner_txt = page.inner_text('#smsTestResult')
+    r.check("문자 테스터 — 문자 원문 '이소이 님' → 소유자 힌트 '소이' 자동 감지", "소이" in auto_owner_kv and "은호네이버" in auto_owner_txt, auto_owner_kv)
+    page.fill('#smsTestOwner', '은호')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    override_owner_kv = page.locator('#smsTestResult .kv', has_text='소유자 힌트').first.inner_text()
+    r.check("문자 테스터 — 요청 owner '은호' 가 문자 원문 '소이' 보다 우선", "은호" in override_owner_kv and "소이" not in override_owner_kv, override_owner_kv)
+    page.fill('#smsTestOwner', '')
 
     # --- Excel 백업 내보내기 ---
     open_settings_tab(page, "excel")

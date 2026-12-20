@@ -182,6 +182,142 @@ export function runTests(): TestResult[] {
     );
   }
 
+  // --- 소유자(owner) 기반 카드 매칭: 은호네이버 vs 소이네이버 우선순위 ---
+  {
+    const CARDS_BOTH: CardRecord[] = CARDS.concat([
+      { id: "c-soi-naver", name: "소이네이버", issuer: "네이버페이", last4: "5555", is_instant_settlement: true, default_book_id: "b-soeun", is_active: true },
+    ]);
+    const HYUNDAI_NAVER = "OOO 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명 \n누적500,000원";
+    const HYUNDAI_CHECK = "OOO 님, 현대 체크 승인 \n10,000원 일시불, 11/30 17:26 \n가맹점명";
+
+    // 1) 요청 본문 owner 지정 ('은호' / '소이' / '이은호' / '이소이' / 공백·존칭)
+    {
+      const r1 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, owner: "은호" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: owner '은호' + last4 없음 → 은호네이버 우선 매칭(high)",
+        r1.status === "ok" && r1.parsed?.owner === "은호" && r1.card?.id === "c-naver" && r1.card_confidence === "high",
+        { owner: r1.parsed?.owner, card: r1.card?.name, conf: r1.card_confidence },
+      );
+      const r2 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, owner: "소이" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: owner '소이' + last4 없음 → 소이네이버 우선 매칭(high)",
+        r2.status === "ok" && r2.parsed?.owner === "소이" && r2.card?.id === "c-soi-naver" && r2.card_confidence === "high",
+        { owner: r2.parsed?.owner, card: r2.card?.name, conf: r2.card_confidence },
+      );
+      const r3 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, owner: " 이 은 호 " }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: '이 은 호' 공백·성 포함 → '은호' 정규화 → 은호네이버",
+        r3.parsed?.owner === "은호" && r3.card?.id === "c-naver",
+        { owner: r3.parsed?.owner, card: r3.card?.name },
+      );
+      const r4 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, owner: "이소이" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: '이소이' → '소이' 정규화 → 소이네이버",
+        r4.parsed?.owner === "소이" && r4.card?.id === "c-soi-naver",
+        { owner: r4.parsed?.owner, card: r4.card?.name },
+      );
+      const r5 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, owner: "소이님" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: '소이님' 존칭 → '소이' 정규화 → 소이네이버",
+        r5.parsed?.owner === "소이" && r5.card?.id === "c-soi-naver",
+        { owner: r5.parsed?.owner, card: r5.card?.name },
+      );
+      const r6 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, owner: "소이" }, { rules: RULES, cards: CARDS });
+      check(
+        "owner 회귀: 소이 카드가 없으면 요청 owner '소이'여도 기존처럼 은호네이버",
+        r6.card?.id === "c-naver",
+        { card: r6.card?.name },
+      );
+    }
+
+    // 2) user / holder 별칭
+    {
+      const r1 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, user: "소이" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 별칭: user '소이' → 소이네이버",
+        r1.parsed?.owner === "소이" && r1.card?.id === "c-soi-naver",
+        { owner: r1.parsed?.owner, card: r1.card?.name },
+      );
+      const r2 = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED, holder: "은호" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 별칭: holder '은호' → 은호네이버",
+        r2.parsed?.owner === "은호" && r2.card?.id === "c-naver",
+        { owner: r2.parsed?.owner, card: r2.card?.name },
+      );
+    }
+
+    // 3) 문자 원문 자동 감지 (은호 / 소이 / 이은호 / 이소이)
+    {
+      const tSoi = "이소이 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명";
+      const rSoi = processSms({ text: tSoi, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 자동감지: '이소이 님' → 소이네이버(high)",
+        rSoi.parsed?.owner === "소이" && rSoi.card?.id === "c-soi-naver" && rSoi.card_confidence === "high",
+        { owner: rSoi.parsed?.owner, card: rSoi.card?.name, conf: rSoi.card_confidence },
+      );
+      const tEun = "은호 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명";
+      const rEun = processSms({ text: tEun, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 자동감지: '은호 님' → 은호네이버(high)",
+        rEun.parsed?.owner === "은호" && rEun.card?.id === "c-naver" && rEun.card_confidence === "high",
+        { owner: rEun.parsed?.owner, card: rEun.card?.name, conf: rEun.card_confidence },
+      );
+      const rFull = processSms({ text: "이은호 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 자동감지: '이은호 님' → 은호",
+        rFull.parsed?.owner === "은호" && rFull.card?.id === "c-naver",
+        { owner: rFull.parsed?.owner, card: rFull.card?.name },
+      );
+      const rPrio = processSms({ text: tSoi, receivedAt: RECEIVED, owner: "은호" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 우선순위: 문자에 '소이'가 있어도 요청 owner '은호'가 최우선",
+        rPrio.parsed?.owner === "은호" && rPrio.card?.id === "c-naver",
+        { owner: rPrio.parsed?.owner, card: rPrio.card?.name },
+      );
+    }
+
+    // 4) last4 확정이 owner보다 우선, 한글 단어 내부(가맹점명)는 자동 감지 오탐 방지
+    {
+      const tLast4 = "현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명 5555*";
+      const rL4 = processSms({ text: tLast4, receivedAt: RECEIVED, owner: "은호" }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: last4 확정이 owner('은호')보다 우선 → 소이네이버(5555) high",
+        rL4.parsed?.card_last4 === "5555" && rL4.card?.id === "c-soi-naver" && rL4.card_confidence === "high",
+        { last4: rL4.parsed?.card_last4, owner: rL4.parsed?.owner, card: rL4.card?.name, conf: rL4.card_confidence },
+      );
+      const tMerchant = "OOO 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n소이마트";
+      const rM = processSms({ text: tMerchant, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner 안전 경계: 가맹점 '소이마트' 한글 내부는 자동 감지하지 않음(owner=null)",
+        rM.parsed?.owner === null && rM.card_confidence === "medium",
+        { owner: rM.parsed?.owner, card: rM.card?.name, conf: rM.card_confidence },
+      );
+    }
+
+    // 5) 기존 회귀: 현대 네이버 → 은호네이버 / 현대 체크 → 은호현대 (owner 없음)
+    {
+      const rNaver = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+      check(
+        "owner 회귀: 현대 네이버 → 은호네이버 매칭 유지",
+        rNaver.card?.id === "c-naver" && rNaver.parsed?.sub_card === "네이버" && rNaver.parsed?.owner === null,
+        { owner: rNaver.parsed?.owner, card: rNaver.card?.name, sub: rNaver.parsed?.sub_card },
+      );
+      const rCheck = processSms({ text: HYUNDAI_CHECK, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+      check(
+        "owner 회귀: 현대 체크 → 은호현대 매칭 유지",
+        rCheck.card?.id === "c-hyundai" && rCheck.parsed?.issuer === "현대" && rCheck.parsed?.owner === null,
+        { owner: rCheck.parsed?.owner, card: rCheck.card?.name, issuer: rCheck.parsed?.issuer },
+      );
+      const rBothNoHint = processSms({ text: HYUNDAI_NAVER, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_BOTH });
+      check(
+        "owner: 소이네이버·은호네이버 공존 + owner/힌트 없음 → 기존 localeCompare 정렬(medium)",
+        rBothNoHint.parsed?.owner === null && rBothNoHint.card_confidence === "medium" &&
+          (rBothNoHint.card?.id === "c-naver" || rBothNoHint.card?.id === "c-soi-naver"),
+        { owner: rBothNoHint.parsed?.owner, card: rBothNoHint.card?.name, conf: rBothNoHint.card_confidence },
+      );
+    }
+  }
+
   // --- 다른 카드사의 '카드' 생략형 & 오탐 방지 ---
   {
     const omittedCases: Array<{ name: string; text: string; issuer: string; card: string | null }> = [

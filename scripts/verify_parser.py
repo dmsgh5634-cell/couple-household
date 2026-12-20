@@ -90,6 +90,8 @@ def main() -> int:
         ("ingest_hash 중복 방지(1차 조회+23505)", "ingest_hash" in index_src and "23505" in index_src),
         ("ledger_ingest_logs 기록", "ledger_ingest_logs" in index_src),
         ("processSms 호출", "processSms" in index_src),
+        ("owner 필드 수신(owner/user/holder 별칭)", all(k in index_src for k in ("payload.owner", "payload.user", "payload.holder"))),
+        ("owner 를 processSms 로 전달", "processSms({ text, sender, receivedAt: safeReceivedAt, owner }" in index_src),
         ("GET 헬스체크", 'req.method === "GET"' in index_src),
         ("Deno.serve 핸들러", "Deno.serve" in index_src),
     ]
@@ -105,6 +107,16 @@ def main() -> int:
     print(f"[{'OK' if ok else 'FAIL'}] parser.ts: 카드사 9종 커버리지 (missing={missing})")
     if not ok:
         failed += 1
+
+    owner_checks = [
+        ("parser.ts: owner 힌트 정규화(이은호→은호, 이소이→소이)", all(k in parser_src for k in ("normalizeOwnerHint", "이은호", "이소이"))),
+        ("parser.ts: 문자 원문 owner 자동 감지(은호/소이 경계 규칙)", all(k in parser_src for k in ("detectOwnerFromText", "resolveOwnerHint"))),
+        ("parser.ts: matchCard owner 우선 매칭(은호*/소이*)", all(k in parser_src for k in ("cardMatchesOwner", "parsed.owner"))),
+    ]
+    for name, ok in owner_checks:
+        print(f"[{'OK' if ok else 'FAIL'}] {name}")
+        if not ok:
+            failed += 1
 
     # 금지: 공개 클라이언트 잠금 코드, 하드코딩된 비밀
     if re.search(r"1004|2999", index_src + parser_src):

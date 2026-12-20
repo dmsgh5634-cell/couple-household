@@ -3472,6 +3472,8 @@
       '<p class="note mb8">sms-ingest Edge Function 과 같은 규칙·정규식(parser.ts 를 JS 로 이식)으로 미리 결과를 확인합니다. 실제 DB에는 저장하지 않습니다.</p>' +
       '<div class="field"><label for="smsTestInput">문자 원문</label>' +
       '<textarea class="textarea" id="smsTestInput" rows="3" placeholder="[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스">[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스</textarea></div>' +
+      '<div class="field mt8"><label for="smsTestOwner">소유자 힌트 (선택)</label>' +
+      '<input class="input" id="smsTestOwner" type="text" maxlength="20" placeholder="예: 은호 / 소이 — 비우면 문자 원문에서 자동 감지"></div>' +
       '<div class="row mt8 wrap"><button type="button" class="btn sm primary" data-action="sms-test">인식 테스트</button>' +
       '<button type="button" class="btn sm" data-action="sms-fill" data-sample="exclude">정수기 예시 넣기</button>' +
       '<button type="button" class="btn sm" data-action="sms-fill" data-sample="naver">네이버페이 예시</button>' +
@@ -5007,6 +5009,34 @@
       if (m) return normalizeSubCard(m[1]);
       return null;
     }
+    // parser.ts 와 동일: 소유자(owner) 힌트('이은호'→'은호', '이소이'→'소이') 정규화·자동 감지
+    function normalizeOwnerHint(input) {
+      if (typeof input !== 'string') return null;
+      var s = normText(input).replace(/\s+/g, '').toLowerCase().replace(/님$/, '');
+      if (!s) return null;
+      if (s === '이은호') return '은호';
+      if (s === '이소이') return '소이';
+      return s;
+    }
+    function detectOwnerFromText(text) {
+      var src = typeof text === 'string' ? text : '';
+      var re = /(?:^|[^가-힣])(이은호|은호|이소이|소이)(?=\s*님|[^가-힣]|$)/g;
+      var m;
+      while ((m = re.exec(src)) !== null) {
+        if (m[1] === '이은호' || m[1] === '은호') return '은호';
+        if (m[1] === '이소이' || m[1] === '소이') return '소이';
+      }
+      return null;
+    }
+    function resolveOwnerHint(text, explicit) {
+      var fromRequest = normalizeOwnerHint(explicit);
+      if (fromRequest) return fromRequest;
+      return detectOwnerFromText(text);
+    }
+    function cardMatchesOwner(c, ownerKey) {
+      if (!ownerKey) return false;
+      return String(c.name || '').replace(/\s+/g, '').toLowerCase().indexOf(ownerKey) >= 0;
+    }
     function matchCard(parsed, cards) {
       if (parsed.channel !== 'card' || !parsed.issuer) return { card: null, confidence: 'none' };
       var active = cards.filter(function (c) { return c && c.active !== false; });
@@ -5047,10 +5077,20 @@
         for (var i = 0; i < pool.length; i++) { if ((pool[i].last4 || '') === parsed.cardLast4) return { card: pool[i], confidence: 'high' }; }
       }
       if (pool.length === 1) return { card: pool[0], confidence: 'medium' };
+      // 소유자 힌트(요청 owner 또는 문자 원문 자동 감지)가 있으면 localeCompare 정렬 전에
+      // 카드 이름에 소유자 이름이 포함된 카드('은호네이버' / '소이네이버' 등)를 우선한다.
+      if (pool.length > 1) {
+        var ownerKey = normalizeOwnerHint(parsed.owner);
+        if (ownerKey) {
+          var byOwner = pool.filter(function (c) { return cardMatchesOwner(c, ownerKey); });
+          if (byOwner.length === 1) return { card: byOwner[0], confidence: 'high' };
+          if (byOwner.length > 1) pool = byOwner;
+        }
+      }
       var sorted = pool.slice().sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
       return { card: sorted[0], confidence: 'medium' };
     }
-    function parse(text, receivedAt, rawText) {
+    function parse(text, receivedAt, rawText, ownerHint) {
       var normalized = normText(text);
       var cardIssuer = null, subCard = null, bank = null, i;
       for (i = 0; i < CARD_ISSUERS.length; i++) { if (CARD_ISSUERS[i][1].test(normalized)) { cardIssuer = CARD_ISSUERS[i][0]; subCard = detectSubCard(normalized, CARD_ISSUERS[i][2]); break; } }
@@ -5063,6 +5103,7 @@
       var amount = extractAmount(normalized);
       var merchant = extractMerchant(normalized);
       var last4 = channel === 'card' ? extractLast4(normalized) : null;
+      var owner = resolveOwnerHint(normalized, ownerHint);
       var installment = channel === 'card' ? extractInstallment(normalized) : null;
       var kind = 'expense';
       if (channel === 'bank' && /입금|입금완료|이체\s*입금/.test(normalized)) kind = 'income';
@@ -5072,11 +5113,11 @@
       else if (/충전/.test(normalized) && !/결제|승인/.test(normalized)) reason = 'unsupported_charge';
       return {
         channel: channel, issuer: issuer, subCard: subCard, kind: kind, amount: amount || 0, date: dt.date, time: dt.time,
-        merchant: merchant, cardLast4: last4, installment: installment, canceled: canceled,
+        merchant: merchant, cardLast4: last4, owner: owner, installment: installment, canceled: canceled,
         rawText: rawText == null ? text : rawText, transformedText: normalized, reason: reason
       };
     }
-    function processText(text, rules, cards, receivedAt) {
+    function processText(text, rules, cards, receivedAt, ownerHint) {
       var warnings = [];
       var raw = typeof text === 'string' ? text : '';
       var normalizedRaw = normText(raw);
@@ -5098,7 +5139,7 @@
           if (res.warning) warnings.push(res.warning);
         }
       }
-      var parsed = parse(transformed, recv, raw);
+      var parsed = parse(transformed, recv, raw, ownerHint);
       if (parsed.canceled) return { status: 'canceled', parsed: parsed, warnings: warnings };
       for (i = 0; i < active.length; i++) {
         if (active[i].ruleType === 'replace' && active[i].targetField === 'merchant' && parsed.merchant) {
@@ -5187,7 +5228,8 @@
     if (!out) return;
     var text = input ? input.value : '';
     if (!text.trim()) { out.innerHTML = '<div class="alert warn">문자 원문을 입력해 주세요.</div>'; return; }
-    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date());
+    var ownerInput = byId('smsTestOwner');
+    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date(), ownerInput ? ownerInput.value : '');
     var h = '';
     if (res.status === 'excluded') {
       h += '<div class="alert warn">🚫 제외 규칙에 걸렸습니다: <b>' + esc(res.matchedRule.name || res.matchedRule.pattern) + '</b> (“' + esc(res.matchedRule.pattern) + '”) → 가계부에 기록하지 않음</div>';
@@ -5203,6 +5245,7 @@
         '<div class="card flat mt8"><div class="kv"><span class="k">일시</span><span class="v">' + esc(p.date + (p.time ? ' ' + p.time : '')) + '</span></div>' +
         '<div class="kv"><span class="k">구분</span><span class="v">' + esc(KIND_LABEL[p.kind]) + ' (' + esc(p.channel === 'bank' ? '은행' : '카드') + ')</span></div>' +
         '<div class="kv"><span class="k">제휴/서브 카드</span><span class="v">' + esc(p.subCard || '-') + '</span></div>' +
+        '<div class="kv"><span class="k">소유자 힌트</span><span class="v">' + esc(p.owner || '-') + '</span></div>' +
         '<div class="kv"><span class="k">금액</span><span class="v">' + fmtWon(p.amount) + '</span></div>' +
         '<div class="kv"><span class="k">가맹점</span><span class="v">' + esc(p.merchant || '-') + '</span></div>' +
         '<div class="kv"><span class="k">할부</span><span class="v">' + esc(p.installment || '-') + '</span></div>' +

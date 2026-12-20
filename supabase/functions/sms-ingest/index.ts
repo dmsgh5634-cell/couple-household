@@ -20,8 +20,12 @@
 //   Headers : x-ingest-secret: <SMS_INGEST_SECRET>
 //             Content-Type: application/json
 //   Body    : { "text": "<문자 원문>", "sender": "<발신자(선택)>",
-//               "received_at": "<ISO8601(선택)>", "book_name": "<가계부명(선택)>" }
+//               "received_at": "<ISO8601(선택)>", "book_name": "<가계부명(선택)>",
+//               "owner": "<카드 소유자 힌트(선택): 은호 | 소이>" }
 //   - text/message/sms 중 하나, 또는 JSON 이 아닌 평문 본문도 text 로 허용.
+//   - owner(별칭 user/holder): 같은 발급사/서브카드가 여러 장(은호네이버·소이네이버 등)일 때
+//     카드 이름에 해당 소유자('은호' / '소이')가 들어간 카드를 우선 매칭한다.
+//     생략하면 문자 원문의 '은호/소이'(또는 '이은호/이소이')를 자동 감지한다.
 //   - book_id/book_name 이 없으면 "매칭된 카드의 default_book_id → 기본 가계부" 순으로 귀속.
 //
 // 응답:
@@ -144,6 +148,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       : typeof payload.receivedAt === "string"
         ? payload.receivedAt
         : null;
+  // 선택 필드 owner(또는 별칭 user/holder): 예 "은호", "소이". 없으면 parser 가 문자 원문에서 자동 감지.
+  const ownerValue = payload.owner ?? payload.user ?? payload.holder ?? null;
+  const owner = typeof ownerValue === "string" ? ownerValue : null;
   const receivedAt = receivedAtRaw ? new Date(receivedAtRaw) : new Date();
   const safeReceivedAt = isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
 
@@ -199,7 +206,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const books = (booksRes.data ?? []) as BookRow[];
 
     // --- 3) 규칙 적용 + 파싱 -------------------------------------------------
-    const result = processSms({ text, sender, receivedAt: safeReceivedAt }, { rules, cards });
+    const result = processSms({ text, sender, receivedAt: safeReceivedAt, owner }, { rules, cards });
 
     if (result.status === "excluded") {
       await logIngest("excluded", {

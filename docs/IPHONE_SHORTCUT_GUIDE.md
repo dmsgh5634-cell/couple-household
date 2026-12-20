@@ -11,7 +11,7 @@
    ↓  (아이폰 단축어 자동화: "메시지 수신 시")
 POST https://<project-ref>.supabase.co/functions/v1/sms-ingest
    Headers: x-ingest-secret: <SMS_INGEST_SECRET>
-   Body:    { "text": "<문자 원문>", "sender": "<발신자>" }
+   Body:    { "text": "<문자 원문>", "sender": "<발신자>", "owner": "은호" }   ← owner 는 선택
    ↓  (Edge Function)
 제외 규칙(정수기 등) → 치환 규칙 → 카드사 파싱 → 카드 매칭(즉시결제 여부) → SHA-256 중복 검사 → INSERT
 ```
@@ -92,6 +92,12 @@ curl -s -X POST "https://$PROJECT_REF.supabase.co/functions/v1/sms-ingest" \
 curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$PROJECT_REF.supabase.co/functions/v1/sms-ingest" \
   -H "x-ingest-secret: wrong" -H "Content-Type: application/json" -d '{"text":"..."}'
 # → 401
+
+# 3-6) 카드 소유자 힌트(owner) 지정 — 같은 발급사/서브카드가 여러 장일 때
+curl -s -X POST "https://$PROJECT_REF.supabase.co/functions/v1/sms-ingest" \
+  -H "x-ingest-secret: $SECRET" -H "Content-Type: application/json" \
+  -d '{"text":"OOO 님, 현대 네이버 승인 100,000원 일시불, 12/16 16:09 가맹점명","owner":"은호"}'
+# → 은호네이버 / 소이네이버 가 함께 있어도 owner 에 해당하는 카드를 우선 매칭
 ```
 
 ---
@@ -123,6 +129,12 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST "https://$PROJECT_REF.supabase.
 | `sender` | 텍스트 | **발신자** (변수) |
 | `received_at` | 텍스트 | (선택) **현재 날짜** → 날짜 포맷 `ISO 8601` (없으면 서버 수신 시각 사용) |
 | `book_name` | 텍스트 | (선택) `은호` 처럼 고정 가계부를 강제하고 싶을 때만. 기본은 매칭된 카드의 기본 가계부 → 없으면 기본 가계부 |
+| `owner` | 텍스트 | (선택) `은호` 또는 `소이`. `은호네이버`·`소이네이버`처럼 같은 발급사/서브카드 카드가 2장 이상이고 승인 문자에 끝 4자리가 없을 때 **소유자 카드 우선 매칭**에 사용. 키 이름은 `owner` 대신 `user`·`holder` 도 같은 값으로 인정 |
+
+> `owner` 사용법: 값은 `은호` / `소이` 로 보내면 됩니다(`이은호`→`은호`, `이소이`→`소이`, `은호님`→`은호` 로 자동 정규화).
+> 후보 중 카드 이름이 `은호*` 또는 `소이*` 인 카드가 정확히 1장이면 그 카드를 신뢰도 `high` 로 선택하고, 여러 장이면 그 안에서 가나다순으로 고릅니다.
+> `owner` 를 생략해도 문자 원문에 `은호`/`소이`(또는 `이은호`/`이소이`)가 단어 경계로 있으면 자동 감지하며, 가맹점명(`소이마트` 등) 안의 글자는 감지하지 않습니다.
+> 카드 끝 4자리(`last4`)가 문장에 있어 일치하는 카드가 있으면 `owner` 보다 끝 4자리 매칭이 우선합니다.
 
 > 팁: JSON 본문 대신 "요청 본문"을 `텍스트`로 고르고 값에 메시지 내용 변수만 넣어도 됩니다
 > (함수가 JSON 이 아닌 본문을 `text` 원문으로 받습니다). 다만 발신자·가계부 지정이 안 되므로 JSON 방식을 권장합니다.
@@ -177,7 +189,8 @@ values
 | 금액 | `15,000원` 형태. **잔액·누적·한도·가용·잔여·포인트·캐시백·할인·적립** 뒤 금액은 제외 |
 | 일시 | `12/19 14:32`, `12.19 14:32`, `12월 19일 14:32`, `2026-12-19 14:32`. 연도가 없으면 수신일 기준(연말/연초 자동 보정), 시간대는 Asia/Seoul |
 | 가맹점 | 금액/일시불/날짜·시간 뒤의 꼬리 문장. `(주)`·마스킹 카드번호(`1234*`)·마스킹 이름(`홍*동`)·키워드는 제거 |
-| 카드 매칭 | 제휴/서브 카드명 우선(`네이버` → `은호네이버`, `에너지` → `은호에너지`, `롯데` → `은호롯데`) → 발급사 일치 + `last4` 일치(높은 신뢰도) → 발급사 단일 후보 → 이름에 발급사 핵심어 포함(`은호네이버` ↔ `네이버페이`) |
+| 카드 매칭 | 제휴/서브 카드명 우선(`네이버` → `은호네이버`, `에너지` → `은호에너지`, `롯데` → `은호롯데`) → 발급사 일치 + `last4` 일치(높은 신뢰도) → 발급사 단일 후보 → **소유자(owner) 힌트 또는 문자 원문의 `은호`/`소이` 자동 감지로 이름이 `은호*`/`소이*` 인 카드 우선 매칭(후보 1장이면 high)** → 이름에 발급사 핵심어 포함(`은호네이버` ↔ `네이버페이`) → 가나다순 |
+| 소유자(owner) | 요청 본문 `owner`(별칭 `user`·`holder`)가 최우선 → 없으면 문자 원문에서 `이은호`/`은호`→`은호`, `이소이`/`소이`→`소이` 자동 감지(한글 단어 내부·가맹점명 오탐 방지) |
 | 즉시결제 | 매칭된 카드의 `is_instant_settlement = true` 이면 `is_instant_settlement=true`, `settlement_status='unsettled'` 로 저장 → 앱 카드 화면의 **즉시결제 정산판**에 표시 |
 | 가계부 귀속 | 요청 `book_id` → `book_name` → 카드의 `default_book_id` → 기본 가계부 |
 | 중복 방지 | `ingest_hash = SHA-256(발신자 + 정규화 원문)` — 1차 조회 + `ledger_transactions_ingest_hash_uidx` unique index 2차 방어 |
