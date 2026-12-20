@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f766e">
+<meta name="theme-color" content="#ffffff">
 <meta name="description" content="부부 전용 가계부 — 함쓰 가계부를 대체하는 0원 Supabase 실시간 동기화 가계부">
 <!-- GitHub Pages 배포 저장소: couple-household — https://dmsgh5634-cell.github.io/couple-household/ -->
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -150,7 +150,7 @@ ul{margin:0;padding:0}
 .side-mode{font-size:11px;color:var(--muted);line-height:1.45;word-break:break-all}
 
 .topbar{padding:14px 14px 8px;display:flex;flex-direction:column;gap:10px;min-width:0}
-@media (min-width:1024px){ .topbar{padding:18px 26px 8px;flex-direction:row;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:30;background:linear-gradient(var(--bg) 70%,rgba(244,242,237,0));backdrop-filter:blur(6px)} }
+@media (min-width:1024px){ .topbar{padding:18px 26px 8px;flex-direction:row;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:30;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
 .topbar-brand{display:flex;align-items:center;gap:8px;min-width:0}
 .topbar-brand .logo{font-size:19px}
 .topbar-brand .name{font-weight:800;font-size:15px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -348,8 +348,8 @@ ul{margin:0;padding:0}
 
 /* ============================== 모바일 홈/탭 레이아웃 개편 ============================== */
 :root{--expense-warm:#d9482b}
-.topbar{padding:8px 12px 0;display:flex;flex-direction:column;gap:5px;min-width:0}
-@media (min-width:1024px){ .topbar{padding:12px 26px 0;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px;position:sticky;top:0;z-index:30;background:linear-gradient(var(--bg) 78%,rgba(244,242,237,0));backdrop-filter:blur(6px)} }
+.topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 12px 0;display:flex;flex-direction:column;gap:5px;min-width:0}
+@media (min-width:1024px){ .topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 26px 0;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px;position:sticky;top:0;z-index:30;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
 .view-root{min-width:0;padding:0 12px calc(92px + env(safe-area-inset-bottom));flex:1}
 @media (min-width:1024px){ .view-root{padding:0 26px 44px} }
 
@@ -409,7 +409,7 @@ ul{margin:0;padding:0}
 .cal-side{display:none;flex-direction:column;gap:12px;min-width:0}
 @media (min-width:1024px){ .cal-side{display:flex} }
 .cal-card{padding:7px 7px 5px}
-.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;touch-action:pan-y}
 .cal-dow{text-align:center;font-size:10px;font-weight:800;color:var(--muted);padding:1px 0 3px}
 .cal-dow.sun{color:var(--income)}
 .cal-dow.sat{color:var(--expense)}
@@ -620,9 +620,11 @@ ul{margin:0;padding:0}
 .reset-warn{font-size:12px;line-height:1.65;color:var(--ink-2)}
 
 /* ============================== 7종 UI/UX 개편 ============================== */
-/* 2) 상단 헤더 불투명 · blur 제거 (iOS Safari/PWA 글씨 흐림 수정) */
-.topbar{background:#ffffff !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;-webkit-font-smoothing:antialiased;z-index:30;isolation:isolate;position:relative}
-@media (min-width:1024px){ .topbar{background:#ffffff !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30} }
+/* 2) 상단 헤더 불투명 · blur 제거 (iOS Safari/PWA 글씨 흐림 수정)
+   - padding-top: max(12px, env(safe-area-inset-top) + 8px) 로 상태바·다이나믹 아일랜드 아래로 내려오게 함
+   - 배경 #ffffff 가 safe-area-inset-top 영역까지 단단히 채움 (background-image/filter/opacity/mask 없음) */
+.topbar{background:#ffffff !important;background-color:#ffffff !important;background-image:none !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;filter:none !important;opacity:1 !important;-webkit-mask-image:none !important;mask-image:none !important;-webkit-font-smoothing:antialiased;z-index:30;isolation:isolate;position:relative;padding-top:max(12px, calc(env(safe-area-inset-top) + 8px)) !important}
+@media (min-width:1024px){ .topbar{background:#ffffff !important;background-color:#ffffff !important;background-image:none !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;filter:none !important;opacity:1 !important;-webkit-mask-image:none !important;mask-image:none !important;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30;padding-top:max(12px, calc(env(safe-area-inset-top) + 8px)) !important} }
 .app-header,.book-tabs,.book-tabs button,.month-bar,.subtab-bar{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 .app-header{background:#ffffff;position:relative;z-index:1}
 /* 3) 가계부 4개 원터치 칩 */
@@ -684,6 +686,68 @@ ul{margin:0;padding:0}
 .tag-trend-pill-box{fill:#fff;stroke:#bfe0db;stroke-width:1}
 .tag-trend-pill-txt{font-size:9.5px;font-weight:800;fill:var(--accent-ink)}
 
+/* 4-2) 태그 리포트 — 분류별 집계 카드 · 비중/합계 · 월별 추이 */
+.cat-report-total{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,#fff,#f3faf8);min-width:0;flex-wrap:wrap;row-gap:2px}
+.cat-report-total .crt-main{display:flex;flex-direction:column;gap:1px;min-width:0}
+.cat-report-total .crt-l{font-size:11px;font-weight:800;color:var(--ink-2)}
+.cat-report-total .crt-v{font-size:18px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--accent-ink);white-space:nowrap}
+.cat-report-total .crt-s{font-size:10.5px;color:var(--muted);font-weight:700;white-space:nowrap}
+.cat-group-bars{display:flex;flex-direction:column;gap:5px;margin-top:8px;min-width:0}
+.cat-group-row{display:grid;grid-template-columns:minmax(0,88px) minmax(0,1fr) auto;gap:7px;align-items:center;min-width:0;font-size:11.5px;padding:2px 0}
+.cat-group-row .cgr-name{font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cat-group-row .cgr-track{height:8px;border-radius:999px;background:#eeeae0;overflow:hidden;display:block;min-width:0}
+.cat-group-row .cgr-fill{display:block;height:100%;border-radius:999px}
+.cat-group-row .cgr-val{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:800;font-size:11px}
+.cat-card-list{display:flex;flex-direction:column;gap:6px;margin-top:10px;min-width:0}
+.cat-report-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0;width:100%;text-align:left}
+.cat-report-card .crc-ic{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:15px;border:1.5px solid var(--line-strong);background:var(--surface-2);flex:none}
+.cat-report-card .crc-main{min-width:0}
+.cat-report-card .crc-top{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-width:0}
+.cat-report-card .crc-name{font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.cat-report-card .crc-meta{display:block;font-size:10px;color:var(--muted);font-weight:600;margin-top:2px}
+.cat-report-card .crc-bar{display:block;height:4px;border-radius:999px;background:#eeeae0;overflow:hidden;margin-top:4px}
+.cat-report-card .crc-bar>span{display:block;height:100%;border-radius:999px}
+.cat-report-card .crc-right{display:flex;flex-direction:column;align-items:flex-end;gap:1px;flex:none}
+.cat-report-card .crc-amount{font-size:13px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cat-report-card .crc-pct{font-size:9.5px;color:var(--muted);font-weight:700;white-space:nowrap}
+.cat-trend{margin-top:10px;padding:8px 9px 7px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0}
+.cat-trend-cols{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;align-items:end;margin-top:4px}
+.cat-trend-col{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0}
+.cat-trend-amt{font-size:8.5px;font-weight:800;color:var(--accent-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-variant-numeric:tabular-nums}
+.cat-trend-barwrap{height:50px;width:100%;display:flex;align-items:flex-end;justify-content:center}
+.cat-trend-bar{width:66%;max-width:22px;border-radius:6px 6px 3px 3px;background:#0f766e;min-height:2px}
+.cat-trend-col.cur .cat-trend-bar{background:#059669}
+.cat-trend-m{font-size:9px;font-weight:700;color:var(--ink-2);white-space:nowrap}
+.cat-trend-col.cur .cat-trend-m{color:var(--accent-ink);font-weight:800}
+
+/* ============================== 더보기 폴더형 메뉴 ============================== */
+.settings-menu-card{padding:8px 6px}
+.settings-folder-list{display:flex;flex-direction:column}
+.settings-folder-item{display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;padding:11px 10px;border-radius:12px;text-align:left;border-bottom:1px solid var(--line);min-width:0}
+.settings-folder-item:last-child{border-bottom:0}
+.settings-folder-item:hover{background:var(--surface-2)}
+.settings-folder-item:active{background:var(--surface-3)}
+.settings-folder-item .sf-ic{width:38px;height:38px;border-radius:11px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;font-size:18px;flex:none}
+.settings-folder-item .sf-main{min-width:0;display:flex;flex-direction:column;gap:1px}
+.settings-folder-item .sf-title{font-size:13.5px;font-weight:800;letter-spacing:-.01em;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-folder-item .sf-desc{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-folder-item .sf-chev{font-size:18px;font-weight:800;color:var(--muted);flex:none;line-height:1}
+.settings-backbar{display:flex;align-items:center;gap:8px;margin:4px 0 8px;min-width:0;flex-wrap:wrap}
+.settings-backbar .settings-back{font-weight:800;flex:none}
+.settings-backbar .settings-subtitle{font-size:12.5px;font-weight:800;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+/* ============================== 일일 내역 — 월 전체 날짜별 그룹 ============================== */
+.daily-head-card{margin-bottom:10px}
+.daily-day-group{padding:10px 12px 8px}
+.daily-day-group + .daily-day-group{margin-top:10px}
+.daily-day-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;row-gap:4px;padding:2px 2px 8px;border-bottom:1px solid var(--line);margin-bottom:2px;min-width:0}
+.daily-day-title{display:flex;align-items:center;gap:5px;min-width:0;font-size:13px;font-weight:800;letter-spacing:-.01em}
+.daily-day-title b{white-space:nowrap}
+.daily-day-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;row-gap:2px;font-size:10.5px;min-width:0}
+.daily-sum{font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
+.daily-sum.inc{color:var(--income)}
+.daily-sum.exp{color:var(--expense)}
+
 /* 5) 내역 수정 팝업 개편 */
 #txEditModal{position:relative;transition:transform .16s ease}
 #txEditModal.tx-pulling{transition:none}
@@ -717,8 +781,8 @@ ul{margin:0;padding:0}
 .picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px 10px;border-bottom:1px solid var(--line);flex:none}
 .picker-head h2{font-size:15px;font-weight:800}
 .picker-body{display:grid;grid-template-columns:96px minmax(0,1fr);flex:1;min-height:0}
-.picker-groups{border-right:1px solid var(--line);background:var(--surface-2);overflow-y:auto;padding:8px 6px;display:flex;flex-direction:column;gap:3px}
-.picker-group-btn{width:100%;text-align:left;padding:8px 8px;border-radius:10px;font-size:11.5px;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.picker-groups{border-right:1px solid var(--line);background:var(--surface-2);overflow-y:auto;min-height:0;padding:8px 6px;display:flex;flex-direction:column;gap:3px}
+.picker-group-btn{flex:0 0 auto;flex-shrink:0;min-height:38px;width:100%;text-align:left;padding:8px 6px;border-radius:10px;font-size:11.5px;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .picker-group-btn.active{background:#fff;color:var(--accent-ink);font-weight:800;box-shadow:0 1px 2px rgba(0,0,0,.08),inset 0 0 0 1px var(--accent)}
 .picker-items-wrap{overflow-y:auto;padding:10px;min-width:0}
 .picker-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
@@ -738,6 +802,11 @@ ul{margin:0;padding:0}
 .picker-foot .btn.picker-done:disabled{opacity:.45}
 .picker-edit-hint{font-size:10px;color:var(--muted);font-weight:700;padding:0 10px 6px}
 .picker-modal.edit-mode .pick-star{box-shadow:0 0 0 1px #f59e0b}
+
+/* iOS Safari 입력칸 터치 시 자동 확대 방지 — 모바일에서 모든 input/select/textarea 글자 16px 이상 */
+@media (max-width:1023px){
+  input, select, textarea, .input, .select, .textarea { font-size:16px !important; }
+}
 </style>
 </head>
 <body>
