@@ -1136,47 +1136,86 @@ def run_demo_viewport(browser, name, width, height):
     r.check("통계 — 사용자별 비중 카드 완전 삭제", page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot") and page.locator('#viewRoot [data-action="stats-user"]').count() == 0)
     top_stats = page.evaluate("""() => { const c = document.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); return {h: Math.round(r.height), rows: rows.length}; }""")
     r.check("통계 상단 필터 컴팩트 2~3줄", bool(top_stats) and top_stats["rows"] <= 3 and top_stats["h"] <= 130, str(top_stats))
-    # 도넛 — 기존 범례(.legend) 완전 제거 · 조각 위 직접 라벨(분류명 + %) · 가운데 금액이 안쪽 구멍 안에 맞춤 · 하단 목록 카드 1개
+    # 도넛 — 기존 범례(.legend) 없음 · 조각 바깥 지시선(꺾은선) + 외부 2줄 라벨(분류명 / %) · 가운데 금액 구멍 맞춤 · 하단 목록 카드 1개
     stats_top = page.evaluate("""() => {
       const root = document.querySelector('#viewRoot');
-      const box = root.querySelector('.donut-box'), v = root.querySelector('.donut-center .v');
+      const card = root.querySelector('#statsDonutCard');
+      const chart = card ? card.querySelector('.donut-chart') : null;
+      const box = card ? card.querySelector('.donut-box') : null;
+      const v = card ? card.querySelector('.donut-center .v') : null;
+      const chr = chart ? chart.getBoundingClientRect() : null;
       const br = box ? box.getBoundingClientRect() : null, vr = v ? v.getBoundingClientRect() : null;
       const boxCx = br ? br.left + br.width / 2 : 0, boxCy = br ? br.top + br.height / 2 : 0;
-      const labels = Array.from(root.querySelectorAll('.donut-slice-label')).map(e => {
-        const r = e.getBoundingClientRect();
-        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        const ang = (Math.atan2(cx - boxCx, -(cy - boxCy)) * 180 / Math.PI + 360) % 360;
-        const w = e.scrollWidth;
-        return {text: e.textContent.trim(), pct: Number(e.dataset.pct || 0), arc: Number(e.dataset.arc || 0), w, cx, cy, ang,
-                dist: Math.hypot(cx - boxCx, cy - boxCy), half: (w / 2 + 2) / 54 * 180 / Math.PI};
+      const R = e => { const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height}; };
+      const callouts = Array.from(card ? card.querySelectorAll('.donut-callout') : []).map(g => {
+        const nm = g.querySelector('.donut-callout-name'), pc = g.querySelector('.donut-callout-pct'), ln = g.querySelector('.donut-callout-line');
+        const nr = nm ? R(nm) : null, pr = pc ? R(pc) : null;
+        const pts = ln ? (ln.getAttribute('points') || '').trim().split(' ').map(s => s.split(',').map(Number)) : [];
+        const gb = nr && pr ? {l: Math.min(nr.l, pr.l), r: Math.max(nr.r, pr.r), t: Math.min(nr.t, pr.t), b: Math.max(nr.b, pr.b)} : null;
+        return {
+          key: g.dataset.key || '', name: nm ? nm.textContent.trim() : '', pctTxt: pc ? pc.textContent.trim() : '', pct: Number(g.dataset.pctInt || 0),
+          side: g.dataset.side || '', nameTag: nm ? nm.tagName.toLowerCase() : '', pctTag: pc ? pc.tagName.toLowerCase() : '',
+          nameTransform: nm ? getComputedStyle(nm).transform : '', pctTransform: pc ? getComputedStyle(pc).transform : '',
+          nameX: nm ? nm.getAttribute('x') : null, pctX: pc ? pc.getAttribute('x') : null,
+          nameY: nm ? Number(nm.getAttribute('y')) : null, pctY: pc ? Number(pc.getAttribute('y')) : null,
+          anchor: nm ? nm.getAttribute('text-anchor') : '', lineTag: ln ? ln.tagName.toLowerCase() : '', points: pts, lineColor: ln ? ln.getAttribute('stroke') : '',
+          lineDisplay: ln ? getComputedStyle(ln).display : '',
+          startDist: pts.length ? Math.hypot(pts[0][0] - 170, pts[0][1] - 110) : 0,
+          nr, pr, block: gb
+        };
       });
-      let noOverlap = true;
-      for (let i = 0; i < labels.length; i++) for (let j = i + 1; j < labels.length; j++) {
-        let d = Math.abs(labels[i].ang - labels[j].ang); if (d > 180) d = 360 - d;
-        if (d < labels[i].half + labels[j].half) noOverlap = false;
+      let overlaps = [];
+      for (let i = 0; i < callouts.length; i++) for (let j = i + 1; j < callouts.length; j++) {
+        const a = callouts[i].block, b = callouts[j].block;
+        if (!a || !b) continue;
+        if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5) overlaps.push([callouts[i].name, callouts[j].name]);
       }
       const cards = Array.from(root.querySelectorAll('.card'));
       return {
         legendCount: root.querySelectorAll('.legend, .legend-row').length,
+        oldSlice: root.querySelectorAll('.donut-slice-label').length,
+        calloutSvgCount: card ? card.querySelectorAll('svg.donut-callouts').length : 0,
         donutCount: root.querySelectorAll('#statsDonutCard .donut-box').length,
         listCards: cards.filter(c => c.id === 'statsListCard' || /분류그룹별|분류별/.test((c.querySelector('h3') || {}).textContent || '')).length,
         v: vr ? {w: vr.width, h: vr.height, fs: parseFloat(getComputedStyle(v).fontSize), l: vr.left, r: vr.right,
                  insideHole: vr.left >= boxCx - 42 + 4 && vr.right <= boxCx + 42 - 4, fits: vr.width <= 74} : null,
-        labels, labelsOnRing: labels.length > 0 && labels.every(l => l.dist >= 50 && l.dist <= 58),
-        labelsFitArc: labels.every(l => l.w <= l.arc + 0.5), labelsNoOverlap: noOverlap,
-        labelTextsOk: labels.every(l => /^.+ [0-9]+%$/.test(l.text)), labelPctOk: labels.every(l => l.pct >= 5),
+        boxCx, boxCy, chartRect: chr ? {l: chr.left, r: chr.right, t: chr.top, b: chr.bottom, w: chr.width, h: chr.height} : null,
+        callouts, overlaps,
+        calloutOverflow: callouts.filter(c => !c.block || !chr || c.block.l < chr.left - 0.5 || c.block.r > chr.right + 0.5 || c.block.t < chr.top - 0.5 || c.block.b > chr.bottom + 0.5).map(c => c.name),
+        chartSW: chart ? chart.scrollWidth : 0, chartCW: chart ? chart.clientWidth : 0,
+        docOverflow: Math.round(document.documentElement.scrollWidth - innerWidth),
         rowNames: Array.from(root.querySelectorAll('#statsListCard .sbr-name')).map(e => e.textContent.trim())
       };
     }""")
-    st_labels = stats_top.get("labels", [])
-    r.check("통계 도넛 — 기존 범례(.legend) 완전 제거 + 하단 분류별 지출 목록 카드 1개만 유지",
-            stats_top.get("legendCount") == 0 and stats_top.get("donutCount") == 1 and stats_top.get("listCards") == 1
-            and len(stats_top.get("rowNames", [])) >= 1, str({k: stats_top.get(k) for k in ("legendCount", "donutCount", "listCards")}))
-    r.check("통계 도넛 — 조각 위 직접 라벨(분류명 + %) · 5% 이상 넓은 조각만 표시 · 얇은 조각 생략 · 서로 겹침 0 · 링 위 안착",
-            len(st_labels) >= 2 and stats_top.get("labelTextsOk") and stats_top.get("labelPctOk")
-            and stats_top.get("labelsOnRing") and stats_top.get("labelsFitArc") and stats_top.get("labelsNoOverlap")
-            and all(st_labels[i]["text"].split(" ")[0] in stats_top.get("rowNames", []) for i in range(len(st_labels))),
-            str([{k: l[k] for k in ("text", "pct", "w", "arc", "dist")} for l in st_labels]))
+    st_labels = stats_top.get("callouts", [])
+    def _callout_line_ok(c):
+        pts = c["points"]
+        sgn = 1 if c["side"] == "right" else -1
+        return (c["nameTag"] == "text" and c["pctTag"] == "text" and c["lineTag"] == "polyline" and len(pts) == 3
+                and c["nameTransform"] in ("none", "") and c["pctTransform"] in ("none", "")
+                and c["nameX"] == c["pctX"] and c["pctY"] is not None and c["nameY"] is not None and c["pctY"] > c["nameY"]
+                and c["pctTxt"] == (str(c["pct"]) + "%") and c["pct"] >= 1
+                and c["anchor"] == ("start" if c["side"] == "right" else "end")
+                and 64 <= c["startDist"] <= 72
+                and abs(pts[2][1] - pts[1][1]) <= 0.2 and (pts[2][0] - pts[1][0]) * sgn > 5
+                and c["lineColor"] and c["lineColor"] != "none" and c["lineDisplay"] != "none")
+    def _callout_outside(c):
+        if not c["block"]:
+            return False
+        if c["side"] == "right":
+            return c["block"]["l"] >= stats_top.get("boxCx", 0) + 66 - 1
+        return c["block"]["r"] <= stats_top.get("boxCx", 0) - 66 + 1
+    r.check("통계 도넛 — 기존 범례(.legend)·조각 안 라벨(.donut-slice-label) 제거 + 하단 분류별 지출 목록 카드 1개만 유지",
+            stats_top.get("legendCount") == 0 and stats_top.get("oldSlice") == 0 and stats_top.get("donutCount") == 1 and stats_top.get("listCards") == 1
+            and len(stats_top.get("rowNames", [])) >= 1, str({k: stats_top.get(k) for k in ("legendCount", "oldSlice", "donutCount", "listCards")}))
+    r.check("통계 도넛 — 조각 바깥 지시선(polyline 3점 꺾은선·조각 색) + 외부 2줄 수평 라벨(1줄 분류명 · 2줄 %) · 조각 안 글씨 0",
+            len(st_labels) >= 2 and stats_top.get("calloutSvgCount") == 1 and all(_callout_line_ok(c) for c in st_labels)
+            and all(c["name"] in stats_top.get("rowNames", []) for c in st_labels),
+            str([{k: c[k] for k in ("name", "pctTxt", "side", "points", "startDist")} for c in st_labels]))
+    r.check("통계 도넛 — 외부 라벨이 도넛 링 바깥에 배치 · 좌우 반원 충돌 보정으로 라벨 겹침 0 · 카드/차트 안 안착 · 가로 넘침 0",
+            all(_callout_outside(c) for c in st_labels) and stats_top.get("overlaps") == [] and stats_top.get("calloutOverflow") == []
+            and stats_top.get("chartSW", 0) <= stats_top.get("chartCW", 0) + 1 and stats_top.get("docOverflow", 1) <= 0,
+            str({"overlaps": stats_top.get("overlaps"), "out": stats_top.get("calloutOverflow"), "doc": stats_top.get("docOverflow")}))
     r.check("통계 도넛 — 가운데 총 지출 금액이 안쪽 구멍(지름 84px) 좌우 여유 있게 맞춤(폰트 ≤ 14px)",
             bool(stats_top.get("v")) and stats_top["v"]["fits"] and stats_top["v"]["insideHole"] and stats_top["v"]["fs"] <= 14,
             str(stats_top.get("v")))
@@ -1189,6 +1228,33 @@ def run_demo_viewport(browser, name, width, height):
     page.click('#viewRoot [data-action="stats-level"][data-val="cat"]'); page.wait_for_timeout(160)
     cat_rows = page.locator("#viewRoot .bar-row.tap").count()
     r.check("분류그룹 ↔ 분류 토글 — 분류 항목 수 증가", group_rows > 0 and cat_rows >= group_rows, f"{group_rows} → {cat_rows}")
+    # 분류 단위(조각 수·왼쪽 몰림이 더 많은 상태)에서도 지시선·2줄 라벨이 겹치지 않고 카드 안에 안착하는지
+    cat_donut = page.evaluate("""() => {
+      const card = document.querySelector('#statsDonutCard');
+      if (!card) return null;
+      const R = e => { const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height}; };
+      const chr = card.querySelector('.donut-chart').getBoundingClientRect();
+      const cs = Array.from(card.querySelectorAll('.donut-callout')).map(g => {
+        const nm = g.querySelector('.donut-callout-name'), pc = g.querySelector('.donut-callout-pct'), ln = g.querySelector('.donut-callout-line');
+        const nr = R(nm), pr = R(pc);
+        const pts = ln ? (ln.getAttribute('points') || '').trim().split(' ').map(s => s.split(',').map(Number)) : [];
+        return {name: nm.textContent.trim(), pctTxt: pc.textContent.trim(), side: g.dataset.side, lines: g.querySelectorAll('polyline.donut-callout-line').length,
+                pts, block: {l: Math.min(nr.l, pr.l), r: Math.max(nr.r, pr.r), t: Math.min(nr.t, pr.t), b: Math.max(nr.b, pr.b)}};
+      });
+      let overlaps = [];
+      for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
+        const a = cs[i].block, b = cs[j].block;
+        if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0.5 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 0.5) overlaps.push([cs[i].name, cs[j].name]);
+      }
+      const sideCounts = {right: cs.filter(c => c.side === 'right').length, left: cs.filter(c => c.side === 'left').length};
+      return {n: cs.length, labels: cs.map(c => c.name + ' ' + c.pctTxt + ' ' + c.side), lines: cs.filter(c => c.lines === 1 && c.pts.length === 3).length, sideCounts,
+              overlaps, out: cs.filter(c => c.block.l < chr.left - 0.5 || c.block.r > chr.right + 0.5 || c.block.t < chr.top - 0.5 || c.block.b > chr.bottom + 0.5).length,
+              docOverflow: Math.round(document.documentElement.scrollWidth - innerWidth)};
+    }""")
+    r.check("통계 도넛(분류 단위) — 상위 7 + 기타 여러 조각이 좌우에 몰려도 지시선·2줄 라벨 겹침 0 · 카드 안 안착 · 가로 넘침 0",
+            bool(cat_donut) and 4 <= cat_donut["n"] <= 8 and cat_donut["lines"] == cat_donut["n"] and cat_donut["overlaps"] == []
+            and cat_donut["out"] == 0 and cat_donut["docOverflow"] <= 0 and cat_donut["sideCounts"]["left"] >= 2 and cat_donut["sideCounts"]["right"] >= 2,
+            str(cat_donut))
     # 전역 .bar-track/.bar-fill — display:block + 실제 채움 폭 > 0 · 최대 금액 대비 비례
     stats_fill = page.evaluate("""() => {
       const rows = Array.from(document.querySelectorAll('#viewRoot .bar-row.tap'));
@@ -5745,6 +5811,477 @@ def run_round13_supabase_mock(browser):
     return r
 
 
+# =============================================================================
+# 보고서 → 분류별 → 분류별 추이(category_trend) 검증 (데모 + Supabase mock)
+# =============================================================================
+def _cattrend_expected(page, period="6m", category_group="", category_id="", report_tags=None, exclude_card_tag=False):
+    """데모 localStorage 스토어에서 분류별 추이(category_trend)와 같은 필터·기간의 월별 기대값을 계산."""
+    return page.evaluate("""(opts) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const bookId = '11111111-1111-4111-8111-111111111101';
+      const sd = Math.max(1, Math.min(28, Number(s.settings.monthStartDay) || 1));
+      const pad = n => String(n).padStart(2, '0');
+      const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+      const addMonths = (mk, delta) => { const p = mk.split('-').map(Number); const d = new Date(p[0], p[1] - 1 + delta, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
+      const now = new Date();
+      const base = now.getFullYear() + '-' + pad(now.getMonth() + 1);
+      const range = mk => {
+        const p = mk.split('-').map(Number); const y = p[0], m = p[1];
+        if (sd === 1) return { from: mk + '-01', to: ymd(new Date(y, m, 0)) };
+        return { from: ymd(new Date(y, m - 1, sd)), to: ymd(new Date(y, m, sd - 1)) };
+      };
+      const catById = id => (s.categories || []).find(c => c.id === id) || null;
+      const rf = (opts.reportTags || []).filter(Boolean);
+      const isCardTag = t => (t.tags || []).some(tg => String(tg).indexOf('카드') >= 0);
+      const matchCat = t => {
+        if (opts.categoryId) return t.categoryId === opts.categoryId;
+        if (opts.categoryGroup) { const c = catById(t.categoryId); return (c ? c.parent : '미분류') === opts.categoryGroup; }
+        return true;
+      };
+      const pass = t => {
+        if (t.bookId !== bookId || t.kind !== 'expense') return false;
+        if (rf.length && !(t.tags || []).some(x => rf.indexOf(x) >= 0)) return false;
+        if (opts.excludeCardTag && isCardTag(t)) return false;
+        if (!matchCat(t)) return false;
+        return true;
+      };
+      const months = [];
+      if (opts.period === 'all') {
+        let minMk = '';
+        for (const t of s.transactions) {
+          if (!pass(t)) continue;
+          const mk = String(t.date || '').slice(0, 7);
+          if (mk > base) continue;
+          if (!minMk || mk < minMk) minMk = mk;
+        }
+        if (!minMk) minMk = addMonths(base, -5);
+        let cur = minMk, guard = 0;
+        while (cur <= base && guard < 120) { months.push(cur); cur = addMonths(cur, 1); guard++; }
+      } else if (opts.period === 'month') {
+        for (let i = 5; i >= 0; i--) months.push(addMonths(base, -i));
+      } else {
+        const n = opts.period === '3m' ? 3 : (opts.period === '12m' ? 12 : 6);
+        for (let i = n - 1; i >= 0; i--) months.push(addMonths(base, -i));
+      }
+      const rows = months.map(mk => {
+        const rr = range(mk); let amount = 0, count = 0;
+        for (const t of s.transactions) {
+          if (!pass(t)) continue;
+          if (t.date < rr.from || t.date > rr.to) continue;
+          amount += Number(t.amount) || 0; count += 1;
+        }
+        return { mk, amount, count };
+      });
+      return { base, months, rows, total: rows.reduce((a, r) => a + r.amount, 0), totalCount: rows.reduce((a, r) => a + r.count, 0) };
+    }""", {"period": period, "categoryGroup": category_group or "", "categoryId": category_id or "", "reportTags": report_tags or [], "excludeCardTag": exclude_card_tag})
+
+
+def _cattrend_block_info(page, report_id=None):
+    """분류별 추이 리포트 블록 DOM 정보(월별 행·막대·금액·건수·레이아웃 측정값)를 읽는다."""
+    return page.evaluate("""(rid) => {
+      const blk = rid ? document.querySelector('.tag-report-block[data-report-id="' + rid + '"]') : document.querySelector('.tag-report-block[data-metric="category_trend"]');
+      if (!blk) return null;
+      const q = sel => blk.querySelector(sel);
+      const num = txt => Number(String(txt || '').replace(/[^0-9]/g, '') || 0);
+      const nl = txt => String(txt || '').split(String.fromCharCode(10)).join(' | ');
+      const rect = e => { if (!e) return null; const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, l: r.left, r: r.right, t: r.top, b: r.bottom}; };
+      const rows = Array.from(blk.querySelectorAll('.ct-row')).map(row => {
+        const fill = row.querySelector('.bar-fill');
+        const track = row.querySelector('.bar-track');
+        const top = row.querySelector('.ct-top');
+        const amt = row.querySelector('.ct-amt');
+        const kids = top ? Array.from(top.children).map(c => ({ cls: c.className, text: c.textContent.trim(), rect: rect(c) })) : [];
+        return {
+          cls: row.className, tag: row.tagName, action: row.dataset.action || '', month: row.dataset.month || '',
+          amount: Number(row.dataset.amount || 0), count: Number(row.dataset.count || 0), text: nl(row.innerText),
+          amtTxt: amt ? amt.textContent.trim() : '', amtNum: num(amt ? amt.textContent : ''),
+          cntTxt: (row.querySelector('.ct-cnt') || {}).textContent || '',
+          deltaTxt: (row.querySelector('.ct-delta') || {}).textContent || '',
+          fill: fill ? rect(fill) : null, track: track ? rect(track) : null, fillStyle: fill ? fill.style.width : '',
+          rowSW: row.scrollWidth, rowCW: row.clientWidth, rowRect: rect(row), amtRect: rect(amt), topRect: rect(top), kids
+        };
+      });
+      return {
+        metric: blk.dataset.metric, group: blk.dataset.categoryGroup || '', catId: blk.dataset.categoryId || '',
+        headTxt: nl(blk.querySelector('.tag-report-head').innerText),
+        summaryV: num((q('.ct-summary .crt-v') || {}).textContent), summaryS: (q('.ct-summary .crt-s') || {}).textContent || '',
+        metaTxt: nl((q('.ct-meta') || {}).innerText),
+        rows, blockRect: rect(blk), blockSW: blk.scrollWidth, blockCW: blk.clientWidth,
+        docOverflow: Math.round(document.documentElement.scrollWidth - window.innerWidth),
+        badgeFilter: (q('.ct-filter-badge') || {}).textContent || '',
+        barCount: blk.querySelectorAll('.ct-fill').length, deltaCount: blk.querySelectorAll('.ct-delta').length
+      };
+    }""", report_id)
+
+
+def _cattrend_layout_ok(info):
+    """월별 행·금액·증감·막대가 카드 경계 안에서 겹침·넘침 없이 배치됐는지 검사."""
+    if not info or info["docOverflow"] > 0:
+        return False
+    br = info.get("blockRect")
+    if not br or info.get("blockSW", 0) > info.get("blockCW", 0) + 1:
+        return False
+    for r in info["rows"]:
+        rr, ar = r["rowRect"], r["amtRect"]
+        if r["rowSW"] > r["rowCW"] + 1:
+            return False
+        if rr["l"] < br["l"] - 0.5 or rr["r"] > br["r"] + 0.5 or rr["t"] < br["t"] - 0.5 or rr["b"] > br["b"] + 0.5:
+            return False
+        if ar and (ar["r"] > rr["r"] + 0.5 or ar["l"] < rr["l"] - 0.5 or ar["t"] < rr["t"] - 0.5 or ar["b"] > rr["b"] + 0.5):
+            return False
+        for k in r["kids"]:
+            kr = k["rect"]
+            if kr["l"] < rr["l"] - 0.5 or kr["r"] > rr["r"] + 0.5 or kr["t"] < rr["t"] - 0.5 or kr["b"] > rr["b"] + 0.5:
+                return False
+        ks = [k for k in r["kids"] if k["text"]]
+        for i in range(len(ks)):
+            for j in range(i + 1, len(ks)):
+                a, b = ks[i]["rect"], ks[j]["rect"]
+                if min(a["b"], b["b"]) - max(a["t"], b["t"]) > 2 and min(a["r"], b["r"]) - max(a["l"], b["l"]) > 0.5:
+                    return False
+        if r["fill"] and r["track"]:
+            fr, tr = r["fill"], r["track"]
+            if fr["w"] <= 0 or fr["h"] <= 0 or fr["w"] > tr["w"] + 0.5 or fr["l"] < tr["l"] - 0.5 or fr["r"] > tr["r"] + 0.5:
+                return False
+    return True
+
+
+def _cattrend_rows_match(info, exp):
+    if not info or len(info["rows"]) != len(exp["rows"]):
+        return False
+    if [r["month"] for r in info["rows"]] != exp["months"]:
+        return False
+    return all(r["amount"] == e["amount"] and r["count"] == e["count"] for r, e in zip(info["rows"], exp["rows"]))
+
+
+def _cattrend_extra_report(page, rid=None, metric="category_trend"):
+    """ledger_settings.extra(localStorage 미러)와 데모 store.settings.extra 에 저장된 리포트를 읽는다."""
+    return page.evaluate("""(opts) => {
+      const pick = groups => {
+        const g = (groups || []).find(x => x.id === 'tg_default');
+        return ((g || {}).reports || []).find(r => (opts.rid ? r.id === opts.rid : r.metric === opts.metric)) || null;
+      };
+      const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}');
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || '{}');
+      return { extra: pick((ex.tagReports || {}).groups), store: pick((((s.settings || {}).extra || {}).tagReports || {}).groups) };
+    }""", {"rid": rid or "", "metric": metric})
+
+
+def _cattrend_modal_save(page, name=None, metric=None, period=None, cat=None, tags=None, exclude=None):
+    f = 'form[data-form="tag-report"]'
+    if name is not None:
+        page.fill(f + ' input[name="name"]', name)
+    if metric is not None:
+        page.select_option(f + ' select[name="metric"]', value=metric)
+    if period is not None:
+        page.select_option(f + ' select[name="period"]', value=period)
+    if cat is not None:
+        page.select_option(f + ' select[name="categoryFilter"]', value=cat)
+    if tags is not None:
+        page.fill(f + ' input[name="tags"]', tags)
+    if exclude is not None:
+        chk = page.locator(f + ' input[type="checkbox"][name="excludeCardTag"]')
+        if exclude and not chk.is_checked():
+            chk.check()
+        elif (not exclude) and chk.is_checked():
+            chk.uncheck()
+    page.click(f + ' button[type="submit"]')
+    page.wait_for_timeout(340)
+
+
+def _cattrend_ensure_tab(page):
+    if not page.locator('#viewRoot [data-action="tag-report-tab"][data-tab="category"].active').count():
+        page.click('#viewRoot [data-action="tag-report-tab"][data-tab="category"]')
+        page.wait_for_timeout(160)
+
+
+def run_cattrend(browser, name, width, height):
+    """보고서 → 분류별 → 분류별 추이(category_trend) 추가·필터·기간·드릴·레이아웃 검증 (데모 모드)."""
+    r = Runner(f"cattrend-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"cattrend-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    mobile = width < 1024
+    go_view(page, "tags", width)
+    _cattrend_ensure_tab(page)
+    r.check("0) 기본 분류별 탭 — 기존 분류별 리포트 1개 유지", page.locator('.tag-report-block[data-metric="category"]').count() == 1 and page.locator('.tag-report-block').count() == 1)
+
+    # --- 모달: 지표 · 기간 · 분류 필터 선택지 ---
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(160)
+    modal = page.evaluate("""() => {
+      const f = document.querySelector('form[data-form="tag-report"]');
+      if (!f) return null;
+      const opts = sel => Array.from(f.querySelectorAll('select[name="' + sel + '"] option')).map(o => [o.value, o.textContent.trim()]);
+      return { metric: opts('metric'), period: opts('period'), cat: opts('categoryFilter'), excludeChk: f.querySelectorAll('input[type="checkbox"][name="excludeCardTag"]').length, tagsInput: f.querySelectorAll('input[name="tags"]').length };
+    }""")
+    r.check("1) 리포트 추가 모달 — 지표에 '분류별 추이 — 월별 변화'(category_trend) 선택지 + 기간 6m/12m + 분류 필터(전체/대분류 전체/소분류)",
+            bool(modal) and ["category_trend", "분류별 추이 — 월별 변화"] in modal["metric"]
+            and ["6m", "최근 6개월"] in modal["period"] and ["12m", "최근 12개월"] in modal["period"] and ["3m", "최근 3개월"] in modal["period"]
+            and ["", "전체 분류"] in modal["cat"] and any(v.startswith("g:식비") and "식비 전체" in t for v, t in modal["cat"])
+            and any(v.startswith("c:") and "식비 · 외식" in t for v, t in modal["cat"])
+            and modal["excludeChk"] == 1 and modal["tagsInput"] == 1, str(modal)[:400])
+
+    # --- A) 전체 분류 · 최근 6개월로 저장 ---
+    _cattrend_modal_save(page, name="분류별 추이", metric="category_trend", period="6m", cat="", tags="", exclude=False)
+    cur_tab = page.evaluate("() => (document.querySelector('.report-tabbar [data-action=\"tag-report-tab\"].active') || {}).dataset?.tab || ''")
+    blocks = page.eval_on_selector_all('.tag-report-block', "els => els.map(e => [e.dataset.metric, e.dataset.reportId])")
+    rid = next((bid for m, bid in blocks if m == "category_trend"), "")
+    r.check("2) 저장 즉시 분류별 탭 자동 전환 + 분류별 추이 카드 표시(분류별 1 + 분류별 추이 1)",
+            cur_tab == "category" and len(blocks) == 2 and bool(rid) and sum(1 for m, _ in blocks if m == "category") == 1, str(blocks))
+    saved = _cattrend_extra_report(page, rid=rid)
+    r.check("3) extra·store 저장 — metric=category_trend · period=6m · 분류 필터 없음 · 이름 '분류별 추이'",
+            bool(saved["extra"]) and saved["extra"]["metric"] == "category_trend" and saved["extra"]["period"] == "6m"
+            and saved["extra"].get("categoryGroup", "") == "" and saved["extra"].get("categoryId", "") == "" and saved["extra"].get("name") == "분류별 추이"
+            and bool(saved["store"]) and saved["store"]["metric"] == "category_trend", str(saved)[:260])
+    info = _cattrend_block_info(page, rid)
+    exp6 = _cattrend_expected(page, "6m")
+    r.check("4) 최근 6개월 월별 행 — 월 키·금액·건수가 데모 데이터 기대값과 일치 · 기간 합계/건수 표시",
+            bool(info) and _cattrend_rows_match(info, exp6) and info["summaryV"] == exp6["total"] and exp6["total"] > 0
+            and (str(exp6["totalCount"]) + "건") in info["summaryS"] and "분류별 추이" in info["headTxt"] and "최근 6개월" in info["headTxt"],
+            f"dom={info['summaryV'] if info else None}/{info['summaryS'] if info else None} exp={exp6['total']}/{exp6['totalCount']} rows={len(info['rows']) if info else 0}")
+    pos6 = [x for x in info["rows"] if x["amount"] > 0]
+    max6 = max([x["amount"] for x in info["rows"]] + [1])
+    bars_ok = all(x["fill"] and x["fill"]["w"] > 0 and x["track"] and x["track"]["w"] > 0
+                  and abs(x["fill"]["w"] / x["track"]["w"] - x["amount"] / max6) <= 0.01 for x in pos6)
+    zero_ok = all(x["fill"] is None for x in info["rows"] if x["amount"] <= 0)
+    r.check("5) 월별 가로 막대(.bar-track/.bar-fill) — 지출 있는 달은 .bar-fill 폭 > 0 · 최대 금액 비례 · 지출 없는 달은 막대 없음",
+            len(pos6) >= 2 and bars_ok and zero_ok and info["barCount"] == len(pos6), str([(x["month"], x["amount"], x["fill"]["w"] if x["fill"] else None) for x in info["rows"]]))
+    r.check("6) 월별 행 — 금액(원)·건수(N건)·전월 대비 증감(▲/▼/0%) 표시 · 전월 대비 증감 요소 존재",
+            all(x["amtTxt"].endswith("원") and x["amtNum"] == x["amount"] and x["cntTxt"].strip().endswith("건") for x in pos6)
+            and any(x["deltaTxt"].strip() for x in info["rows"]) and info["deltaCount"] >= 1
+            and any(("▲" in x["deltaTxt"] or "▼" in x["deltaTxt"] or "0%" in x["deltaTxt"]) for x in info["rows"]),
+            str([x["text"] for x in info["rows"]][:3]))
+    r.check("7) 분류별 추이 카드 레이아웃 — 행·금액·증감 겹침 0 · 카드/문서 가로 넘침 0", _cattrend_layout_ok(info), str(info["docOverflow"] if info else None))
+
+    # --- 월 행 탭 → 해당 월 분류별 상세 + 거래 내역 인라인 패널 ---
+    tgt = pos6[-1]
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] .ct-row[data-month="{tgt["month"]}"]').click(); page.wait_for_timeout(260)
+    drill = page.evaluate("""(m) => {
+      const d = document.querySelector('#catTrendDrillPanel');
+      if (!d) return null;
+      const blk = document.querySelector('.tag-report-block[data-metric="category_trend"]');
+      const rr = d.getBoundingClientRect(), br = blk.getBoundingClientRect();
+      const txt = d.innerText.split(String.fromCharCode(10)).join(' | ');
+      return { month: d.dataset.month || '', cats: d.querySelectorAll('.ctd-cat').length, tx: d.querySelectorAll('.tx-item').length, txt: txt,
+               overflowDoc: Math.round(document.documentElement.scrollWidth - window.innerWidth), inside: rr.left >= br.left - 0.5 && rr.right <= br.right + 0.5 };
+    }""", tgt["month"])
+    r.check("8) 월 행 탭 → 해당 월 분류별 지출·거래 내역 인라인 패널(건수·합계·분류 행·거래 목록) 표시 · 카드 안에 안착",
+            bool(drill) and drill["month"] == tgt["month"] and drill["cats"] >= 1 and drill["tx"] == tgt["count"]
+            and (f"{tgt['count']}건" in drill["txt"]) and _won(tgt["amount"]) in drill["txt"] and drill["overflowDoc"] <= 0 and drill["inside"],
+            str(drill)[:220] if drill else "none")
+    page.click('#catTrendDrillPanel [data-action="cat-trend-drill-close"]'); page.wait_for_timeout(220)
+    r.check("9) 월별 상세 닫기 버튼 → 인라인 패널 닫힘", page.locator('#catTrendDrillPanel').count() == 0 and page.locator(f'.tag-report-block[data-report-id="{rid}"]').count() == 1)
+
+    # --- B) 대분류 전체(식비) + 카드 태그 제외 ---
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    prefill = page.evaluate("""() => { const f = document.querySelector('form[data-form="tag-report"]'); return { name: f.querySelector('input[name="name"]').value, metric: f.querySelector('select[name="metric"]').value, period: f.querySelector('select[name="period"]').value, cat: f.querySelector('select[name="categoryFilter"]').value, exclude: f.querySelector('input[name="excludeCardTag"]').checked }; }""")
+    r.check("10) 편집 모달 프리필 — 이름·지표(category_trend)·기간(6m)·분류 필터(전체)·카드 태그 제외 해제 상태",
+            prefill == {"name": "분류별 추이", "metric": "category_trend", "period": "6m", "cat": "", "exclude": False}, str(prefill))
+    _cattrend_modal_save(page, cat="g:식비", exclude=True, period="6m")
+    saved = _cattrend_extra_report(page, rid=rid)
+    info_g = _cattrend_block_info(page, rid)
+    exp_g = _cattrend_expected(page, "6m", category_group="식비", exclude_card_tag=True)
+    r.check("11) 대분류 필터(식비 전체)+카드 태그 제외 저장 — extra.categoryGroup=식비 · categoryId='' · excludeCardTag=true · 헤더 배지 '식비 전체'·'카드 태그 제외'",
+            bool(saved["extra"]) and saved["extra"].get("categoryGroup") == "식비" and saved["extra"].get("categoryId", "") == ""
+            and saved["extra"].get("excludeCardTag") is True and saved["extra"].get("period") == "6m"
+            and info_g and info_g["group"] == "식비" and "식비 전체" in info_g["headTxt"] and "카드 태그 제외" in info_g["headTxt"] and "식비 전체" in info_g["badgeFilter"],
+            str(saved["extra"])[:220] + " | " + (info_g["headTxt"] if info_g else ""))
+    r.check("12) 대분류 필터 결과 — 모든 월 금액·건수가 식비 지출 기대값과 일치(전체 분류 합계보다 작음)",
+            _cattrend_rows_match(info_g, exp_g) and info_g["summaryV"] == exp_g["total"] and 0 < exp_g["total"] < exp6["total"]
+            and _cattrend_layout_ok(info_g), f"dom={info_g['summaryV'] if info_g else None} exp={exp_g['total']} all={exp6['total']}")
+
+    # --- 카드 태그 제외 동작: '카드' 태그 지출 1,000원 추가 ---
+    open_entry(page, desktop=not mobile)
+    pick_tx_option(page, "#txEntryForm", "category", "식비", "외식")
+    page.fill('#txEntryForm input[name="merchant"]', "QA추이카드")
+    page.fill('#txEntryForm input[name="tags"]', "카드")
+    page.click(".entry-amount-display"); page.wait_for_timeout(100)
+    calc_keys(page, ["1", "0", "0", "0"])
+    page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+    page.click("#entrySaveBtn"); page.wait_for_timeout(320)
+    go_view(page, "tags", width); _cattrend_ensure_tab(page)
+    info_ex = _cattrend_block_info(page, rid)
+    exp_g_ex = _cattrend_expected(page, "6m", category_group="식비", exclude_card_tag=True)
+    exp_g_in = _cattrend_expected(page, "6m", category_group="식비", exclude_card_tag=False)
+    r.check("13) 카드 태그 제외 — '카드' 태그 식비 지출 +1,000원 추가 시 제외 리포트 합계 불변(기대값 유지)",
+            info_ex and info_ex["summaryV"] == exp_g_ex["total"] == exp_g["total"] and exp_g_in["total"] == exp_g["total"] + 1000,
+            f"dom={info_ex['summaryV'] if info_ex else None} expEx={exp_g_ex['total']} expIn={exp_g_in['total']}")
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, exclude=False)
+    info_in = _cattrend_block_info(page, rid)
+    r.check("14) 카드 태그 제외 해제 — 같은 리포트 합계가 +1,000원 포함된 기대값과 일치",
+            info_in and info_in["summaryV"] == exp_g_in["total"] and _cattrend_rows_match(info_in, exp_g_in), f"dom={info_in['summaryV'] if info_in else None} exp={exp_g_in['total']}")
+
+    # --- C) 소분류 필터(식비 · 외식) ---
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    cat_opts = page.eval_on_selector_all('form[data-form="tag-report"] select[name="categoryFilter"] option', "els => els.map(e => [e.value, e.textContent.trim()])")
+    sub_val = next((v for v, t in cat_opts if "식비 · 외식" in t), "")
+    sub_id = sub_val[2:] if sub_val.startswith("c:") else ""
+    _cattrend_modal_save(page, cat=sub_val, period="6m", exclude=True)
+    saved = _cattrend_extra_report(page, rid=rid)
+    info_sub = _cattrend_block_info(page, rid)
+    exp_sub = _cattrend_expected(page, "6m", category_group="식비", category_id=sub_id, exclude_card_tag=True)
+    r.check("15) 소분류 필터(식비 · 외식) 저장 — extra.categoryId=외식 id · categoryGroup=식비 · 헤더 배지 '식비 · 외식' · 월별 금액 일치",
+            bool(sub_id) and bool(saved["extra"]) and saved["extra"].get("categoryId") == sub_id and saved["extra"].get("categoryGroup") == "식비"
+            and info_sub and info_sub["catId"] == sub_id and "식비 · 외식" in info_sub["headTxt"] and "식비 · 외식" in info_sub["badgeFilter"]
+            and _cattrend_rows_match(info_sub, exp_sub) and info_sub["summaryV"] == exp_sub["total"] and _cattrend_layout_ok(info_sub),
+            str(saved["extra"])[:200] + " | " + (info_sub["headTxt"] if info_sub else ""))
+
+    # --- D) 기간 3m / 12m / all / month ---
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, period="3m")
+    info_3m = _cattrend_block_info(page, rid)
+    exp_3m = _cattrend_expected(page, "3m", category_group="식비", category_id=sub_id, exclude_card_tag=True)
+    r.check("16) 기간 최근 3개월(3m) — 월별 행 3개 · 기대값 일치 · 헤더 '최근 3개월' 배지",
+            info_3m and len(info_3m["rows"]) == 3 and _cattrend_rows_match(info_3m, exp_3m) and info_3m["summaryV"] == exp_3m["total"]
+            and "최근 3개월" in info_3m["headTxt"] and "최근 3개월" in info_3m["metaTxt"] and _cattrend_layout_ok(info_3m),
+            f"rows={len(info_3m['rows']) if info_3m else None} total={info_3m['summaryV'] if info_3m else None} exp={exp_3m['total']}")
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, period="12m")
+    info_12m = _cattrend_block_info(page, rid)
+    exp_12m = _cattrend_expected(page, "12m", category_group="식비", category_id=sub_id, exclude_card_tag=True)
+    r.check("17) 기간 최근 12개월(12m) — 월별 행 12개 · 기대값 일치 · 헤더 '최근 12개월' 배지",
+            info_12m and len(info_12m["rows"]) == 12 and _cattrend_rows_match(info_12m, exp_12m) and info_12m["summaryV"] == exp_12m["total"]
+            and "최근 12개월" in info_12m["headTxt"] and _cattrend_layout_ok(info_12m),
+            f"rows={len(info_12m['rows']) if info_12m else None} total={info_12m['summaryV'] if info_12m else None}")
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, period="all")
+    info_all = _cattrend_block_info(page, rid)
+    exp_all = _cattrend_expected(page, "all", category_group="식비", category_id=sub_id, exclude_card_tag=True)
+    r.check("18) 기간 전체(all) — 거래가 있는 첫 달부터 기준월까지 월별 행 · 기대값 일치 · '전체 기간' 배지",
+            info_all and len(info_all["rows"]) == len(exp_all["rows"]) and _cattrend_rows_match(info_all, exp_all)
+            and info_all["summaryV"] == exp_all["total"] and "전체" in info_all["headTxt"] and _cattrend_layout_ok(info_all),
+            f"rows={len(info_all['rows']) if info_all else None} expRows={len(exp_all['rows'])} months={exp_all['months']}")
+    # month 기간: 기준월 포함 최근 6개월 표시 + 전체 분류 · 태그 '카페' 필터
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, period="month", cat="", tags="카페", exclude=False)
+    info_m = _cattrend_block_info(page, rid)
+    exp_m = _cattrend_expected(page, "month", report_tags=["카페"])
+    pos_m = [x for x in info_m["rows"] if x["amount"] > 0] if info_m else []
+    max_m = max([x["amount"] for x in info_m["rows"]] + [1]) if info_m else 1
+    r.check("19) 기간 '이번 달'(month) — 기준월 포함 최근 6개월 월별 추이(이전 달 금액도 실제 반영) · 태그 '카페' 필터 · 헤더 '이번 달' 배지 + 본문 '최근 6개월(이번 달 포함)'",
+            info_m and len(info_m["rows"]) == 6 and _cattrend_rows_match(info_m, exp_m) and info_m["summaryV"] == exp_m["total"]
+            and len(pos_m) >= 2 and any(x["month"] != exp_m["base"] and x["amount"] > 0 for x in pos_m)
+            and "이번 달" in info_m["headTxt"] and "최근 6개월(이번 달 포함)" in info_m["metaTxt"] and "#카페" in info_m["metaTxt"]
+            and all(x["fill"] and abs(x["fill"]["w"] / x["track"]["w"] - x["amount"] / max_m) <= 0.01 for x in pos_m)
+            and _cattrend_layout_ok(info_m),
+            f"rows={len(info_m['rows']) if info_m else None} pos={[(x['month'], x['amount']) for x in pos_m]} exp={exp_m['total']} dom={info_m['summaryV'] if info_m else None}")
+
+    # --- 정리: QA 리포트 삭제 ---
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(160)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(260)
+    r.check("20) QA 분류별 추이 리포트 삭제 → 기본 분류별 1개만 남고 extra에서도 제거",
+            page.locator('.tag-report-block[data-metric="category_trend"]').count() == 0 and page.locator('.tag-report-block').count() == 1
+            and _cattrend_extra_report(page, rid=rid)["extra"] is None and r.overflow(page) <= 0)
+    ctx.close()
+    return r
+
+
+def run_cattrend_supabase_mock(browser):
+    """Supabase mock: 분류별 추이 리포트 추가·편집 → ledger_settings.extra.tagReports 저장·유지·Realtime 덮어쓰기 없음."""
+    r = Runner("cattrend-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "cattrend-mock")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(500)
+    select_book(page, BOOK_SOI)
+    page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(240)
+    _cattrend_ensure_tab(page)
+    r.check("1) mock 보고서 — 분류별 탭 기본 표시(분류별 1개)", page.locator('.tag-group-card').count() == 1 and page.locator('.tag-report-block').count() == 1)
+
+    def db_rep(groups):
+        for g in (groups or []):
+            if g.get("id") == "tg_default":
+                for rp in (g.get("reports") or []):
+                    if rp.get("metric") == "category_trend":
+                        return rp
+        return None
+
+    def db_groups():
+        return ((mock.rows["ledger_settings"][0].get("extra") or {}).get("tagReports", {}) or {}).get("groups", [])
+
+    # --- 추가: 전체 분류 · 6m ---
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, name="QA분류추이", metric="category_trend", period="6m", cat="g:식비", tags="", exclude=False)
+    page.wait_for_timeout(600)
+    posts = mock.rest("ledger_settings", "POST")
+    set_row = posts[-1]["body"][0] if posts and isinstance(posts[-1]["body"], list) and posts[-1]["body"] else (posts[-1]["body"] if posts else {})
+    rep_db = db_rep(((set_row.get("extra") or {}).get("tagReports", {}) or {}).get("groups", []))
+    r.check("2) mock 분류별 추이 추가 → ledger_settings upsert(id=1, extra.tagReports) + 카드 자동 전환",
+            bool(rep_db) and rep_db.get("period") == "6m" and rep_db.get("categoryGroup") == "식비" and rep_db.get("categoryId", "") == ""
+            and rep_db.get("name") == "QA분류추이" and db_rep(db_groups()) is not None, str(rep_db))
+    info = _cattrend_block_info(page)
+    curmk = today_iso()[:7]
+    cur_row = next((x for x in (info["rows"] if info else []) if x["month"] == curmk), None)
+    r.check("3) mock 분류별 탭 자동 전환 + 분류별 추이 카드 렌더 — 식비 지출 23,000원·2건(스타벅스 15,000 + 김밥천국 8,000) · 6개월 행 · .bar-fill 폭 > 0 · 가로 넘침 0",
+            bool(info) and info["metric"] == "category_trend" and info["summaryV"] == 23000 and "2건" in info["summaryS"]
+            and len(info["rows"]) == 6 and cur_row and cur_row["amount"] == 23000 and cur_row["count"] == 2
+            and cur_row["fill"] and cur_row["fill"]["w"] > 0 and cur_row["track"] and cur_row["fill"]["w"] <= cur_row["track"]["w"] + 0.5
+            and "식비 전체" in info["headTxt"] and _cattrend_layout_ok(info),
+            f"sum={info['summaryV'] if info else None} sub={info['summaryS'] if info else None} cur={cur_row}")
+
+    # --- Realtime(ledger_settings UPDATE) 재조회 후에도 유지 ---
+    n_get = len(mock.rest("ledger_settings", "GET"))
+    page.evaluate("() => window.__rtEmit('ledger_settings', 'UPDATE')")
+    page.wait_for_timeout(700)
+    info_rt = _cattrend_block_info(page)
+    r.check("4) mock Realtime 재조회 후에도 방금 추가한 분류별 추이 카드·ledger_settings.extra 유지(덮어쓰기 없음)",
+            len(mock.rest("ledger_settings", "GET")) > n_get and bool(info_rt) and info_rt["summaryV"] == 23000
+            and db_rep(db_groups()) is not None and db_rep(db_groups()).get("period") == "6m",
+            f"gets={len(mock.rest('ledger_settings', 'GET')) - n_get} sum={info_rt['summaryV'] if info_rt else None}")
+
+    # --- 편집: 소분류(식비 · 카페·간식) · 3m ---
+    page.locator('.tag-report-block[data-metric="category_trend"] [data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(160)
+    _cattrend_modal_save(page, cat="c:" + mock.cat_cafe, period="3m")
+    page.wait_for_timeout(600)
+    db_rep2 = db_rep(db_groups())
+    info2 = _cattrend_block_info(page)
+    cur_row2 = next((x for x in (info2["rows"] if info2 else []) if x["month"] == curmk), None)
+    r.check("5) mock 편집 — 소분류(식비 · 카페·간식)·기간 3m 이 ledger_settings.extra 에 저장 + 총액 15,000원·1건·3개월 행 렌더",
+            bool(db_rep2) and db_rep2.get("categoryId") == mock.cat_cafe and db_rep2.get("categoryGroup") == "식비" and db_rep2.get("period") == "3m"
+            and info2 and info2["summaryV"] == 15000 and "1건" in info2["summaryS"] and len(info2["rows"]) == 3
+            and cur_row2 and cur_row2["amount"] == 15000 and cur_row2["count"] == 1 and cur_row2["fill"] and cur_row2["fill"]["w"] > 0
+            and "식비 · 카페·간식" in info2["headTxt"] and _cattrend_layout_ok(info2),
+            str(db_rep2)[:200] + " | " + (info2["headTxt"] if info2 else ""))
+
+    # --- 새로고침 후에도 유지(normalizeTagReport 가 category_trend 를 되돌리지 않음) ---
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+    select_book(page, BOOK_SOI)
+    page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(240)
+    _cattrend_ensure_tab(page)
+    info_rl = _cattrend_block_info(page)
+    r.check("6) mock 새로고침 후에도 분류별 추이 리포트 유지 — metric=category_trend · 소분류/3m 설정 · 카드 렌더",
+            bool(info_rl) and info_rl["metric"] == "category_trend" and info_rl["summaryV"] == 15000 and len(info_rl["rows"]) == 3
+            and "식비 · 카페·간식" in info_rl["headTxt"] and "최근 3개월" in info_rl["headTxt"] and db_rep(db_groups()) is not None
+            and db_rep(db_groups()).get("metric") == "category_trend", str(info_rl["headTxt"] if info_rl else None))
+
+    # --- 삭제 → extra 원복 ---
+    page.locator('.tag-report-block[data-metric="category_trend"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(160)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
+    r.check("7) mock 분류별 추이 삭제 → ledger_settings.extra·mock DB 에서 제거 + 기본 분류별 1개 복귀",
+            page.locator('.tag-report-block[data-metric="category_trend"]').count() == 0 and page.locator('.tag-report-block').count() == 1
+            and db_rep(db_groups()) is None, str(db_rep(db_groups())))
+    r.check("8) 운영 DB 쓰기 0회 (모든 REST 쓰기는 브라우저 mock 이 응답)",
+            any(q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/") for q in mock.requests),
+            f"mock writes={len([q for q in mock.requests if q['method'] in ('POST','PATCH','PUT','DELETE')])}")
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -5775,6 +6312,11 @@ def main() -> int:
         if want("catdrill"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_catdrill(browser, name, w, h))
+        if want("cattrend"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_cattrend(browser, name, w, h))
+        if want("cattrendmock"):
+            runners.append(run_cattrend_supabase_mock(browser))
         if want("carddrill"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_carddrill(browser, name, w, h))
