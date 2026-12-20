@@ -54,6 +54,23 @@ export interface SmsRouteRule {
   active?: boolean | null;
 }
 
+/**
+ * 키워드 → 분류(카테고리) 자동 지정 규칙.
+ * ledger_settings.extra.smsCategoryRules(JSON)에 저장되며 별도 SQL 테이블/컬럼 변경이 필요 없다.
+ *   { id, keyword, categoryId, categoryName?, priority }  (스네이크 표기 category_id/category_name/active 도 허용)
+ */
+export interface SmsCategoryRule {
+  id?: string | null;
+  keyword: string;
+  categoryId?: string | null;
+  category_id?: string | null;
+  categoryName?: string | null;
+  category_name?: string | null;
+  priority?: number | null;
+  is_active?: boolean | null;
+  active?: boolean | null;
+}
+
 export type Channel = "card" | "bank";
 
 export interface ParsedSms {
@@ -87,6 +104,10 @@ export interface ProcessResult {
   /** 자동 이동 규칙 매칭 결과 — book_id 결정에서 요청 book_id·카드 default_book_id 보다 우선한다. */
   route?: SmsRouteRule | null;
   route_book_id?: string | null;
+  /** 키워드 → 분류 자동 지정 규칙 매칭 결과 (치환 후 가맹점/제목·치환 원문 기준) */
+  category?: SmsCategoryRule | null;
+  category_id?: string | null;
+  category_name?: string | null;
   warnings: string[];
 }
 
@@ -96,7 +117,7 @@ export interface TransactionRowDraft {
   txn_time: string | null;
   kind: "income" | "expense";
   amount: number;
-  category_id: null;
+  category_id: string | null;
   asset_id: null;
   to_asset_id: null;
   card_id: string | null;
@@ -363,9 +384,32 @@ const CARD_ISSUER_WORDS = /(?:신한카드|삼성카드|현대카드|KB\s*국민
 const BANK_WORDS = /(?:신한은행|KB\s*국민은행|국민은행|하나은행|우리은행|NH\s*농협은행|농협은행|카카오뱅크|토스뱅크)/gi;
 const KEYWORD_WORDS = /(?:승인\s*취소|승인취소|결제\s*취소|결제취소|승인|결제|취소|일시불|할부\s*\d{1,2}\s*개월|부분\s*무이자\s*\d{0,2}\s*개월?|무이자\s*할부|체크|신용|포인트|적립|사용|완료|안내|감사합니다|고객센터|문의|Web\s*발신|Web\s*발송|자동\s*이체|이체|잔액|누적|한도|가용|잔여)/gi;
 
+/**
+ * 가맹점/제목 안의 마스킹 토큰(예: '12월-**98-0491', '010-****-1234')을 임시 보관한다.
+ * 카드번호 마스킹('1234*')·이름 마스킹('홍*동')은 기존 제거 규칙에 맡기고,
+ * 별표 2개 이상 또는 별표+하이픈+숫자가 함께 있는 토큰만 보존한다.
+ */
+function protectMaskedTokens(s: string): { text: string; saved: string[] } {
+  const saved: string[] = [];
+  const out = s.replace(/[^\s()[\]]*\*[^\s()[\]]*/g, (tok) => {
+    if (!(tok.includes("**") || (tok.includes("-") && /\d/.test(tok)))) return tok;
+    saved.push(tok);
+    return `\u0000${saved.length - 1}\u0000`;
+  });
+  return { text: out, saved };
+}
+
+function restoreMaskedTokens(s: string, saved: string[]): string {
+  if (!saved.length) return s;
+  return s.replace(/\u0000(\d+)\u0000/g, (_m, i) => saved[Number(i)] ?? "");
+}
+
 function cleanMerchantText(raw: string): string {
   let s = " " + raw + " ";
   s = s.replace(/\r?\n/g, " ");
+  // 마스킹된 제목/전화번호 꼬리(예: '12월-**98-0491')를 먼저 보관해 숫자·기호 제거 규칙에서 살려 둔다.
+  const masked = protectMaskedTokens(s);
+  s = masked.text;
   // "승인 홍길동 1234* ..." 처럼 승인/결제 뒤 카드 소유자 이름이 오고 그 뒤에 카드번호/금액이 이어지면 이름 제거
   // (가맹점 뒤에 날짜/시간이 오는 형식에서 가맹점을 이름으로 오인하지 않도록 마스킹 카드번호·금액만 본다)
   s = s.replace(
@@ -389,6 +433,7 @@ function cleanMerchantText(raw: string): string {
   s = s.replace(/\b\d{4,}\b/g, " ");
   s = s.replace(/(?:^|\s)님(?=\s|$)/g, " ");
   s = s.replace(/[\s:,.·\-_/\\|]+/g, " ").trim();
+  s = restoreMaskedTokens(s, masked.saved).trim();
   if (s.replace(/[^가-힣a-zA-Z0-9]/g, "").length < 2) return "";
   return s.slice(0, 80);
 }
@@ -424,11 +469,34 @@ export function extractMerchant(text: string): string | null {
 // 5. 규칙 적용 (제외 / 치환)
 // -----------------------------------------------------------------------------
 
+function escapeRegExp(s: string): string {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 일반 문자열(contains) 매칭용 정규식.
+ *  - 특수문자(*, -, ., +, ? 등)는 정규식 기호가 아니라 리터럴로 매칭한다.
+ *  - 대소문자 무시(i) · 공백 무시(문자 사이 \s*) 로 비교한다.
+ *  - 예: "12월-**98-0491" → /1\s*2\s*월\s*\-\s*\*\s*\*\s*9\s*8\s*\-\s*0\s*4\s*9\s*1/gi
+ */
+export function containsPatternRegex(pattern: string): RegExp | null {
+  const chars = Array.from(String(pattern == null ? "" : pattern).replace(/\s+/g, ""));
+  if (chars.length === 0) return null;
+  try {
+    return new RegExp(chars.map(escapeRegExp).join("\\s*"), "gi");
+  } catch (_e) {
+    return null;
+  }
+}
+
 export function ruleMatches(text: string, rule: SmsRule): boolean {
   const mode = rule.match_mode || "contains";
   try {
-    if (mode === "contains") return text.includes(rule.pattern);
-    if (mode === "prefix") return text.startsWith(rule.pattern);
+    if (mode === "contains") {
+      const re = containsPatternRegex(rule.pattern);
+      return !!re && re.test(text);
+    }
+    if (mode === "prefix") return text.toLowerCase().startsWith(String(rule.pattern).toLowerCase());
     return new RegExp(rule.pattern).test(text);
   } catch (_e) {
     return false;
@@ -439,9 +507,14 @@ function applyReplace(text: string, rule: SmsRule): { text: string; warning?: st
   const replacement = rule.replacement ?? "";
   const mode = rule.match_mode || "contains";
   try {
-    if (mode === "contains") return { text: text.split(rule.pattern).join(replacement) };
+    if (mode === "contains") {
+      const re = containsPatternRegex(rule.pattern);
+      if (!re) return { text };
+      // 치환 값은 리터럴로 넣는다($1 같은 정규식 확장은 regex 모드에서만)
+      return { text: text.replace(re, () => replacement) };
+    }
     if (mode === "prefix") {
-      return { text: text.startsWith(rule.pattern) ? replacement + text.slice(rule.pattern.length) : text };
+      return { text: text.toLowerCase().startsWith(String(rule.pattern).toLowerCase()) ? replacement + text.slice(rule.pattern.length) : text };
     }
     return { text: text.replace(new RegExp(rule.pattern, "g"), replacement) };
   } catch (err) {
@@ -474,9 +547,25 @@ export function routeRuleBookName(rule: SmsRouteRule): string | null {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
+/** 키워드 비교용 정규화: 소문자 + 공백 제거 */
+function keywordNeedle(keyword: string): string {
+  return String(keyword ?? "").trim().toLowerCase().replace(/\s+/g, "");
+}
+
+/** 대소문자·공백을 무시하고 키워드 포함 여부를 확인한다. */
+function keywordMatches(parts: Array<string | null | undefined>, keyword: string): boolean {
+  const needle = keywordNeedle(keyword);
+  if (!needle) return false;
+  for (const p of parts) {
+    const hay = String(p ?? "").toLowerCase().replace(/\s+/g, "");
+    if (hay.includes(needle)) return true;
+  }
+  return false;
+}
+
 /**
  * 라우팅 규칙 매칭 — 제외/치환 규칙 적용 뒤의 가맹점(merchant, 가맹점 치환 반영)과
- * 치환 후 원문(transformed_text)에서 키워드를 찾는다(대소문자 무시, 포함).
+ * 치환 후 원문(transformed_text)에서 키워드를 찾는다(대소문자·공백 무시, 포함).
  * 우선순위(priority) 낮은 순으로 보며, 동률이면 입력 배열 순서를 따른다.
  */
 export function matchSmsRoute(
@@ -487,13 +576,55 @@ export function matchSmsRoute(
     .map((r, i) => ({ r, i }))
     .filter(({ r }) => !!r && routeRuleActive(r) && typeof r.keyword === "string" && r.keyword.trim().length > 0)
     .sort((a, b) => (routeRulePriority(a.r) - routeRulePriority(b.r)) || (a.i - b.i));
-  const merchant = (parsed.merchant ?? "").toLowerCase();
-  const text = (parsed.transformed_text ?? "").toLowerCase();
   for (const { r } of list) {
-    const kw = r.keyword.trim().toLowerCase();
-    if (!kw) continue;
-    if (merchant.includes(kw) || text.includes(kw)) {
+    if (keywordMatches([parsed.merchant, parsed.transformed_text], r.keyword)) {
       return { rule: r, book_id: routeRuleBookId(r), book_name: routeRuleBookName(r) };
+    }
+  }
+  return null;
+}
+
+// -----------------------------------------------------------------------------
+// 5-C. 키워드 → 분류(카테고리) 자동 지정 규칙
+// -----------------------------------------------------------------------------
+
+function categoryRulePriority(rule: SmsCategoryRule): number {
+  const n = rule.priority == null ? NaN : Number(rule.priority);
+  return Number.isFinite(n) ? n : 100;
+}
+
+function categoryRuleActive(rule: SmsCategoryRule): boolean {
+  return rule.is_active !== false && rule.active !== false;
+}
+
+/** 규칙에 저장된 분류 id (앱 camelCase categoryId · DB snake_case category_id 모두 허용) */
+export function categoryRuleCategoryId(rule: SmsCategoryRule): string | null {
+  const v = rule.categoryId ?? rule.category_id ?? null;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/** 규칙에 저장된 분류 표시 이름 (categoryId 가 없을 때 보조) */
+export function categoryRuleCategoryName(rule: SmsCategoryRule): string | null {
+  const v = rule.categoryName ?? rule.category_name ?? null;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/**
+ * 분류 자동 지정 규칙 매칭 — 제외/치환 규칙 적용 뒤의 가맹점/제목(merchant)과
+ * 치환된 원문(transformed_text)에서 키워드를 찾는다(대소문자·공백 무시, 포함).
+ * 우선순위(priority) 낮은 순으로 보며, 동률이면 입력 배열 순서를 따른다.
+ */
+export function matchSmsCategory(
+  parsed: Pick<ParsedSms, "merchant" | "transformed_text">,
+  rules: SmsCategoryRule[] | null | undefined,
+): { rule: SmsCategoryRule; category_id: string | null; category_name: string | null } | null {
+  const list = (rules ?? [])
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => !!r && categoryRuleActive(r) && typeof r.keyword === "string" && r.keyword.trim().length > 0)
+    .sort((a, b) => (categoryRulePriority(a.r) - categoryRulePriority(b.r)) || (a.i - b.i));
+  for (const { r } of list) {
+    if (keywordMatches([parsed.merchant, parsed.transformed_text], r.keyword)) {
+      return { rule: r, category_id: categoryRuleCategoryId(r), category_name: categoryRuleCategoryName(r) };
     }
   }
   return null;
@@ -687,7 +818,12 @@ export function processSms(
     user?: string | null;
     holder?: string | null;
   },
-  ctx: { rules?: SmsRule[] | null; cards?: CardRecord[] | null; routes?: SmsRouteRule[] | null } = {},
+  ctx: {
+    rules?: SmsRule[] | null;
+    cards?: CardRecord[] | null;
+    routes?: SmsRouteRule[] | null;
+    categoryRules?: SmsCategoryRule[] | null;
+  } = {},
 ): ProcessResult {
   const warnings: string[] = [];
   const rawText = typeof input.text === "string" ? input.text : "";
@@ -751,6 +887,8 @@ export function processSms(
   const matched = matchCard(parsed, ctx.cards ?? []);
   // 5) 키워드 → 가계부 자동 이동(라우팅) 규칙 — 제외/치환 적용 뒤의 가맹점·치환 원문에서 매칭
   const routeHit = matchSmsRoute(parsed, ctx.routes ?? null);
+  // 6) 키워드 → 분류 자동 지정 규칙 — 치환(제목 변환) 적용 뒤의 가맹점/제목·치환 원문에서 매칭
+  const categoryHit = matchSmsCategory(parsed, ctx.categoryRules ?? null);
   return {
     status: "ok",
     parsed,
@@ -758,6 +896,9 @@ export function processSms(
     card_confidence: matched.confidence,
     route: routeHit ? routeHit.rule : null,
     route_book_id: routeHit ? routeHit.book_id : null,
+    category: categoryHit ? categoryHit.rule : null,
+    category_id: categoryHit ? categoryHit.category_id : null,
+    category_name: categoryHit ? categoryHit.category_name : null,
     warnings,
   };
 }
@@ -773,6 +914,8 @@ export function toTransactionRow(
     bookId?: string | null;
     /** 라우팅 규칙이 지정한 가계부 id — 요청 book_id/카드 기본 가계부보다 우선 */
     routeBookId?: string | null;
+    /** 분류 자동 지정 규칙 결과를 덮어쓸 때(선택) */
+    categoryId?: string | null;
     fallbackBookId?: string | null;
     memo?: string | null;
     tags?: string[];
@@ -785,13 +928,14 @@ export function toTransactionRow(
   // book_id 우선순위: route 규칙 > 요청 book_id(bookId) > 카드 default_book_id > 기본 가계부(fallbackBookId)
   const routeBookId = opts.routeBookId ?? result.route_book_id ?? null;
   const bookId = routeBookId ?? opts.bookId ?? (card && card.default_book_id ? card.default_book_id : null) ?? opts.fallbackBookId ?? null;
+  const categoryId = opts.categoryId ?? result.category_id ?? null;
   return {
     book_id: bookId,
     txn_date: p.date,
     txn_time: p.time,
     kind: p.kind,
     amount: p.amount,
-    category_id: null,
+    category_id: categoryId,
     asset_id: null,
     to_asset_id: null,
     card_id: card ? card.id : null,

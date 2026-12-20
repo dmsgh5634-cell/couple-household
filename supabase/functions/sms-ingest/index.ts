@@ -9,6 +9,8 @@
 //   4-1) ledger_settings.extra.smsRoutes(키워드 → 가계부 자동 이동 규칙) 우선순위 순 매칭
 //        → 일치하면 book_id 를 규칙의 가계부로 자동 지정
 //        (book_id 우선순위: route 규칙 > 요청 book_id/book_name > 카드 default_book_id > 기본 가계부)
+//   4-2) ledger_settings.extra.smsCategoryRules(키워드 → 분류 자동 지정 규칙) 우선순위 순 매칭
+//        → 치환(제목 변환)까지 끝난 최종 가맹점/제목·치환 원문에서 키워드를 찾아 category_id 자동 지정
 //   5) SHA-256 ingest_hash 로 중복 방지 (1차 조회 + unique index 2차 방어)
 //   6) ledger_transactions INSERT + ledger_ingest_logs 기록
 //
@@ -49,6 +51,7 @@ import {
   processSms,
   toTransactionRow,
   type CardRecord,
+  type SmsCategoryRule,
   type SmsRouteRule,
   type SmsRule,
 } from "./parser.ts";
@@ -87,6 +90,13 @@ interface BookRow {
   is_default: boolean | null;
 }
 
+interface CategoryRow {
+  id: string;
+  parent_name?: string | null;
+  name?: string | null;
+  is_active?: boolean | null;
+}
+
 /**
  * ledger_settings.extra.smsRoutes(키워드 → 가계부 자동 이동 규칙)를 읽어 정규화한다.
  * 앱 저장 표기(camelCase: keyword/bookId/priority)와 스네이크 표기(keyword/book_id/book_name) 모두 허용하며,
@@ -117,6 +127,58 @@ function extractRouteRules(extra: unknown, books: BookRow[]): SmsRouteRule[] {
       keyword,
       bookId,
       book_id: bookId,
+      priority: Number.isFinite(pn) ? pn : (idx + 1) * 10,
+      is_active: true,
+    });
+  });
+  return out.sort((a, b) => {
+    const pa = a.priority == null ? 100 : Number(a.priority);
+    const pb = b.priority == null ? 100 : Number(b.priority);
+    return (Number.isFinite(pa) ? pa : 100) - (Number.isFinite(pb) ? pb : 100);
+  });
+}
+
+/**
+ * ledger_settings.extra.smsCategoryRules(키워드 → 분류 자동 지정 규칙)를 읽어 정규화한다.
+ * 앱 저장 표기(camelCase: keyword/categoryId/categoryName/priority)와 스네이크 표기
+ * (keyword/category_id/category_name) 모두 허용하며, 비활성·키워드 없음·존재하지 않는 분류를 가리키는
+ * 규칙은 건너뛴다. categoryId 가 없고 categoryName 이 있으면 활성 분류 이름(또는 "대분류 · 소분류")으로 찾는다.
+ */
+function extractCategoryRules(extra: unknown, categories: CategoryRow[]): SmsCategoryRule[] {
+  if (!extra || typeof extra !== "object" || Array.isArray(extra)) return [];
+  const raw = (extra as Record<string, unknown>).smsCategoryRules;
+  if (!Array.isArray(raw)) return [];
+  const activeCats = categories.filter((c) => c && c.id && c.is_active !== false);
+  const out: SmsCategoryRule[] = [];
+  raw.forEach((item, idx) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return;
+    const r = item as Record<string, unknown>;
+    const keyword = typeof r.keyword === "string" ? r.keyword.trim() : "";
+    if (!keyword) return;
+    if (r.active === false || r.is_active === false) return;
+    let categoryId =
+      typeof r.categoryId === "string" ? r.categoryId.trim()
+        : typeof r.category_id === "string" ? r.category_id.trim() : "";
+    let categoryName =
+      typeof r.categoryName === "string" ? r.categoryName.trim()
+        : typeof r.category_name === "string" ? r.category_name.trim() : "";
+    if (!categoryId) {
+      const byName = categoryName
+        ? activeCats.find((c) => c.name === categoryName || `${c.parent_name ?? ""} · ${c.name ?? ""}` === categoryName)
+        : null;
+      if (byName) categoryId = byName.id;
+    }
+    if (!categoryId) return;
+    const cat = activeCats.find((c) => c.id === categoryId);
+    if (!cat) return;
+    if (!categoryName) categoryName = `${cat.parent_name ? `${cat.parent_name} · ` : ""}${cat.name ?? ""}`;
+    const pn = r.priority == null ? NaN : Number(r.priority);
+    out.push({
+      id: typeof r.id === "string" ? r.id : null,
+      keyword,
+      categoryId,
+      category_id: categoryId,
+      categoryName,
       priority: Number.isFinite(pn) ? pn : (idx + 1) * 10,
       is_active: true,
     });
@@ -227,8 +289,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
   };
 
   try {
-    // --- 2) 규칙 / 카드 / 가계부 / 설정(자동 이동 규칙) 로드 ---------------------
-    const [rulesRes, cardsRes, booksRes, settingsRes] = await Promise.all([
+    // --- 2) 규칙 / 카드 / 가계부 / 분류 / 설정(자동 이동·분류 규칙) 로드 ---------------------
+    const [rulesRes, cardsRes, booksRes, catsRes, settingsRes] = await Promise.all([
       supabase
         .from("ledger_sms_rules")
         .select("id,name,rule_type,match_mode,pattern,replacement,target_field,priority,is_active")
@@ -244,23 +306,31 @@ Deno.serve(async (req: Request): Promise<Response> => {
         .select("id,name,is_default,is_active")
         .eq("is_active", true)
         .order("sort_order", { ascending: true }),
+      supabase
+        .from("ledger_categories")
+        .select("id,parent_name,name,is_active")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
       // ledger_settings.extra 컬럼이 없는 구버전 DB 라도 문자 수집은 계속 동작해야 하므로 오류는 무시(규칙 없음 처리)
       supabase.from("ledger_settings").select("extra").eq("id", 1).limit(1),
     ]);
     if (rulesRes.error) throw new Error(`ledger_sms_rules 조회 실패: ${rulesRes.error.message}`);
     if (cardsRes.error) throw new Error(`ledger_cards 조회 실패: ${cardsRes.error.message}`);
     if (booksRes.error) throw new Error(`ledger_books 조회 실패: ${booksRes.error.message}`);
+    if (catsRes.error) throw new Error(`ledger_categories 조회 실패: ${catsRes.error.message}`);
 
     const rules = (rulesRes.data ?? []) as SmsRule[];
     const cards = (cardsRes.data ?? []) as CardRecord[];
     const books = (booksRes.data ?? []) as BookRow[];
+    const categories = (catsRes.data ?? []) as CategoryRow[];
     const settingsExtra = !settingsRes.error && Array.isArray(settingsRes.data) && settingsRes.data[0]
       ? (settingsRes.data[0] as { extra?: unknown }).extra
       : null;
     const routes = extractRouteRules(settingsExtra, books);
+    const categoryRules = extractCategoryRules(settingsExtra, categories);
 
     // --- 3) 규칙 적용 + 파싱 -------------------------------------------------
-    const result = processSms({ text, sender, receivedAt: safeReceivedAt, owner }, { rules, cards, routes });
+    const result = processSms({ text, sender, receivedAt: safeReceivedAt, owner }, { rules, cards, routes, categoryRules });
 
     if (result.status === "excluded") {
       await logIngest("excluded", {
@@ -318,7 +388,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const tags = Array.isArray(payload.tags)
       ? payload.tags.filter((t): t is string => typeof t === "string")
       : [];
-    const row = toTransactionRow(result, { bookId, routeBookId, ingestHash, memo, tags });
+    const row = toTransactionRow(result, { bookId, routeBookId, categoryId: result.category_id ?? null, ingestHash, memo, tags });
     if (!row) return jsonResponse({ ok: false, error: "row_build_failed" }, 500);
 
     // --- 6) 중복 검사(1차) ---------------------------------------------------
@@ -365,12 +435,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
           txn_time: row.txn_time,
           kind: row.kind,
           amount: row.amount,
+          category_id: row.category_id,
+          category_name: result.category_name ?? null,
           merchant: row.merchant,
           issuer: p.issuer,
           card: card?.name ?? null,
           card_confidence: result.card_confidence ?? "none",
           book_source: bookSource,
           matched_route: result.route ? { id: result.route.id ?? null, keyword: result.route.keyword } : null,
+          matched_category: result.category
+            ? {
+              id: result.category.id ?? null,
+              keyword: result.category.keyword,
+              category_id: result.category_id ?? null,
+              category_name: result.category_name ?? null,
+            }
+            : null,
           is_instant_settlement: row.is_instant_settlement,
           settlement_status: row.settlement_status,
         },

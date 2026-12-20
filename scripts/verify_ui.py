@@ -32,6 +32,12 @@
      월 전환 시 해당 월 기준 재계산 · 달력 하단·일일 탭·수정 모달 정산 체크 토글 즉시 갱신 ·
      미정산/정산 완료 영역 탭 → 모아보기 팝업(목록에서 바로 정산 체크/해제 즉시 동기화 · 내역 수정 연결 · 닫으면 팝업 복귀) ·
      Supabase mock PATCH(settlement_status/settled_date/is_instant_settlement) · 새로고침 후 DB 값 유지 · 운영 DB 쓰기 0회
+  7) 13차 — 고정 금액 모달 통일 · 제목(가맹점) 자동 전환 · 키워드→분류 자동 지정(데모 + Supabase mock):
+     고정 금액 수정/추가 모달 pull-to-close · 지출|수입|이체 세그먼트 탭 · 천단위 쉼표 금액 + 계산기 키패드(사칙연산/OK) · 2열 배치 ·
+     분류/자산/카드 2단 팝업 · 자동 반영/사용 중 토글 · 삭제|취소|수정 저장 버튼 바(추가 시 삭제 숨김) · 저장/수정/삭제 ·
+     문자 규칙 모달 치환(제목 변환)·가맹점/제목(merchant) 옵션·예시(12월-**98-0491 → 소이폰비)·예시 채우기 ·
+     키워드→분류 자동 지정 CRUD/우선순위 ↑↓ · 인라인 문자 테스터에서 치환 → 자동 분류 → 자동 가계부 이동 연쇄 미리보기 ·
+     Supabase mock ledger_settings.extra.smsCategoryRules 저장·삭제 · 운영 DB 쓰기 0회
 
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -4724,45 +4730,491 @@ def run_settle_summary_supabase_mock(browser):
     ctx.close()
     return r
 
+def _box(page, sel):
+    return page.evaluate("""(sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom}; }""", sel)
+
+
+def run_round13_demo(browser, name, width, height):
+    """13차: 고정 금액 모달 통일 · 제목 변환 규칙 · 키워드→분류 자동 지정 (데모, 운영 DB 없음)."""
+    r = Runner(f"r13-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"r13-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+
+    # ================= 1) 고정 금액 수정 모달 — 내역 수정 스타일 통일 =================
+    go_view(page, "settings", width)
+    open_settings_tab(page, "recurring"); page.wait_for_timeout(200)
+    page.locator('#viewRoot .settings-row[data-rec-id="rec_1"] [data-action="rec-edit"]').click(); page.wait_for_timeout(220)
+    r.check("고정 금액 수정 모달 — #recModal · 제목 · pull-to-close 힌트 · 가로 넘침 0",
+            page.locator('#recModal').count() == 1
+            and page.inner_text('#recModal .modal-head h2') == "고정 금액 수정"
+            and "아래로 당겨서 닫기" in page.inner_text('#recModal .tx-pull-hint')
+            and r.overflow(page) <= 0,
+            f"modal={page.locator('#recModal').count()} overflow={r.overflow(page)}")
+    segs = page.eval_on_selector_all('#recForm .seg .seg-btn', "els => els.map(e => [e.textContent.trim(), e.dataset.kind, e.classList.contains('active')])")
+    r.check("고정 금액 모달 — 지출 | 수입 | 이체 세그먼트 탭(현재 지출 활성) · hidden kind",
+            [s[:2] for s in segs] == [["지출", "expense"], ["수입", "income"], ["이체", "transfer"]]
+            and segs[0][2] is True and page.input_value('#recForm input[name="kind"]') == "expense", str(segs))
+    amt_info = page.evaluate("""() => { const i = document.querySelector('#recForm input[name="amount"]'); const cs = getComputedStyle(i); return {type: i.type, value: i.value, cls: i.className, inputmode: i.getAttribute('inputmode'), font: cs.fontSize}; }""")
+    r.check("고정 금액 모달 — 금액 (원) 천단위 쉼표 표시(600,000) + 텍스트 입력칸",
+            amt_info["type"] == "text" and amt_info["value"] == "600,000" and "tx-amount-input" in amt_info["cls"] and amt_info["inputmode"] == "none", str(amt_info))
+    # 탭 → 계산기 키패드 · 사칙연산 · 천단위 쉼표
+    page.click('#recForm .tx-amount-input'); page.wait_for_timeout(200)
+    r.check("금액칸 탭 → 계산기 키패드 표시(OK 포함 20키)", page.locator('#recKeypad').is_visible() and page.locator('#recKeypad .calc-key').count() == 20)
+    page.click('#recKeypad .calc-key[data-key="C"]'); page.wait_for_timeout(40)
+    for k in ["1", "2", "3", "4", "5"]:
+        page.click(f'#recKeypad .calc-key[data-key="{k}"]'); page.wait_for_timeout(25)
+    after_keys = {"input": page.input_value('#recForm input[name="amount"]'), "preview": page.inner_text('#recPreview')}
+    r.check("계산기 키 입력 → 금액칸 천단위 쉼표(12,345) · 미리보기 동기화", after_keys["input"] == "12,345" and "12,345" in after_keys["preview"], str(after_keys))
+    for k in ["×", "2", "="]:
+        page.click(f'#recKeypad .calc-key[data-key="{k}"]'); page.wait_for_timeout(30)
+    r.check("계산기 사칙연산(12,345 × 2 =) → 24,690 미리보기", page.input_value('#recForm input[name="amount"]') == "24,690" and "24,690" in page.inner_text('#recPreview'), page.input_value('#recForm input[name="amount"]'))
+    page.click('#recKeypad .calc-key[data-key="OK"]'); page.wait_for_timeout(150)
+    r.check("계산기 OK → 금액 확정(24,690 유지) + 키패드 닫힘", page.input_value('#recForm input[name="amount"]') == "24,690" and page.locator('#recKeypad').is_hidden())
+
+    # 2열 배치 — 금액|가계부 · 매월 반영일|반복 주기 · 시작 월|종료 월
+    pairs = page.evaluate("""() => {
+      const f = document.querySelector('#recForm');
+      const rc = sel => { const e = f.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), r: Math.round(r.right), w: Math.round(r.width)}; };
+      const rows = [['amount','bookId'], ['dayOfMonth','intervalMonths'], ['startMonth','endMonth']];
+      return rows.map(([a,b]) => ({a: rc('[name="' + a + '"]'), b: rc('[name="' + b + '"]')}));
+    }""")
+    two_col_ok = all(p["a"] and p["b"] and abs(p["a"]["y"] - p["b"]["y"]) <= 3 and p["a"]["x"] < p["b"]["x"] and p["a"]["r"] <= p["b"]["x"] + 1 for p in pairs)
+    r.check("고정 금액 모달 2열 배치 — 금액|가계부 · 매월 반영일|반복 주기 · 시작 월|종료 월", two_col_ok, str(pairs))
+
+    # 분류 · 자산 · 카드 2단 팝업
+    page.click('#recForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    cat_open = page.evaluate("""() => ({modal: !!document.querySelector('#txPickerModal'), groups: document.querySelectorAll('#txPickerModal .picker-group-btn').length, cards: document.querySelectorAll('#txPickerModal .pick-card').length, head: (document.querySelector('#txPickerModal .picker-head h2')||{}).textContent || ''})""")
+    r.check("분류 2단 팝업 — 그룹·항목 선택 창 열림(그룹 5개 이상)", cat_open["modal"] and cat_open["groups"] >= 5 and "분류 선택" in cat_open["head"], str(cat_open))
+    page.locator('#txPickerModal .picker-group-btn', has_text="주거").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="관리비").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(150)
+    r.check("분류 2단 팝업 선택 완료 → 라벨·hidden select 반영",
+            "주거" in page.inner_text('#recForm [data-action="open-picker"][data-picker="category"] .tx-pick-label') and page.locator('#recForm select[name="categoryId"]').input_value() == "cat_16",
+            page.inner_text('#recForm [data-action="open-picker"][data-picker="category"] .tx-pick-label'))
+    page.click('#recForm [data-action="open-picker"][data-picker="asset"]'); page.wait_for_timeout(200)
+    asset_groups = page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.textContent.trim())")
+    r.check("자산 2단 팝업 — 선택 없음 · 은행 계좌 등 자산 유형 그룹", "선택 없음" in asset_groups and "은행 계좌" in asset_groups, str(asset_groups))
+    page.locator('#txPickerModal .picker-group-btn', has_text="은행 계좌").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="소이 계좌").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(150)
+    r.check("자산 2단 팝업 선택 완료 → 라벨 '소이 계좌' · select assetId=as_1",
+            page.inner_text('#recForm [data-action="open-picker"][data-picker="asset"] .tx-pick-label') == "소이 계좌" and page.locator('#recForm select[name="assetId"]').input_value() == "as_1")
+    page.click('#recForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(200)
+    card_groups = page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.textContent.trim())")
+    r.check("카드 2단 팝업 — 카드 그룹(은호·소이·이체) 표시", all(g in card_groups for g in ("은호", "소이", "이체")), str(card_groups))
+    page.locator('#txPickerModal .picker-group-btn', has_text="소이").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="소이신한").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(150)
+    r.check("카드 2단 팝업 선택 완료 → 라벨 '소이신한' · select cardId=cd_1",
+            page.inner_text('#recForm [data-action="open-picker"][data-picker="card"] .tx-pick-label') == "소이신한" and page.locator('#recForm select[name="cardId"]').input_value() == "cd_1")
+
+    # 자동 반영 · 사용 중 토글 + 하단 버튼 바
+    toggles = page.evaluate("""() => { const f = document.querySelector('#recForm'); const ap = f.querySelector('input[name="autoPost"]'), ac = f.querySelector('input[name="active"]'); return {autoPost: ap && ap.checked, active: ac && ac.checked}; }""")
+    r.check("자동 반영 · 사용 중 토글 체크박스(월세: 자동 반영 꺼짐 · 사용 중 켜짐)", toggles == {"autoPost": False, "active": True}, str(toggles))
+    foot = page.eval_on_selector_all('#recModal .modal-foot button', "els => els.map(e => e.textContent.trim())")
+    r.check("하단 버튼 바 — 삭제 | 취소 | 수정 저장", foot == ["삭제", "취소", "수정 저장"], str(foot))
+
+    # 세그먼트 탭 전환 — 수입: 카드 숨김·분류 유지 / 이체: 분류·카드 숨김·도착 계좌 표시
+    page.click('#recForm .seg-btn[data-kind="income"]'); page.wait_for_timeout(120)
+    inc = page.evaluate("""() => ({kind: document.querySelector('#recForm input[name="kind"]').value, active: document.querySelector('#recForm .seg-btn.active').dataset.kind, card: !!document.querySelector('#recForm .field-card').offsetParent, cat: !!document.querySelector('#recForm .field-category').offsetParent, tr: !!document.querySelector('#recForm .field-transfer').offsetParent})""")
+    r.check("세그먼트 '수입' 탭 — kind=income · 카드 숨김 · 분류 표시 · 이체 도착 숨김", inc == {"kind": "income", "active": "income", "card": False, "cat": True, "tr": False}, str(inc))
+    page.click('#recForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    inc_groups = page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.textContent.trim())")
+    r.check("수입 탭 분류 팝업 — 수입 분류만 노출(수입 그룹)", any("수입" in g for g in inc_groups) and not any(g in ("식비", "주거") for g in inc_groups), str(inc_groups))
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(120)
+    page.click('#recForm .seg-btn[data-kind="transfer"]'); page.wait_for_timeout(120)
+    tr = page.evaluate("""() => ({kind: document.querySelector('#recForm input[name="kind"]').value, card: !!document.querySelector('#recForm .field-card').offsetParent, cat: !!document.querySelector('#recForm .field-category').offsetParent, tr: !!document.querySelector('#recForm .field-transfer').offsetParent})""")
+    r.check("세그먼트 '이체' 탭 — kind=transfer · 분류/카드 숨김 · 이체 도착 계좌 표시", tr == {"kind": "transfer", "card": False, "cat": False, "tr": True}, str(tr))
+    page.click('#recForm .seg-btn[data-kind="expense"]'); page.wait_for_timeout(120)
+
+    # pull-to-close (마우스 포인터 드래그)
+    box = page.locator('#recModal').bounding_box()
+    page.mouse.move(box["x"] + 60, box["y"] + 30)
+    page.mouse.down()
+    for i in range(1, 8):
+        page.mouse.move(box["x"] + 60, box["y"] + 30 + i * 18)
+        page.wait_for_timeout(12)
+    page.mouse.up(); page.wait_for_timeout(250)
+    r.check("고정 금액 모달 pull-to-close — 아래로 당겨 닫기 동작(미저장)", page.locator('#recModal').count() == 0)
+    rec1_after = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.find(x => x.id === 'rec_1')")
+    r.check("닫기(취소) 후 미저장 — 월세 원본 금액 600,000 유지", rec1_after["amount"] == 600000 and rec1_after["cardId"] is None)
+
+    # ================= 2) 고정 금액 추가/수정/삭제 =================
+    page.locator('#viewRoot [data-action="rec-add"]').click(); page.wait_for_timeout(220)
+    add_info = page.evaluate("""() => ({title: document.querySelector('#recModal .modal-head h2').textContent, mode: document.querySelector('#recModal').dataset.recMode, foot: Array.from(document.querySelectorAll('#recModal .modal-foot button')).map(b => b.textContent.trim()), del: document.querySelectorAll('#recModal [data-action="rec-delete"]').length, active: document.querySelector('#recForm input[name="active"]').checked, kind: document.querySelector('#recForm .seg-btn.active').dataset.kind})""")
+    r.check("고정 금액 추가 모달 — 제목 '고정 금액 추가' · 삭제 버튼 숨김 · 버튼 취소|추가 저장 · 기본 지출·사용 중", add_info["title"] == "고정 금액 추가" and add_info["mode"] == "add" and add_info["foot"] == ["취소", "추가 저장"] and add_info["del"] == 0 and add_info["active"] and add_info["kind"] == "expense", str(add_info))
+    # 키패드로 금액 입력
+    page.click('#recForm .tx-amount-input'); page.wait_for_timeout(150)
+    for k in ["9", "0", "0", "0", "0"]:
+        page.click(f'#recKeypad .calc-key[data-key="{k}"]'); page.wait_for_timeout(25)
+    page.click('#recKeypad .calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+    r.check("추가 모달 — 키패드로 90,000 입력 · 천단위 쉼표 표시", page.input_value('#recForm input[name="amount"]') == "90,000")
+    page.fill('#recForm input[name="name"]', "QA고정모달")
+    page.fill('#recForm input[name="dayOfMonth"]', "15")
+    page.fill('#recForm input[name="intervalMonths"]', "2")
+    cur_mk = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return (s.recurring[0].startMonth || '').slice(0, 7); }")
+    page.fill('#recForm input[name="startMonth"]', cur_mk)
+    # 분류 · 자산 · 카드 선택
+    page.click('#recForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="카페·간식").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('#recForm [data-action="open-picker"][data-picker="asset"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="은행 계좌").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="생활비 통장").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('#recForm [data-action="open-picker"][data-picker="card"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="은호").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="은호네이버").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('#recForm button[type="submit"]'); page.wait_for_timeout(350)
+    added = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.recurring.find(x => x.name === 'QA고정모달') || null; }")
+    r.check("추가 저장 — 금액 90000·주기 2·15일·분류 cat_9·자산 as_3·카드 cd_3·active=true·autoPost=false",
+            bool(added) and added.get("amount") == 90000 and added.get("dayOfMonth") == 15 and added.get("intervalMonths") == 2
+            and added.get("categoryId") == "cat_9" and added.get("assetId") == "as_3" and added.get("cardId") == "cd_3"
+            and added.get("active") is True and added.get("autoPost") is False and added.get("startMonth", "").startswith(cur_mk), str(added))
+    added_id = added["id"] if added else ""
+    r.check("추가 후 토스트 · 목록에 새 규칙 표시 · 가로 넘침 0", "고정 금액을 추가했습니다" in page.inner_text('#toastRoot') and "QA고정모달" in page.inner_text('#viewRoot') and r.overflow(page) <= 0)
+
+    # 수정 — 수입 탭 전환 · 분류 변경 · 사용 중 끔
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{added_id}"] [data-action="rec-edit"]').click(); page.wait_for_timeout(220)
+    r.check("수정 모달 재진입 — 기존 금액 90,000·이름·분류·자산·카드 라벨 채워짐",
+            page.input_value('#recForm input[name="amount"]') == "90,000" and page.input_value('#recForm input[name="name"]') == "QA고정모달"
+            and "카페·간식" in page.inner_text('#recForm [data-picker="category"] .tx-pick-label')
+            and page.inner_text('#recForm [data-picker="asset"] .tx-pick-label') == "생활비 통장"
+            and page.inner_text('#recForm [data-picker="card"] .tx-pick-label') == "은호네이버")
+    page.click('#recForm .seg-btn[data-kind="income"]'); page.wait_for_timeout(120)
+    page.click('#recForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="수입").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="급여").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.fill('#recForm input[name="name"]', "QA고정모달수정")
+    page.uncheck('#recForm input[name="active"]')
+    page.click('#recForm button[type="submit"]'); page.wait_for_timeout(350)
+    edited = page.evaluate("(id) => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.find(x => x.id === id) || null", added_id)
+    r.check("수정 저장 — 수입 전환·카드 비움·분류 cat_1(급여)·사용 중 끔·이름 변경",
+            bool(edited) and edited.get("name") == "QA고정모달수정" and edited.get("kind") == "income" and edited.get("categoryId") == "cat_1"
+            and edited.get("cardId") is None and edited.get("active") is False and edited.get("amount") == 90000, str(edited))
+
+    # 모달 삭제 버튼 → 확인 → 삭제
+    page.locator(f'#viewRoot .settings-row[data-rec-id="{added_id}"] [data-action="rec-edit"]').click(); page.wait_for_timeout(220)
+    page.click('#recModal [data-action="rec-delete"]'); page.wait_for_timeout(200)
+    del_confirm = page.locator('[data-action="confirm-ok"]').count() == 1 and "고정 금액 삭제" in page.inner_text('#modalRoot')
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(300)
+    r.check("수정 모달 '삭제' → 확인 대화상자 → 규칙 삭제(목록에서 제거)",
+            del_confirm and page.evaluate("(id) => !JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.some(x => x.id === id)", added_id)
+            and "QA고정모달수정" not in page.inner_text('#viewRoot'))
+
+    # ================= 3) 문자 인식 규칙 — 제목 변환 + 키워드→분류 자동 지정 =================
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+    r.check("문자 인식 규칙 — 키워드 → 분류 자동 지정 카드·추가 버튼 표시",
+            page.locator('#viewRoot .sms-categories-card').count() == 1 and page.locator('#viewRoot [data-action="sms-cat-add"]').count() == 1
+            and "키워드 → 분류 자동 지정" in page.inner_text('#viewRoot'))
+
+    # 치환(제목 변환) 규칙 모달 — 직관적 옵션/예시/예시 채우기
+    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(180)
+    rule_ui = page.evaluate("""() => {
+      const f = document.querySelector('form[data-form="sms-rule"]');
+      const o = sel => Array.from(f.querySelectorAll(sel + ' option')).map(e => [e.value, e.textContent.trim()]);
+      return { types: o('select[name="ruleType"]'), targets: o('select[name="targetField"]'),
+        phPattern: f.querySelector('input[name="pattern"]').placeholder, phRepl: f.querySelector('input[name="replacement"]').placeholder, sampleBtn: f.querySelectorAll('[data-action="sms-rule-sample"]').length };
+    }""")
+    r.check("문자 규칙 모달 — 규칙 유형 '치환 (제목 변환)' · 대상 '가맹점/제목 (merchant)' 옵션",
+            ["replace", "치환 (제목 변환)"] in rule_ui["types"] and any(v == "merchant" and "가맹점/제목" in t for v, t in rule_ui["targets"]), str(rule_ui))
+    r.check("문자 규칙 모달 — 예시 플레이스홀더(12월-**98-0491 → 소이폰비) · 예시 채우기 버튼",
+            "12월-**98-0491" in rule_ui["phPattern"] and "소이폰비" in rule_ui["phRepl"] and rule_ui["sampleBtn"] == 1, str(rule_ui))
+    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace"); page.wait_for_timeout(120)
+    r.check("규칙 유형 '치환' 선택 시 대상 기본값 자동으로 가맹점/제목(merchant) 설정",
+            page.input_value('form[data-form="sms-rule"] select[name="targetField"]') == "merchant")
+    page.click('form[data-form="sms-rule"] [data-action="sms-rule-sample"]'); page.wait_for_timeout(150)
+    sampled = page.evaluate("""() => { const f = document.querySelector('form[data-form="sms-rule"]'); const g = n => f.querySelector('[name="' + n + '"]').value; return {ruleType: g('ruleType'), matchMode: g('matchMode'), pattern: g('pattern'), replacement: g('replacement'), targetField: g('targetField'), name: g('name')}; }""")
+    r.check("'제목 변환 예시 채우기' → 패턴 12월-**98-0491 · 치환 값 소이폰비 · 대상 merchant · 규칙 유형 replace",
+            sampled["ruleType"] == "replace" and sampled["matchMode"] == "contains" and sampled["pattern"] == "12월-**98-0491" and sampled["replacement"] == "소이폰비" and sampled["targetField"] == "merchant" and bool(sampled["name"]), str(sampled))
+    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(280)
+    saved_rule = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).smsRules.find(x => x.pattern === '12월-**98-0491') || null")
+    rule_row = page.locator('#viewRoot .settings-row', has_text="소이폰비").first
+    r.check("제목 변환 규칙 저장 — 대상 가맹점/제목 · 목록 행에 '대상 가맹점/제목' 표시",
+            bool(saved_rule) and saved_rule.get("ruleType") == "replace" and saved_rule.get("targetField") == "merchant" and saved_rule.get("replacement") == "소이폰비"
+            and rule_row.count() == 1 and "가맹점/제목" in rule_row.inner_text(), str(saved_rule)[:200])
+
+    # 분류 자동 지정 규칙 추가 — 코스트코 → 식비 · 마트·장보기
+    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(180)
+    r.check("분류 자동 지정 규칙 모달 — 키워드 입력 + 분류 2단 선택 버튼",
+            page.locator('#smsCatModal').count() == 1 and page.locator('form[data-form="sms-category"] input[name="keyword"]').count() == 1
+            and page.locator('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]').count() == 1)
+    page.fill('form[data-form="sms-category"] input[name="keyword"]', "코스트코")
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="마트·장보기").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(260)
+    cats1 = demo_sms_category_rules(page)
+    row1 = page.locator('#viewRoot .sms-category-row[data-cat-rule-keyword="코스트코"]').first
+    r.check("분류 규칙 추가 — '코스트코' → 식비 · 마트·장보기(cat_6) · extra.smsCategoryRules priority 10",
+            len(cats1) == 1 and cats1[0].get("keyword") == "코스트코" and cats1[0].get("categoryId") == "cat_6" and cats1[0].get("priority") == 10
+            and "마트·장보기" in cats1[0].get("categoryName", "") and row1.count() == 1 and "마트·장보기" in row1.inner_text(), str(cats1))
+    # 두 번째 규칙 — 소이폰비 → 생활 · 통신비(cat_10)
+    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-category"] input[name="keyword"]', "소이폰비")
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="생활").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="통신비").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(260)
+    # 세 번째 규칙 — 스타벅스 → 식비 · 카페·간식(cat_9)
+    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-category"] input[name="keyword"]', "스타벅스")
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="카페·간식").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(260)
+    cats3 = demo_sms_category_rules(page)
+    order1 = page.eval_on_selector_all('#viewRoot .sms-category-row', "els => els.map(e => e.dataset.catRuleKeyword + '>' + e.dataset.catRuleCategory)")
+    r.check("분류 규칙 3개 추가 — 추가 순서대로 우선순위 10/20/30 · 소이폰비 cat_10 · 스타벅스 cat_9",
+            len(cats3) == 3 and [c.get("priority") for c in cats3] == [10, 20, 30]
+            and order1 == ["코스트코>cat_6", "소이폰비>cat_10", "스타벅스>cat_9"], str(order1))
+    up_dis = page.locator('#viewRoot .sms-category-row').first.locator('[data-action="sms-cat-up"]').is_disabled()
+    down_dis = page.locator('#viewRoot .sms-category-row').last.locator('[data-action="sms-cat-down"]').is_disabled()
+    star_id = cats3[2]["id"]
+    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-up"]').click(); page.wait_for_timeout(220)
+    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-up"]').click(); page.wait_for_timeout(220)
+    order2 = page.eval_on_selector_all('#viewRoot .sms-category-row', "els => els.map(e => e.dataset.catRuleKeyword)")
+    cats_up = demo_sms_category_rules(page)
+    r.check("분류 규칙 ↑ 정렬 — 스타벅스가 맨 위로 · 우선순위 재부여(10/20/30) · 첫 행 ↑/마지막 행 ↓ 비활성",
+            order2 == ["스타벅스", "코스트코", "소이폰비"] and [c.get("priority") for c in cats_up] == [10, 20, 30] and up_dis and down_dis, str([order2, [c.get('priority') for c in cats_up], up_dis, down_dis]))
+    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-down"]').click(); page.wait_for_timeout(200)
+    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-down"]').click(); page.wait_for_timeout(200)
+    order3 = page.eval_on_selector_all('#viewRoot .sms-category-row', "els => els.map(e => e.dataset.catRuleKeyword)")
+    r.check("분류 규칙 ↓ 정렬 — 원래 순서 복귀", order3 == ["코스트코", "소이폰비", "스타벅스"], str(order3))
+
+    # 수정 — 코스트코 규칙 분류를 외식으로 바꿨다가 되돌리기
+    costco_id = cats3[0]["id"]
+    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{costco_id}"] [data-action="sms-cat-edit"]').click(); page.wait_for_timeout(180)
+    r.check("분류 규칙 수정 모달 — 기존 키워드·분류 라벨 채워짐",
+            page.input_value('form[data-form="sms-category"] input[name="keyword"]') == "코스트코"
+            and "마트·장보기" in page.inner_text('form[data-form="sms-category"] [data-picker="category"] .tx-pick-label'))
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="외식").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(250)
+    cats_edit = demo_sms_category_rules(page)
+    r.check("분류 규칙 수정 — 코스트코 → 식비 · 외식(cat_7) 반영·저장",
+            cats_edit[0].get("categoryId") == "cat_7" and "외식" in cats_edit[0].get("categoryName", "") and "외식" in page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{costco_id}"]').inner_text(), str(cats_edit[0]))
+    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{costco_id}"] [data-action="sms-cat-edit"]').click(); page.wait_for_timeout(180)
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="마트·장보기").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(250)
+    r.check("분류 규칙 수정 되돌림 — 코스트코 → 마트·장보기(cat_6)", demo_sms_category_rules(page)[0].get("categoryId") == "cat_6")
+
+    # 가계부 자동 이동 규칙 — 소이폰비 → 은호
+    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-route"] input[name="keyword"]', "소이폰비")
+    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(240)
+
+    # ================= 문자 테스터: 치환(제목) → 자동 분류 → 자동 이동 연쇄 =================
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 9,900원 일시불 12/19 14:32 12월-**98-0491')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    t_chain = page.inner_text('#smsTestResult')
+    kv_merchant = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat = page.locator('#smsTestResult .kv.sms-test-category').inner_text() if page.locator('#smsTestResult .kv.sms-test-category').count() else ''
+    kv_route = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
+    kv_book = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
+    r.check("문자 테스터 연쇄 — 제목 치환(12월-**98-0491 → 소이폰비) → 자동 분류(생활 · 통신비) → 자동 이동(은호)",
+            "인식 성공" in t_chain and "소이폰비" in kv_merchant and "소이폰비" in kv_cat and "통신비" in kv_cat
+            and "소이폰비" in kv_route and "은호" in kv_route and "은호" in kv_book and "자동 이동 규칙" in kv_book,
+            f"merchant={kv_merchant!r} cat={kv_cat!r} route={kv_route!r} book={kv_book!r}")
+
+    # 자동 분류 — 키워드 매칭(원문/가맹점) + 대소문자 무시(치환된 제목에서도)
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 85,000원 일시불 12/19 14:32 (주)코스트코 강남점')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(180)
+    kv_cat2 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("문자 테스터 — 키워드 '코스트코' → 자동 분류 식비 · 마트·장보기 미리보기", "코스트코" in kv_cat2 and "마트·장보기" in kv_cat2, kv_cat2)
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 6,100원 일시불 12/19 14:32 STARBUCKS 강남')
+    # 영문 대소문자 무시 원문 치환 규칙 추가(starbucks → 스타벅스) — contains 는 공백·대소문자 무시
+    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA영문 표기")
+    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace"); page.wait_for_timeout(100)
+    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "starbucks")
+    page.fill('form[data-form="sms-rule"] input[name="replacement"]', "스타벅스")
+    page.fill('form[data-form="sms-rule"] input[name="priority"]', "5")
+    page.select_option('form[data-form="sms-rule"] select[name="targetField"]', value="raw")
+    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(250)
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(180)
+    t_star = page.inner_text('#smsTestResult')
+    kv_mer_star = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat3 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("문자 테스터 — 영문 대소문자 무시 치환('STARBUCKS'→'스타벅스') 후 자동 분류(카페·간식)",
+            "스타벅스" in kv_mer_star and "스타벅스" in kv_cat3 and "카페·간식" in kv_cat3, f"merchant={kv_mer_star!r} cat={kv_cat3!r}")
+
+    # 우선순위 적용 — 스타벅스 → 외식 규칙을 추가하고 맨 위로 올리면 테스터 자동 분류가 바뀜
+    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-category"] input[name="keyword"]', "스타벅스")
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="외식").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(250)
+    cats4 = demo_sms_category_rules(page)
+    star2_id = cats4[-1]["id"]
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    kv_before_up = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    for _ in range(3):
+        page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star2_id}"] [data-action="sms-cat-up"]').click(); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    kv_after_up = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("문자 테스터 — 자동 분류 우선순위(↑)상 먼저 일치하는 규칙(카페·간식 → 외식) 미리보기",
+            "카페·간식" in kv_before_up and "외식" in kv_after_up and "카페·간식" not in kv_after_up, f"before={kv_before_up!r} after={kv_after_up!r}")
+    r.check("문자 인식 규칙 화면(분류 자동 지정 포함) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 삭제 — 확인 대화상자 후 모두 제거 + extra.smsCategoryRules 비움
+    del_ok = True
+    for cid in [c["id"] for c in demo_sms_category_rules(page)]:
+        row_del = page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{cid}"]')
+        if row_del.count():
+            row_del.locator('[data-action="sms-cat-delete"]').click(); page.wait_for_timeout(140)
+            if page.locator('[data-action="confirm-ok"]').count() != 1:
+                del_ok = False; break
+            page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    cats_after = demo_sms_category_rules(page)
+    r.check("분류 자동 지정 규칙 삭제 — 확인 대화상자 후 모두 제거 + extra.smsCategoryRules 비움",
+            del_ok and len(cats_after) == 0 and page.locator('#viewRoot .sms-category-row').count() == 0, str(cats_after))
+    # 정리: 추가했던 제목 변환 규칙·영문 규칙·자동 이동 규칙 삭제
+    page.locator('#viewRoot .settings-row', has_text="소이폰비").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    page.locator('#viewRoot .settings-row', has_text="QA영문 표기").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    page.locator('#viewRoot .sms-route-row', has_text="소이폰비").first.locator('[data-action="sms-route-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("정리 — 제목 변환 규칙·영문 규칙·자동 이동 규칙 삭제 후 잔여 0",
+            page.locator('#viewRoot .settings-row', has_text="소이폰비").count() == 0 and page.locator('#viewRoot .settings-row', has_text="QA영문 표기").count() == 0
+            and page.locator('#viewRoot .sms-route-row').count() == 0)
+    ctx.close()
+    return r
+
+
+def demo_sms_category_rules(page):
+    """데모 localStorage 의 ledger_settings.extra.smsCategoryRules (키워드→분류 규칙) 읽기."""
+    return page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return ((s.settings || {}).extra || {}).smsCategoryRules || []; }")
+
+
+def run_round13_supabase_mock(browser):
+    """13차 Supabase mock — ledger_settings.extra.smsCategoryRules 저장·삭제(운영 DB 쓰기 0회, mock 만 응답)."""
+    r = Runner("r13-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    page = ctx.new_page()
+    r.attach(page, "r13-mock")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(400)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(200)
+    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(180)
+    page.fill('form[data-form="sms-category"] input[name="keyword"]', "코스트코")
+    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
+    page.locator('#txPickerModal .pick-card', has_text="마트·장보기").first.click(); page.wait_for_timeout(90)
+    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
+    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(800)
+    set_posts = [q for q in mock.rest("ledger_settings", "POST") if isinstance(q["body"], list) and q["body"] and (q["body"][0].get("extra") or {}).get("smsCategoryRules")]
+    saved_extra = (mock.rows["ledger_settings"][0].get("extra") or {})
+    saved_rules = saved_extra.get("smsCategoryRules") or []
+    r.check("mock 분류 규칙 추가 → ledger_settings.extra.smsCategoryRules 저장(추가 SQL 없음)",
+            len(set_posts) >= 1 and len(saved_rules) == 1 and saved_rules[0].get("keyword") == "코스트코"
+            and saved_rules[0].get("categoryId") == mock.cat_mart and "마트·장보기" in saved_rules[0].get("categoryName", "")
+            and saved_rules[0].get("priority") == 10 and set_posts[-1]["body"][0].get("id") == 1,
+            str(saved_rules))
+    r.check("mock 분류 규칙 — UI 행 표시('코스트코' → 식비 · 마트·장보기) · 가로 넘침 0",
+            page.locator('#viewRoot .sms-category-row[data-cat-rule-keyword="코스트코"]').count() == 1
+            and "마트·장보기" in page.locator('#viewRoot .sms-category-row[data-cat-rule-keyword="코스트코"]').inner_text()
+            and r.overflow(page) <= 0)
+    # 삭제 → extra.smsCategoryRules 비움 + DELETE 없이 ledger_settings upsert 1건
+    page.locator('#viewRoot .sms-category-row').first.locator('[data-action="sms-cat-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
+    saved_extra2 = (mock.rows["ledger_settings"][0].get("extra") or {})
+    r.check("mock 분류 규칙 삭제 → ledger_settings.extra.smsCategoryRules 비움",
+            not (saved_extra2.get("smsCategoryRules") or []) and page.locator('#viewRoot .sms-category-row').count() == 0,
+            str(saved_extra2.get("smsCategoryRules")))
+    writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("mock 분류 규칙 저장·삭제 — REST 쓰기는 ledger_settings upsert 뿐 · 운영 DB 쓰기 0회(mock 응답)",
+            len(writes) >= 2 and all(q["path"].endswith("/ledger_settings") for q in writes), str([q["path"] for q in writes]))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
+    # 실행 시간이 긴 편이라 필요하면 LEDGER_ONLY=demo,recurring,... 처럼 묶음으로 나눠 돌릴 수 있다(미지정 시 전체)
+    only = [x.strip() for x in os.environ.get("LEDGER_ONLY", "").split(",") if x.strip()]
+    want = lambda g: (not only) or (g in only)
     try:
         import make_hansseu_fixture
         make_hansseu_fixture.main()
     except Exception as exc:  # pragma: no cover
         print(f"[..] hansseu fixture generator skipped: {exc}")
-    print(f"[..] target URL: {URL}")
+    print(f"[..] target URL: {URL}" + (f" (groups: {','.join(only)})" if only else ""))
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--no-sandbox"])
         runners = []
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_demo_viewport(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_sms_badge(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_ui7(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_feedback8(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_catdrill(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_carddrill(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_recurring_demo(browser, name, w, h))
-        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
-            runners.append(run_settle_summary(browser, name, w, h))
-        r_supa, mock = run_supabase_mock(browser)
-        runners.append(r_supa)
-        runners.append(run_recurring_supabase_mock(browser))
-        runners.append(run_settle_summary_supabase_mock(browser))
-        runners.extend(run_ios_ptr(browser))
-        runners.append(run_reset_all_mock(browser))
-
-        # 서버측(운영 DB) 쓰기 0회 보장: mock 이외의 Supabase URL 요청이 없었는지 확인
-        real_writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
-        blocked_writes = len(real_writes) > 0  # 모두 mock 이 응답(실제 요청 없음)
-        r_supa.check("운영 DB 쓰기 0회 (모든 REST 쓰기는 브라우저 mock 이 응답)", blocked_writes, f"mock writes={len(real_writes)}")
+        if want("demo"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_demo_viewport(browser, name, w, h))
+        if want("sms_badge"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_sms_badge(browser, name, w, h))
+        if want("ui7"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_ui7(browser, name, w, h))
+        if want("fb8"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_feedback8(browser, name, w, h))
+        if want("catdrill"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_catdrill(browser, name, w, h))
+        if want("carddrill"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_carddrill(browser, name, w, h))
+        if want("recurring"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_recurring_demo(browser, name, w, h))
+        if want("settle"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_settle_summary(browser, name, w, h))
+        if want("r13"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_round13_demo(browser, name, w, h))
+        if want("supa"):
+            r_supa, mock = run_supabase_mock(browser)
+            runners.append(r_supa)
+            # 서버측(운영 DB) 쓰기 0회 보장: mock 이외의 Supabase URL 요청이 없었는지 확인
+            real_writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+            blocked_writes = len(real_writes) > 0  # 모두 mock 이 응답(실제 요청 없음)
+            r_supa.check("운영 DB 쓰기 0회 (모든 REST 쓰기는 브라우저 mock 이 응답)", blocked_writes, f"mock writes={len(real_writes)}")
+        if want("r13mock"):
+            runners.append(run_round13_supabase_mock(browser))
+        if want("supa"):
+            runners.append(run_recurring_supabase_mock(browser))
+            runners.append(run_settle_summary_supabase_mock(browser))
+        if want("ptr"):
+            runners.extend(run_ios_ptr(browser))
+        if want("reset"):
+            runners.append(run_reset_all_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

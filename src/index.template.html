@@ -800,12 +800,14 @@ ul{margin:0;padding:0}
 .daily-sum.inc{color:var(--income)}
 .daily-sum.exp{color:var(--expense)}
 
-/* 5) 내역 수정 팝업 개편 */
-#txEditModal,#catDrillModal,#settleDrillModal{position:relative;transition:transform .16s ease}
-#txEditModal.tx-pulling,#catDrillModal.tx-pulling,#settleDrillModal.tx-pulling{transition:none}
+/* 5) 내역 수정/고정 금액 팝업 개편 */
+#txEditModal,#catDrillModal,#settleDrillModal,#recModal{position:relative;transition:transform .16s ease}
+#txEditModal.tx-pulling,#catDrillModal.tx-pulling,#settleDrillModal.tx-pulling,#recModal.tx-pulling{transition:none}
 .tx-pull-hint{display:flex;align-items:center;justify-content:center;gap:5px;font-size:10.5px;color:var(--muted);font-weight:700;padding:0 0 4px;user-select:none}
 .tx-pull-hint .tph-ic{display:inline-block;transition:transform .15s}
-#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic,#settleDrillModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic,#settleDrillModal.tx-pulling .tx-pull-hint .tph-ic,#recModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+.rec-toggles{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rec-toggles .rec-toggle-lbl{flex:1 1 auto;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
 .tx-datetime{display:grid !important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important;gap:8px}
 .tx-datetime input{width:100%;min-width:0;padding:8px 6px;font-size:13px}
 .tx-modal .form-grid{gap:8px}

@@ -11,11 +11,13 @@ import {
   extractDateTime,
   extractMerchant,
   matchCard,
+  matchSmsCategory,
   matchSmsRoute,
   processSms,
   sha256Hex,
   toTransactionRow,
   type CardRecord,
+  type SmsCategoryRule,
   type SmsRouteRule,
   type SmsRule,
 } from "./parser.ts";
@@ -640,6 +642,144 @@ export function runTests(): TestResult[] {
       rNaverRoute.card?.id === "c-naver" && rowNaverRoute?.book_id === "b-soi" && rowNaverRoute.card_id === "c-naver",
       { card: rNaverRoute.card?.name, book: rowNaverRoute?.book_id },
     );
+  }
+
+  // --- 제목(가맹점) 치환: 특수문자(*, -)·공백·대소문자 무시 contains ---
+  {
+    const SPECIAL_SMS = "[신한카드] 승인 홍*동 9,900원 일시불 12/19 14:32 12월-**98-0491";
+    const titleRules: SmsRule[] = [
+      { id: "r-title", name: "12월청구서→소이폰비", rule_type: "replace", match_mode: "contains", pattern: "12월-**98-0491", replacement: "소이폰비", target_field: "merchant", priority: 5, is_active: true },
+    ];
+    const r1 = processSms({ text: SPECIAL_SMS, receivedAt: RECEIVED }, { rules: titleRules, cards: CARDS });
+    check(
+      "replace(merchant·contains): 특수문자(*, -) 포함 제목 그대로 매칭 → '소이폰비'",
+      r1.status === "ok" && r1.parsed?.merchant === "소이폰비",
+      { status: r1.status, merchant: r1.parsed?.merchant },
+    );
+    const spacedRules: SmsRule[] = [
+      { id: "r-space", name: "공백 무시", rule_type: "replace", match_mode: "contains", pattern: " 12월 - **98 - 0491 ", replacement: "소이폰비", target_field: "merchant", priority: 5, is_active: true },
+    ];
+    const r2 = processSms({ text: SPECIAL_SMS, receivedAt: RECEIVED }, { rules: spacedRules, cards: CARDS });
+    check(
+      "replace(merchant·contains): 패턴 공백 차이를 무시하고 치환",
+      r2.status === "ok" && r2.parsed?.merchant === "소이폰비",
+      { merchant: r2.parsed?.merchant },
+    );
+    const EN_SMS = "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 COSTCO Wholesale";
+    const caseRules: SmsRule[] = [
+      { id: "r-case", name: "costco 표기", rule_type: "replace", match_mode: "contains", pattern: "costco wholesale", replacement: "코스트코", target_field: "merchant", priority: 5, is_active: true },
+    ];
+    const r3 = processSms({ text: EN_SMS, receivedAt: RECEIVED }, { rules: caseRules, cards: CARDS });
+    check("replace(merchant·contains): 영문 대소문자 무시 매칭", r3.status === "ok" && r3.parsed?.merchant === "코스트코", { merchant: r3.parsed?.merchant });
+    const dollarRules: SmsRule[] = [
+      { id: "r-dollar", name: "$ 리터럴", rule_type: "replace", match_mode: "contains", pattern: "코스트코", replacement: "코스트코 $1", target_field: "merchant", priority: 5, is_active: true },
+    ];
+    const r4 = processSms({ text: "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 코스트코", receivedAt: RECEIVED }, { rules: dollarRules, cards: CARDS });
+    check("replace(merchant·contains): 치환 값의 $ 는 리터럴", r4.status === "ok" && r4.parsed?.merchant === "코스트코 $1", { merchant: r4.parsed?.merchant });
+  }
+
+  // --- 키워드 → 분류 자동 지정(smsCategoryRules) + 치환 후 제목·우선순위 연쇄 매칭 ---
+  {
+    const SPECIAL_SMS = "[신한카드] 승인 홍*동 9,900원 일시불 12/19 14:32 12월-**98-0491";
+    const titleRules: SmsRule[] = [
+      { id: "r-title", name: "12월청구서→소이폰비", rule_type: "replace", match_mode: "contains", pattern: "12월-**98-0491", replacement: "소이폰비", target_field: "merchant", priority: 5, is_active: true },
+    ];
+    const categoryRules: SmsCategoryRule[] = [
+      { id: "sc-phone", keyword: "소이폰비", categoryId: "cat-phone", categoryName: "생활 · 통신비", priority: 20 },
+      { id: "sc-costco", keyword: "코스트코", categoryId: "cat-mart", categoryName: "식비 · 마트·장보기", priority: 10 },
+    ];
+    const routes: SmsRouteRule[] = [
+      { id: "rt-phone", keyword: "소이폰비", bookId: "b-eunho", priority: 10 },
+    ];
+    const rChain = processSms(
+      { text: SPECIAL_SMS, receivedAt: RECEIVED },
+      { rules: [...RULES, ...titleRules], cards: CARDS, routes, categoryRules },
+    );
+    check(
+      "category: 제목 치환('12월-**98-0491'→'소이폰비') 후 자동 분류 매칭 + 가계부 자동 이동 연쇄",
+      rChain.status === "ok" && rChain.parsed?.merchant === "소이폰비"
+        && rChain.category?.id === "sc-phone" && rChain.category_id === "cat-phone" && rChain.category_name === "생활 · 통신비"
+        && rChain.route?.id === "rt-phone" && rChain.route_book_id === "b-eunho",
+      { merchant: rChain.parsed?.merchant, category: rChain.category, category_id: rChain.category_id, route: rChain.route?.id, book: rChain.route_book_id },
+    );
+    const rowChain = toTransactionRow(rChain, { ingestHash: "h-cat-chain", bookId: "b-requested", fallbackBookId: "b-default" });
+    check(
+      "category: 거래 행 draft.category_id 자동 지정 + book_id route 우선",
+      !!rowChain && rowChain.category_id === "cat-phone" && rowChain.book_id === "b-eunho",
+      { category_id: rowChain?.category_id, book_id: rowChain?.book_id },
+    );
+
+    const rRaw = processSms(
+      { text: "[신한카드] 승인 홍*동 85,000원 일시불 12/19 14:32 (주)코스트코", receivedAt: RECEIVED },
+      { rules: RULES, cards: CARDS, categoryRules },
+    );
+    check(
+      "category: 원문/가맹점 키워드 '코스트코' → cat-mart",
+      rRaw.status === "ok" && rRaw.category?.id === "sc-costco" && rRaw.category_id === "cat-mart",
+      { merchant: rRaw.parsed?.merchant, category: rRaw.category?.id, category_id: rRaw.category_id },
+    );
+
+    const rPriority = processSms(
+      { text: "[신한카드] 승인 홍*동 85,000원 일시불 12/19 14:32 (주)코스트코", receivedAt: RECEIVED },
+      {
+        rules: RULES,
+        cards: CARDS,
+        categoryRules: [
+          { id: "sc-low", keyword: "코스트코", categoryId: "cat-low", priority: 30 },
+          { id: "sc-off", keyword: "코스트코", categoryId: "cat-off", priority: 1, is_active: false },
+          { id: "sc-empty", keyword: "  ", categoryId: "cat-empty", priority: 1 },
+          { id: "sc-high", keyword: "코스트코", categoryId: "cat-high", priority: 10 },
+        ],
+      },
+    );
+    check(
+      "category 우선순위: priority 낮은 순 · 비활성/빈 키워드 규칙 건너뜀 → sc-high(cat-high)",
+      rPriority.status === "ok" && rPriority.category?.id === "sc-high" && rPriority.category_id === "cat-high",
+      { category: rPriority.category?.id, category_id: rPriority.category_id },
+    );
+
+    const rSnake = processSms(
+      { text: "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 COSTCO WHOLESALE", receivedAt: RECEIVED },
+      {
+        rules: RULES,
+        cards: CARDS,
+        categoryRules: [
+          { id: "sc-snake", keyword: "costco  wholesale", category_id: "cat-snake", category_name: "식비 · 마트", active: true, priority: 5 },
+          { id: "sc-disabled", keyword: "costco", category_id: "cat-disabled", priority: 1, active: false },
+        ],
+      },
+    );
+    check(
+      "category: 스네이크 표기(category_id·active)·키워드 공백/대소문자 무시 매칭",
+      rSnake.status === "ok" && rSnake.category?.id === "sc-snake" && rSnake.category_id === "cat-snake" && rSnake.category_name === "식비 · 마트",
+      { category: rSnake.category, category_id: rSnake.category_id },
+    );
+    const rReplacedAway = processSms(
+      { text: "[신한카드] 승인 홍*동 85,000원 일시불 12/19 14:32 (주)코스트코", receivedAt: RECEIVED },
+      {
+        rules: [...RULES, { id: "r-away", name: "코스트코→마트", rule_type: "replace", match_mode: "contains", pattern: "코스트코", replacement: "마트", target_field: "raw", priority: 5, is_active: true }],
+        cards: CARDS,
+        categoryRules: [{ id: "sc-costco", keyword: "코스트코", categoryId: "cat-mart", priority: 10 }],
+      },
+    );
+    check(
+      "category: 치환으로 사라진 키워드('코스트코'→'마트')는 매칭되지 않음(치환 후 기준)",
+      rReplacedAway.status === "ok" && rReplacedAway.parsed?.merchant === "마트" && rReplacedAway.category_id === null,
+      { merchant: rReplacedAway.parsed?.merchant, category: rReplacedAway.category, category_id: rReplacedAway.category_id },
+    );
+    const rExcluded = processSms(
+      { text: "[신한카드] 승인 홍길동 12/19 14:32 39,900원 일시불 (주)코웨이 정수기렌탈", receivedAt: RECEIVED },
+      { rules: RULES, cards: CARDS, categoryRules: [{ id: "sc-rental", keyword: "정수기", categoryId: "cat-rental", priority: 1 }] },
+    );
+    check("category: 제외 규칙에 걸린 문자는 자동 분류도 없음(excluded)", rExcluded.status === "excluded" && rExcluded.category_id === undefined, { status: rExcluded.status, category_id: rExcluded.category_id });
+    const rNoCat = processSms({ text: "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+    const rowNoCat = toTransactionRow(rNoCat, { ingestHash: "h-no-cat", fallbackBookId: "b-default" });
+    check("category: 규칙 없으면 category_id null", rNoCat.category_id === null && rowNoCat?.category_id === null, { c: rNoCat.category_id });
+    const directCat = matchSmsCategory(
+      { merchant: "Costco Wholesale", transformed_text: "... Costco Wholesale" },
+      [{ id: "sc-direct", keyword: "costco", categoryId: "cat-x", priority: 10 }],
+    );
+    check("matchSmsCategory 직접 호출 — 대소문자 무시 매칭", directCat?.rule?.id === "sc-direct" && directCat.category_id === "cat-x", directCat);
   }
 
   // --- SHA-256 / ingest_hash ---

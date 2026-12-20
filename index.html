@@ -800,12 +800,14 @@ ul{margin:0;padding:0}
 .daily-sum.inc{color:var(--income)}
 .daily-sum.exp{color:var(--expense)}
 
-/* 5) 내역 수정 팝업 개편 */
-#txEditModal,#catDrillModal,#settleDrillModal{position:relative;transition:transform .16s ease}
-#txEditModal.tx-pulling,#catDrillModal.tx-pulling,#settleDrillModal.tx-pulling{transition:none}
+/* 5) 내역 수정/고정 금액 팝업 개편 */
+#txEditModal,#catDrillModal,#settleDrillModal,#recModal{position:relative;transition:transform .16s ease}
+#txEditModal.tx-pulling,#catDrillModal.tx-pulling,#settleDrillModal.tx-pulling,#recModal.tx-pulling{transition:none}
 .tx-pull-hint{display:flex;align-items:center;justify-content:center;gap:5px;font-size:10.5px;color:var(--muted);font-weight:700;padding:0 0 4px;user-select:none}
 .tx-pull-hint .tph-ic{display:inline-block;transition:transform .15s}
-#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic,#settleDrillModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+#txEditModal.tx-pulling .tx-pull-hint .tph-ic,#catDrillModal.tx-pulling .tx-pull-hint .tph-ic,#settleDrillModal.tx-pulling .tx-pull-hint .tph-ic,#recModal.tx-pulling .tx-pull-hint .tph-ic{transform:rotate(180deg)}
+.rec-toggles{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rec-toggles .rec-toggle-lbl{flex:1 1 auto;min-width:0;padding:7px 9px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
 .tx-datetime{display:grid !important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important;gap:8px}
 .tx-datetime input{width:100%;min-width:0;padding:8px 6px;font-size:13px}
 .tx-modal .form-grid{gap:8px}
@@ -1185,6 +1187,39 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }
     return String(rule.bookName || rule.book_name || '').trim() || '가계부';
   }
+  // ---- 문자 키워드 → 분류(카테고리) 자동 지정 규칙 (ledger_settings.extra.smsCategoryRules · DB 스키마 변경 없음) ----
+  function smsCategoryRules() {
+    var ex = settingsExtra();
+    if (!Array.isArray(ex.smsCategoryRules)) ex.smsCategoryRules = [];
+    return ex.smsCategoryRules;
+  }
+  function smsCategoryPriorityOf(r) {
+    var n = r && r.priority != null ? Number(r.priority) : NaN;
+    return isFinite(n) ? n : 100;
+  }
+  function smsCategoryIdOf(r) { return r ? (r.categoryId || r.category_id || '') : ''; }
+  function smsCategoryKeywordOf(r) { return r ? String(r.keyword || '').trim() : ''; }
+  function sortedSmsCategoryRules() {
+    return smsCategoryRules().map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) {
+      return smsCategoryPriorityOf(a.r) - smsCategoryPriorityOf(b.r) || (a.i - b.i);
+    }).map(function (x) { return x.r; });
+  }
+  function normalizeSmsCategoryRulesOrder() {
+    var arr = sortedSmsCategoryRules();
+    arr.forEach(function (r, i) { r.priority = (i + 1) * 10; });
+    settingsExtra().smsCategoryRules = arr;
+    return arr;
+  }
+  function smsCategoryLabel(rule) {
+    if (!rule) return '';
+    var cid = smsCategoryIdOf(rule);
+    if (cid && store && store.categories) {
+      var c = store.categories.filter(function (x) { return x.id === cid; })[0];
+      if (c) return c.parent + ' · ' + c.name;
+    }
+    return String(rule.categoryName || rule.category_name || '').trim() || '분류';
+  }
+  var SMS_TARGET_LABEL = { raw: '원문', merchant: '가맹점/제목', memo: '메모' };
   function tagMeta() {
     var ex = settingsExtra();
     if (!ex.tagMeta || typeof ex.tagMeta !== 'object' || Array.isArray(ex.tagMeta)) ex.tagMeta = {};
@@ -1275,22 +1310,24 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return ex.cardText;
   }
   function defaultCardFavNames() { return ['은호네이버', '은호삼성', '소이네이버', '모임카드']; }
+  function pickerFavBucket(type) { return type === 'card' ? 'cards' : type === 'asset' ? 'assets' : 'categories'; }
   function pickerFavData() {
     var ex = settingsExtra();
     if (!ex.pickerFav || typeof ex.pickerFav !== 'object' || Array.isArray(ex.pickerFav)) ex.pickerFav = {};
     var pf = ex.pickerFav;
     if (!Array.isArray(pf.cards)) pf.cards = defaultCardFavNames().slice();
     if (!Array.isArray(pf.categories)) pf.categories = [];
+    if (!Array.isArray(pf.assets)) pf.assets = [];
     return pf;
   }
   function pickerFavHas(type, key) {
-    var list = pickerFavData()[type === 'card' ? 'cards' : 'categories'] || [];
+    var list = pickerFavData()[pickerFavBucket(type)] || [];
     var nk = normKey(key);
     return list.some(function (x) { return normKey(x) === nk; });
   }
   function togglePickerFav(type, key) {
     var pf = pickerFavData();
-    var prop = type === 'card' ? 'cards' : 'categories';
+    var prop = pickerFavBucket(type);
     var list = pf[prop].slice();
     var nk = normKey(key);
     var idx = -1;
@@ -1717,6 +1754,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
   var txEntry = null;
   var txEditCalc = null;
+  var recCalc = null;
   var txPicker = null;
 
   function loadStore() {
@@ -2618,6 +2656,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (byId('txEntry')) txEntry = null;
     txPicker = null;
     txEditCalc = null;
+    recCalc = null;
     byId('modalRoot').innerHTML = '';
     document.documentElement.style.overflow = '';
     pendingConfirm = null;
@@ -4789,7 +4828,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var isExclude = r.ruleType === 'exclude';
       h += '<div class="settings-row">' +
         '<div class="sr-main"><div class="sr-title"><span class="badge ' + (isExclude ? 'expense' : 'accent') + '">' + (isExclude ? '제외' : '치환') + '</span> ' + esc(r.name || '(이름 없음)') + (r.active === false ? ' <span class="badge">꺼짐</span>' : '') + '</div>' +
-        '<div class="sr-sub"><code>' + esc(r.matchMode) + '</code> “' + esc(r.pattern) + '”' + (isExclude ? '' : ' → “' + esc(r.replacement || '') + '”') + ' · 대상 ' + esc(r.targetField || 'raw') + ' · 우선순위 ' + (r.priority || 100) + '</div></div>' +
+        '<div class="sr-sub"><code>' + esc(r.matchMode) + '</code> “' + esc(r.pattern) + '”' + (isExclude ? '' : ' → “' + esc(r.replacement || '') + '”') + ' · 대상 ' + esc(SMS_TARGET_LABEL[r.targetField || 'raw'] || r.targetField || 'raw') + ' · 우선순위 ' + (r.priority || 100) + '</div></div>' +
         '<div class="sr-actions">' +
           '<button type="button" class="btn xs" data-action="sms-toggle" data-id="' + esc(r.id) + '">' + (r.active === false ? '켜기' : '끄기') + '</button>' +
           '<button type="button" class="icon-btn" data-action="sms-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
@@ -4821,6 +4860,30 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       h += '</div>';
     }
     h += '<p class="note mt8">설정은 ledger_settings.extra(smsRoutes)에 저장되며 별도 SQL 없이 sms-ingest Edge Function과 아래 문자 테스터가 같은 규칙을 사용합니다.</p></div>';
+
+    // 키워드 → 분류 자동 지정 규칙 — ledger_settings.extra.smsCategoryRules (추가 SQL 불필요)
+    var catRuleList = sortedSmsCategoryRules();
+    h += '<div class="card sms-categories-card"><div class="between mb8"><div><h3>🏷️ 키워드 → 분류 자동 지정</h3><p class="note">문자 원문 또는 치환(제목 변환) 후의 가맹점/제목에 키워드(예: 코스트코)가 포함되면 지정한 분류를 자동으로 채웁니다. 위쪽(↑) 규칙이 먼저 적용되고, 치환된 제목도 다시 매칭됩니다.</p></div>' +
+      '<button type="button" class="btn sm primary" data-action="sms-cat-add">＋ 분류 규칙</button></div>';
+    if (!catRuleList.length) h += '<div class="empty">등록된 분류 자동 지정 규칙이 없어요. 예: “코스트코” → 식비 · 마트·장보기</div>';
+    else {
+      h += '<div class="master-list">';
+      catRuleList.forEach(function (r, i) {
+        var ckw = smsCategoryKeywordOf(r);
+        var cname = smsCategoryLabel(r);
+        h += '<div class="settings-row sms-category-row" data-cat-rule-id="' + esc(r.id || '') + '" data-cat-rule-keyword="' + esc(ckw) + '" data-cat-rule-category="' + esc(smsCategoryIdOf(r)) + '" data-cat-rule-priority="' + smsCategoryPriorityOf(r) + '">' +
+          '<div class="sr-main"><div class="sr-title"><span class="badge accent">자동 분류</span> “' + esc(ckw) + '” <span class="badge ok">→ ' + esc(cname) + '</span></div>' +
+          '<div class="sr-sub">우선순위 ' + (i + 1) + ' · 치환 후 가맹점/제목·문자에서 “' + esc(ckw) + '” 포함 시 ' + esc(cname) + ' 분류로 자동 지정</div></div>' +
+          '<div class="sr-actions">' +
+            '<button type="button" class="icon-btn" data-action="sms-cat-up" data-id="' + esc(r.id || '') + '" title="위로" aria-label="위로 이동"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-cat-down" data-id="' + esc(r.id || '') + '" title="아래로" aria-label="아래로 이동"' + (i === catRuleList.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-cat-edit" data-id="' + esc(r.id || '') + '" title="수정" aria-label="수정">✏️</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-cat-delete" data-id="' + esc(r.id || '') + '" title="삭제" aria-label="삭제">🗑️</button>' +
+          '</div></div>';
+      });
+      h += '</div>';
+    }
+    h += '<p class="note mt8">설정은 ledger_settings.extra(smsCategoryRules)에 저장되며 별도 SQL 없이 sms-ingest Edge Function과 아래 문자 테스터가 같은 규칙을 사용합니다.</p></div>';
 
     // 문자 인식 테스터
     h += '<div class="card"><h3 class="mb8">🧪 문자 인식 테스터</h3>' +
@@ -5020,6 +5083,20 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       return { key: owner, label: owner, items: items };
     });
   }
+  function pickerAssetGroups() {
+    var grouped = {};
+    store.assets.filter(function (a) { return a && a.active !== false; }).slice()
+      .sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || String(a.name).localeCompare(String(b.name)); })
+      .forEach(function (a) {
+        var g = a.type && ASSET_TYPE_LABEL[a.type] ? a.type : 'other';
+        (grouped[g] = grouped[g] || []).push({ key: a.id, value: a.id, name: a.name, group: ASSET_TYPE_LABEL[g] || '기타', assetId: a.id, institution: a.institution || '' });
+      });
+    var groups = [];
+    Object.keys(ASSET_TYPE_LABEL).forEach(function (k) {
+      if (grouped[k] && grouped[k].length) groups.push({ key: k, label: ASSET_TYPE_LABEL[k], items: grouped[k] });
+    });
+    return [{ key: 'none', label: '선택 없음', items: [{ key: '__none__', value: '__none__', name: '자산 없음', group: '선택 없음', assetId: null }] }].concat(groups);
+  }
   function pickerAllGroups() {
     if (!txPicker) return [];
     var form = byId(txPicker.formId);
@@ -5028,7 +5105,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var kin = form.querySelector('input[name="kind"]');
       kind = kin ? kin.value : '';
     }
-    return txPicker.type === 'category' ? pickerCategoryGroups(kind) : pickerCardGroups();
+    if (txPicker.type === 'category') return pickerCategoryGroups(kind);
+    if (txPicker.type === 'asset') return pickerAssetGroups();
+    return pickerCardGroups();
   }
   function pickerFavKey(item) { return txPicker && txPicker.type === 'category' ? item.value : item.name; }
   function pickerFormCategoryKind() {
@@ -5098,7 +5177,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (!form) return;
     if (document.activeElement && document.activeElement.blur) { try { document.activeElement.blur(); } catch (e) { /* ignore */ } }
     if (!form.id) form.id = 'txFormAuto';
-    var selName = type === 'category' ? 'categoryId' : 'cardId';
+    var selName = type === 'category' ? 'categoryId' : type === 'asset' ? 'assetId' : 'cardId';
     var sel = form.querySelector('select[name="' + selName + '"]');
     txPicker = { type: type, formId: form.id, selected: sel ? sel.value : '', group: 'fav', edit: false, directOpen: false, directValue: '', catAddOpen: false };
     var ex = byId('txPickerBackdrop');
@@ -5127,7 +5206,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var cur = tabs.filter(function (g) { return g.key === txPicker.group; })[0] || tabs[0];
     txPicker.group = cur.key;
     var groupKeys = groups.map(function (g) { return g.key; });
-    var title = txPicker.type === 'category' ? '분류 선택' : '카드 선택';
+    var title = txPicker.type === 'category' ? '분류 선택' : txPicker.type === 'asset' ? '자산 선택' : '카드 선택';
     var h = '<div class="picker-head"><h2>' + title + '</h2><button type="button" class="modal-close" data-action="picker-close" aria-label="닫기">✕</button></div>';
     if (txPicker.type === 'card' && txPicker.directOpen) {
       h += '<div class="picker-direct-bar"><input type="text" class="input" id="pickerDirectInput" name="pickerDirectName" maxlength="40" placeholder="카드 이름 직접 입력" autocomplete="off" value="' + esc(txPicker.directValue || '') + '"><button type="button" class="btn sm primary" data-action="picker-direct-apply">확인</button></div>';
@@ -5163,7 +5242,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       cur.items.forEach(function (it, idxIt) {
         var fav = pickerFavHas(txPicker.type, pickerFavKey(it));
         var sel = txPicker.selected && txPicker.selected === it.value;
-        var pill = txPicker.type === 'category' ? (it.kind === 'income' ? '수입' : '지출') : '카드';
+        var pill = txPicker.type === 'category' ? (it.kind === 'income' ? '수입' : '지출') : txPicker.type === 'asset' ? '자산' : '카드';
         var nm = txPicker.type === 'category' ? (it.emoji + ' ' + it.name) : it.name;
         var canItemMove = txPicker.edit && txPicker.type === 'category' && cur.key !== 'fav';
         h += '<div class="pick-card' + (sel ? ' sel' : '') + '" role="button" tabindex="0" data-action="picker-pick" data-value="' + esc(it.value) + '" aria-pressed="' + (sel ? 'true' : 'false') + '">' +
@@ -5213,6 +5292,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       if (clbl) clbl.textContent = cName || '카드 선택';
     }
+    var assetBtn = form.querySelector('.tx-pick-field[data-picker="asset"]');
+    if (assetBtn) {
+      var assetSel = form.querySelector('select[name="assetId"]');
+      var albl = assetBtn.querySelector('.tx-pick-label');
+      var aObj = assetSel && assetSel.value ? assetById(assetSel.value) : null;
+      if (albl) albl.textContent = aObj ? aObj.name : (assetBtn.getAttribute('data-placeholder') || '자산 없음');
+    }
     var bookSel = form.querySelector('select[name="bookId"]');
     if (bookSel) {
       var qbs = form.querySelectorAll('.tx-qb');
@@ -5243,6 +5329,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var csel = form.querySelector('select[name="categoryId"]');
       if (csel) csel.value = val;
       updateFavActive(form);
+    } else if (txPicker.type === 'asset') {
+      var asel = form.querySelector('select[name="assetId"]');
+      if (asel) asel.value = (val && val !== '__none__') ? val : '';
     } else {
       var ksel = form.querySelector('select[name="cardId"]');
       var nmInput = form.querySelector('input[name="cardName"]');
@@ -5293,23 +5382,19 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       else inp.value = displayCalcExpr(expr);
     }
   }
-  function txEditCalcPress(key) {
-    var st = txEditCalc || (txEditCalcInit(), txEditCalc);
-    if (!st) return;
+  // 계산기 키 입력 공통 처리 — 'invalid'(OK 인데 금액 없음) · 'ok'(OK 확정) · 'handled' · 'ignored'
+  function applyCalcKey(st, key) {
     var e = st.expr || '';
     if (key === 'C') { st.expr = ''; st.resultShown = false; st.confirmed = false; }
     else if (key === '⌫') { st.expr = e.slice(0, -1); st.resultShown = false; st.confirmed = false; }
     else if (key === '=') { var v = calcEval(e); if (v != null) { st.expr = calcNumStr(v); st.resultShown = true; } }
     else if (key === 'OK') {
       var vv = calcEval(e);
-      if (vv == null || vv <= 0) { toast('금액을 입력해 주세요', 'err'); return; }
+      if (vv == null || vv <= 0) return 'invalid';
       st.expr = calcNumStr(vv); st.resultShown = true; st.confirmed = true;
-      updateTxEditCalcUi();
-      var kp = byId('txEditKeypad'); if (kp) kp.classList.add('hide');
-      toast('금액을 수정했습니다 · 저장을 눌러 주세요', 'ok');
-      return;
+      return 'ok';
     } else if (['+', '-', '×', '÷'].indexOf(key) >= 0) {
-      if (!e) return;
+      if (!e) return 'ignored';
       st.resultShown = false;
       if (/[+\-×÷.]$/.test(e)) e = e.slice(0, -1) + key; else e += key;
       st.expr = e; st.confirmed = false;
@@ -5317,7 +5402,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (st.resultShown) { st.expr = '0.'; st.resultShown = false; }
       else {
         var last = e.split(/[+\-×÷]/).pop();
-        if (last.indexOf('.') >= 0) return;
+        if (last.indexOf('.') >= 0) return 'ignored';
         st.expr = e + (!last ? '0.' : '.');
       }
       st.confirmed = false;
@@ -5326,7 +5411,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       else if (!e || /[+\-×÷]$/.test(e)) { st.expr = e + '0'; }
       else {
         var last2 = e.split(/[+\-×÷]/).pop();
-        if (last2 === '0' || last2.replace(/\D/g, '').length >= 10) return;
+        if (last2 === '0' || last2.replace(/\D/g, '').length >= 10) return 'ignored';
         st.expr = e + '00';
       }
       st.confirmed = false;
@@ -5336,17 +5421,75 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var seg = e.split(/[+\-×÷]/).pop();
         if (seg === '0') e = e.slice(0, -1);
         var seg2 = e.split(/[+\-×÷]/).pop();
-        if (seg2.replace(/\D/g, '').length >= 10) return;
+        if (seg2.replace(/\D/g, '').length >= 10) return 'ignored';
         st.expr = e + key;
       }
       st.confirmed = false;
-    } else return;
-    updateTxEditCalcUi();
+    } else return 'ignored';
+    return 'handled';
+  }
+  function txEditCalcPress(key) {
+    var st = txEditCalc || (txEditCalcInit(), txEditCalc);
+    if (!st) return;
+    var res = applyCalcKey(st, key);
+    if (res === 'invalid') { toast('금액을 입력해 주세요', 'err'); return; }
+    if (res === 'ok') {
+      updateTxEditCalcUi();
+      var kp = byId('txEditKeypad'); if (kp) kp.classList.add('hide');
+      toast('금액을 수정했습니다 · 저장을 눌러 주세요', 'ok');
+      return;
+    }
+    if (res === 'handled') updateTxEditCalcUi();
   }
   function openTxEditCalc() {
     var kp = byId('txEditKeypad');
     if (!kp) return;
     txEditCalcInit();
+    kp.classList.remove('hide');
+    setTimeout(function () { try { kp.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } }, 30);
+  }
+
+  // ---- 고정 금액 수정/추가 모달 계산기 키패드 ----
+  function recCalcInit() {
+    var form = byId('recForm');
+    var inp = form ? form.querySelector('input[name="amount"]') : null;
+    var raw = inp ? normalizeCalcExprInput(inp.value) : '';
+    recCalc = { expr: raw, resultShown: false, confirmed: false };
+    updateRecCalcUi();
+  }
+  function updateRecCalcUi() {
+    var st = recCalc;
+    var form = byId('recForm');
+    if (!st || !form) return;
+    var inp = form.querySelector('input[name="amount"]');
+    var expr = st.expr || '';
+    var val = calcEval(expr);
+    var hasOp = /[+\-×÷]/.test(expr);
+    var pv = byId('recPreview');
+    if (pv) {
+      if (!expr) pv.textContent = '0';
+      else if (hasOp && val != null) pv.textContent = displayCalcExpr(expr) + ' = ' + fmtNum(val);
+      else pv.textContent = displayCalcExpr(expr);
+    }
+    if (inp) inp.value = expr ? displayCalcExpr(expr) : '';
+  }
+  function recCalcPress(key) {
+    var st = recCalc || (recCalcInit(), recCalc);
+    if (!st) return;
+    var res = applyCalcKey(st, key);
+    if (res === 'invalid') { toast('금액을 입력해 주세요', 'err'); return; }
+    if (res === 'ok') {
+      updateRecCalcUi();
+      var kp = byId('recKeypad'); if (kp) kp.classList.add('hide');
+      toast('금액을 입력했습니다', 'ok');
+      return;
+    }
+    if (res === 'handled') updateRecCalcUi();
+  }
+  function openRecCalc() {
+    var kp = byId('recKeypad');
+    if (!kp) return;
+    recCalcInit();
     kp.classList.remove('hide');
     setTimeout(function () { try { kp.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ } }, 30);
   }
@@ -6139,29 +6282,108 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     openModal(h);
   }
 
+  function calcKeyButtonsHtml() {
+    return [['1', '1'], ['2', '2'], ['3', '3'], ['÷', '÷'], ['⌫', '⌫'],
+            ['4', '4'], ['5', '5'], ['6', '6'], ['×', '×'], ['C', 'C'],
+            ['7', '7'], ['8', '8'], ['9', '9'], ['-', '-'], ['=', '='],
+            ['.', '.'], ['0', '0'], ['00', '00'], ['+', '+'], ['OK', 'OK']].map(function (k) {
+      return '<button type="button" class="calc-key" data-action="calc-key" data-key="' + esc(k[0]) + '" aria-label="' + esc(k[0] === 'OK' ? '확인' : k[0]) + '">' + esc(k[1]) + '</button>';
+    }).join('');
+  }
+
   function openRecurringModal(id) {
     var r = id ? store.recurring.filter(function (x) { return x.id === id; })[0] : null;
     var startMk = r && r.startMonth ? String(r.startMonth).slice(0, 7) : ui.month;
     var endMk = r && r.endMonth ? String(r.endMonth).slice(0, 7) : '';
-    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
+    var kind = r && r.kind ? r.kind : 'expense';
+    var cat = r && r.categoryId ? catById(r.categoryId) : null;
+    var catLbl = cat ? ((PARENT_EMOJI[cat.parent] || '📌') + ' ' + cat.parent + ' · ' + cat.name) : '분류 선택';
+    var cardObj = r && r.cardId ? cardById(r.cardId) : null;
+    var cardText = cardObj ? cardObj.name : '';
+    var assetObj = r && r.assetId ? assetById(r.assetId) : null;
+    var assetText = assetObj ? assetObj.name : '자산 없음';
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal tx-modal" id="recModal" role="dialog" aria-modal="true" data-rec-mode="' + (r ? 'edit' : 'add') + '">' +
       modalHead(r ? '고정 금액 수정' : '고정 금액 추가') +
-      '<form data-form="recurring" data-id="' + (r ? esc(r.id) : '') + '">' +
-        '<div class="form-grid two">' +
-          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" required value="' + esc(r ? r.name : '') + '" placeholder="예: 종신보험"></div>' +
-          '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" min="1" required value="' + esc(r ? r.amount : '') + '"></div>' +
-          '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입']], r ? r.kind : 'expense') + '</select></div>' +
+      '<div class="tx-pull-hint"><span class="tph-ic">↓</span><span>아래로 당겨서 닫기</span></div>' +
+      '<form data-form="recurring" id="recForm" data-id="' + (r ? esc(r.id) : '') + '" novalidate>' +
+        '<div class="seg mb12">' +
+          ['expense', 'income', 'transfer'].map(function (k) {
+            return '<button type="button" class="seg-btn' + (kind === k ? ' active' : '') + '" data-action="tx-kind" data-kind="' + k + '">' + KIND_LABEL[k] + '</button>';
+          }).join('') +
+        '</div>' +
+        '<input type="hidden" name="kind" value="' + esc(kind) + '">' +
+        '<div class="form-grid two tx-datetime">' +
+          '<div class="field"><label>금액 (원)</label><input type="text" class="input tx-amount-input" name="amount" inputmode="none" placeholder="0" value="' + esc(r ? fmtNum(r.amount) : '') + '" required autocomplete="off"></div>' +
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(r ? r.bookId : BOOK_FIXED) + '</select></div>' +
+        '</div>' +
+        '<div class="mt8">' +
+          '<div class="field field-category"><label>분류</label>' +
+            '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="category"><span class="tx-pick-label">' + esc(catLbl) + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
+            '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml(r ? r.categoryId : '') + '</select>' +
+          '</div>' +
+        '</div>' +
+        '<div class="form-grid two tx-datetime mt8">' +
           '<div class="field"><label>매월 반영일</label><input type="number" class="input" name="dayOfMonth" min="1" max="31" required value="' + esc(r ? r.dayOfMonth : 1) + '"><span class="hint">31일 설정 시 짧은 달은 말일(28/29/30일)로 자동 보정</span></div>' +
           '<div class="field"><label>반복 주기 (개월)</label><input type="number" class="input" name="intervalMonths" min="1" max="24" value="' + esc(r ? (r.intervalMonths || 1) : 1) + '"><span class="hint">1 = 매월, 2 = 격월 …</span></div>' +
+        '</div>' +
+        '<div class="form-grid two tx-datetime mt8">' +
           '<div class="field"><label>시작 월</label><input type="month" class="input" name="startMonth" value="' + esc(startMk) + '"></div>' +
           '<div class="field"><label>종료 월 (선택)</label><input type="month" class="input" name="endMonth" value="' + esc(endMk) + '"><span class="hint">비우면 계속 반복</span></div>' +
-          '<div class="field span2"><label>분류</label><select class="select" name="categoryId">' + categoryOptionsHtml(r ? r.categoryId : '') + '</select></div>' +
-          '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml(r ? r.assetId : '', '자산 없음') + '</select></div>' +
-          '<div class="field"><label>카드</label><select class="select" name="cardId">' + cardOptionsHtml(r ? r.cardId : '') + '</select></div>' +
-          '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(r && r.tags ? r.tags.join(', ') : '') + '"></div>' +
-          '<div class="field"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(r ? r.memo : '') + '"></div>' +
-          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 매월 자동 반영 (활성 규칙은 로그인·데이터 로드·월 전환 시 반영일이 지나면 자동으로 거래를 생성)</label>' +
         '</div>' +
+        '<div class="form-grid two mt8">' +
+          '<div class="field span2"><label>이름 (가맹점/제목)</label><input class="input" name="name" maxlength="80" required value="' + esc(r ? r.name : '') + '" placeholder="예: 종신보험 / 코스트코 연회비"></div>' +
+          '<div class="field field-asset"><label>자산 / 계좌</label>' +
+            '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="asset" data-placeholder="자산 없음"><span class="tx-pick-label">' + esc(assetText) + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
+            '<select class="select native-hidden" name="assetId" aria-hidden="true" tabindex="-1">' + assetOptionsHtml(r ? r.assetId : '', '자산 없음') + '</select>' +
+          '</div>' +
+          '<div class="field field-card"><label>카드</label>' +
+            '<button type="button" class="tx-pick-field tx-card-pickfield" data-action="open-picker" data-picker="card" aria-label="카드 선택"><span class="tx-pick-label">' + esc(cardText || '카드 선택') + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
+            '<input type="hidden" name="cardName" value="' + esc(cardText) + '">' +
+            '<select class="select native-hidden" name="cardId" aria-hidden="true" tabindex="-1">' + cardOptionsHtml(r ? r.cardId : '') + '</select>' +
+          '</div>' +
+          '<div class="field field-transfer"><label>이체 도착 계좌</label><select class="select" name="toAssetId">' + assetOptionsHtml(r ? r.toAssetId : '', '도착 계좌 선택') + '</select></div>' +
+          '<div class="field span2"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(r && r.tags ? r.tags.join(', ') : '') + '"></div>' +
+          '<div class="field span2"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(r ? r.memo : '') + '"></div>' +
+        '</div>' +
+        '<div class="rec-toggles mt8">' +
+          '<label class="row small bold rec-toggle-lbl" style="cursor:pointer"><input type="checkbox" name="autoPost"' + (r && r.autoPost ? ' checked' : '') + '> 자동 반영</label>' +
+          '<label class="row small bold rec-toggle-lbl" style="cursor:pointer"><input type="checkbox" name="active"' + (r ? (r.active !== false ? ' checked' : '') : ' checked') + '> 사용 중</label>' +
+        '</div>' +
+        '<p class="note mt4">자동 반영을 켜면 로그인·데이터 로드·월 전환 시 반영일이 지나면 자동으로 거래를 생성합니다. 사용 중을 끄면 이 규칙을 건너뜁니다.</p>' +
+        '<div class="entry-keypad tx-edit-keypad hide" id="recKeypad">' +
+          '<div class="calc-mini"><span class="calc-preview" id="recPreview">0</span><span class="small muted">금액 계산기</span></div>' +
+          '<div class="calc-grid">' + calcKeyButtonsHtml() + '</div>' +
+        '</div>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot">' +
+          (r ? '<button type="button" class="btn danger" data-action="rec-delete" data-id="' + esc(r.id) + '" style="margin-right:auto">삭제</button>' : '') +
+          '<button type="button" class="btn" data-action="modal-close">취소</button>' +
+          '<button type="submit" class="btn primary">' + (r ? '수정 저장' : '추가 저장') + '</button>' +
+        '</div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+    var form = byId('recForm');
+    if (form) { recCalcInit(); syncTxnForm(form); }
+  }
+
+  function openSmsRuleModal(id) {
+    var r = id ? store.smsRules.filter(function (x) { return x.id === id; })[0] : null;
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="smsRuleModal">' +
+      modalHead(r ? '문자 규칙 수정' : '문자 규칙 추가') +
+      '<form data-form="sms-rule" data-id="' + (r ? esc(r.id) : '') + '">' +
+        '<div class="form-grid two">' +
+          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" value="' + esc(r ? r.name : '') + '" placeholder="예: 정수기 렌탈 문자 제외 · 12월 청구서 → 소이폰비"></div>' +
+          '<div class="field"><label>규칙 유형</label><select class="select" name="ruleType">' + optionsHtml([['exclude', '제외 (문자 무시)'], ['replace', '치환 (제목 변환)']], r ? r.ruleType : 'exclude') + '</select></div>' +
+          '<div class="field"><label>매치 방식</label><select class="select" name="matchMode">' + optionsHtml([['contains', '포함 (contains)'], ['regex', '정규식 (regex)'], ['prefix', '시작 (prefix)']], r ? r.matchMode : 'contains') + '</select></div>' +
+          '<div class="field"><label>패턴 (찾을 문구)</label><input class="input" name="pattern" maxlength="200" required value="' + esc(r ? r.pattern : '') + '" placeholder="예: 정수기 · 12월-**98-0491"></div>' +
+          '<div class="field"><label>치환 값 (제목 변환 결과)</label><input class="input" name="replacement" maxlength="200" value="' + esc(r ? r.replacement : '') + '" placeholder="예: 소이폰비 (정규식은 $1 사용)"></div>' +
+          '<div class="field"><label>대상 (치환 시 적용 위치)</label><select class="select" name="targetField">' + optionsHtml([['raw', '원문 (파싱 전)'], ['merchant', '가맹점/제목 (merchant)'], ['memo', '메모 (memo)']], r ? (r.targetField || 'raw') : 'raw') + '</select></div>' +
+          '<div class="field"><label>우선순위 (낮을수록 먼저)</label><input type="number" class="input" name="priority" min="1" max="999" value="' + esc(r ? r.priority : 100) + '"></div>' +
+          '<div class="field span2"><label>메모</label><input class="input" name="note" maxlength="120" value="' + esc(r ? r.note : '') + '"></div>' +
+        '</div>' +
+        '<p class="note mt8">제목(가맹점)을 바꾸려면 규칙 유형 <b>치환 (제목 변환)</b> + 대상 <b>가맹점/제목 (merchant)</b> 를 고르세요. 예: 패턴 <code>12월-**98-0491</code> → 치환 값 <code>소이폰비</code>. 특수문자(*, -)는 그대로 매칭하고 공백·대소문자는 무시하며, 치환된 제목으로 자동 분류·가계부 자동 이동 규칙도 다시 매칭됩니다.</p>' +
+        '<div class="row mt8 wrap"><button type="button" class="btn sm" data-action="sms-rule-sample">제목 변환 예시 채우기 (12월-**98-0491 → 소이폰비)</button></div>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
       '</form>' +
@@ -6169,26 +6391,27 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     openModal(h);
   }
 
-  function openSmsRuleModal(id) {
-    var r = id ? store.smsRules.filter(function (x) { return x.id === id; })[0] : null;
-    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
-      modalHead(r ? '문자 규칙 수정' : '문자 규칙 추가') +
-      '<form data-form="sms-rule" data-id="' + (r ? esc(r.id) : '') + '">' +
-        '<div class="form-grid two">' +
-          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" value="' + esc(r ? r.name : '') + '" placeholder="예: 정수기 렌탈 문자 제외"></div>' +
-          '<div class="field"><label>규칙 유형</label><select class="select" name="ruleType">' + optionsHtml([['exclude', '제외 (문자 무시)'], ['replace', '치환 (문자열 바꾸기)']], r ? r.ruleType : 'exclude') + '</select></div>' +
-          '<div class="field"><label>매치 방식</label><select class="select" name="matchMode">' + optionsHtml([['contains', '포함 (contains)'], ['regex', '정규식 (regex)'], ['prefix', '시작 (prefix)']], r ? r.matchMode : 'contains') + '</select></div>' +
-          '<div class="field"><label>패턴</label><input class="input" name="pattern" maxlength="200" required value="' + esc(r ? r.pattern : '') + '" placeholder="예: 정수기 / GS\\d{2}"></div>' +
-          '<div class="field"><label>치환 값 (replace 전용)</label><input class="input" name="replacement" maxlength="200" value="' + esc(r ? r.replacement : '') + '" placeholder="예: 편의점 GS25 (정규식은 $1 사용)"></div>' +
-          '<div class="field"><label>적용 대상</label><select class="select" name="targetField">' + optionsHtml([['raw', '원문 (파싱 전)'], ['merchant', '가맹점 (파싱 후)'], ['memo', '메모']], r ? (r.targetField || 'raw') : 'raw') + '</select></div>' +
-          '<div class="field"><label>우선순위 (낮을수록 먼저)</label><input type="number" class="input" name="priority" min="1" max="999" value="' + esc(r ? r.priority : 100) + '"></div>' +
-          '<div class="field span2"><label>메모</label><input class="input" name="note" maxlength="120" value="' + esc(r ? r.note : '') + '"></div>' +
+  function openSmsCategoryModal(id) {
+    var r = id ? smsCategoryRules().filter(function (x) { return x.id === id; })[0] : null;
+    var catId = r ? smsCategoryIdOf(r) : '';
+    var c = catId ? catById(catId) : null;
+    var catLbl = c ? ((PARENT_EMOJI[c.parent] || '📌') + ' ' + c.parent + ' · ' + c.name) : '분류 선택';
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="smsCatModal">' +
+      modalHead(r ? '분류 자동 지정 규칙 수정' : '분류 자동 지정 규칙 추가') +
+      '<form data-form="sms-category" id="smsCatForm" data-id="' + (r ? esc(r.id) : '') + '">' +
+        '<div class="field"><label>키워드 (문자 원문 또는 치환된 제목에 포함되면 자동 지정)</label><input class="input" name="keyword" maxlength="80" required value="' + esc(r ? smsCategoryKeywordOf(r) : '') + '" placeholder="예: 코스트코"></div>' +
+        '<div class="field mt8"><label>자동 지정할 분류</label>' +
+          '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="category"><span class="tx-pick-label">' + esc(catLbl) + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
+          '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml(catId) + '</select>' +
         '</div>' +
+        '<p class="note mt8">제외/치환 규칙을 적용한 뒤의 가맹점/제목과 치환된 원문에서 키워드를 찾습니다(대소문자·공백 무시, 포함). 위쪽(↑) 규칙이 먼저 적용되며, 치환(제목 변환)된 제목도 다시 매칭됩니다. 예: “코스트코” → 식비 · 마트·장보기</p>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
       '</form>' +
     '</div></div>';
     openModal(h);
+    var form = byId('smsCatForm');
+    if (form) syncTxFieldLabels(form);
   }
 
   function openSmsRouteModal(id) {
@@ -6324,9 +6547,24 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (/무이자\s*할부/.test(text)) return '무이자할부';
       return null;
     }
+    function protectMaskedTokens(s) {
+      var saved = [];
+      var out = String(s).replace(/[^\s()[\]]*\*[^\s()[\]]*/g, function (tok) {
+        if (!(tok.indexOf('**') >= 0 || (tok.indexOf('-') >= 0 && /\d/.test(tok)))) return tok;
+        saved.push(tok);
+        return '\u0000' + (saved.length - 1) + '\u0000';
+      });
+      return { text: out, saved: saved };
+    }
+    function restoreMaskedTokens(s, saved) {
+      if (!saved || !saved.length) return s;
+      return String(s).replace(/\u0000(\d+)\u0000/g, function (_m, i) { return saved[Number(i)] || ''; });
+    }
     function cleanMerchant(raw) {
       var s = ' ' + raw + ' ';
       s = s.replace(/\r?\n/g, ' ');
+      var masked = protectMaskedTokens(s);
+      s = masked.text;
       s = s.replace(/(승인|결제)\s+([가-힣]{2,4})\s*님?(?=\s+(?:\d{2,4}\s*\*|\*+\d{1,4}|[\d,]+\s*원))/g, '$1 ');
       s = s.replace(/\[[^\]]*\]/g, ' ');
       s = s.replace(/\(주\)|\(유\)|㈜/g, ' ');
@@ -6345,6 +6583,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       s = s.replace(/\b\d{4,}\b/g, ' ');
       s = s.replace(/(?:^|\s)님(?=\s|$)/g, ' ');
       s = s.replace(/[\s:,.·\-_/\\|]+/g, ' ').trim();
+      s = restoreMaskedTokens(s, masked.saved).trim();
       if (s.replace(/[^가-힣a-zA-Z0-9]/g, '').length < 2) return '';
       return s.slice(0, 80);
     }
@@ -6363,11 +6602,18 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var whole = cleanMerchant(source);
       return whole || null;
     }
+    function escapeRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+    // parser.ts 의 containsPatternRegex 와 동일: 특수문자(*, -, 등)는 리터럴, 대소문자·공백 무시
+    function containsPatternRegex(pattern) {
+      var chars = String(pattern == null ? '' : pattern).replace(/\s+/g, '').split('');
+      if (!chars.length) return null;
+      try { return new RegExp(chars.map(escapeRegExp).join('\\s*'), 'gi'); } catch (e) { return null; }
+    }
     function ruleMatches(text, rule) {
       var mode = rule.matchMode || 'contains';
       try {
-        if (mode === 'contains') return text.indexOf(rule.pattern) >= 0;
-        if (mode === 'prefix') return text.indexOf(rule.pattern) === 0;
+        if (mode === 'contains') { var re = containsPatternRegex(rule.pattern); return !!re && re.test(text); }
+        if (mode === 'prefix') return String(text).toLowerCase().indexOf(String(rule.pattern).toLowerCase()) === 0;
         return new RegExp(rule.pattern).test(text);
       } catch (e) { return false; }
     }
@@ -6375,8 +6621,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var rep = rule.replacement == null ? '' : rule.replacement;
       var mode = rule.matchMode || 'contains';
       try {
-        if (mode === 'contains') return { text: text.split(rule.pattern).join(rep) };
-        if (mode === 'prefix') return { text: text.indexOf(rule.pattern) === 0 ? rep + text.slice(rule.pattern.length) : text };
+        if (mode === 'contains') {
+          var re = containsPatternRegex(rule.pattern);
+          return { text: re ? text.replace(re, function () { return rep; }) : text };
+        }
+        if (mode === 'prefix') return { text: text.toLowerCase().indexOf(String(rule.pattern).toLowerCase()) === 0 ? rep + text.slice(rule.pattern.length) : text };
         return { text: text.replace(new RegExp(rule.pattern, 'g'), rep) };
       } catch (e) { return { text: text, warning: '잘못된 정규식 규칙(' + (rule.name || rule.pattern) + '): ' + e }; }
     }
@@ -6501,23 +6750,41 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }
     // parser.ts 의 matchSmsRoute 와 동일: 제외/치환 적용 뒤 가맹점·치환 원문에서 키워드 우선순위 순 매칭
     function routePriority(r) { var n = r && r.priority != null ? Number(r.priority) : NaN; return isFinite(n) ? n : 100; }
+    function keywordNeedle(kw) { return String(kw == null ? '' : kw).trim().toLowerCase().replace(/\s+/g, ''); }
+    function keywordMatches(parts, kw) {
+      var needle = keywordNeedle(kw);
+      if (!needle) return false;
+      for (var i = 0; i < parts.length; i++) {
+        if (String(parts[i] == null ? '' : parts[i]).toLowerCase().replace(/\s+/g, '').indexOf(needle) >= 0) return true;
+      }
+      return false;
+    }
     function matchRoute(parsed, routes) {
       var list = (routes || []).map(function (r, i) { return { r: r, i: i }; })
         .filter(function (x) { return x.r && x.r.active !== false && x.r.is_active !== false && typeof x.r.keyword === 'string' && x.r.keyword.trim().length > 0; })
         .sort(function (a, b) { return (routePriority(a.r) - routePriority(b.r)) || (a.i - b.i); });
-      var merchant = String(parsed.merchant || '').toLowerCase();
-      var text = String(parsed.transformedText || '').toLowerCase();
       for (var i = 0; i < list.length; i++) {
         var r = list[i].r;
-        var kw = String(r.keyword || '').trim().toLowerCase();
-        if (!kw) continue;
-        if (merchant.indexOf(kw) >= 0 || text.indexOf(kw) >= 0) {
+        if (keywordMatches([parsed.merchant, parsed.transformedText], r.keyword)) {
           return { rule: r, bookId: r.bookId || r.book_id || null, bookName: r.bookName || r.book_name || null };
         }
       }
       return null;
     }
-    function processText(text, rules, cards, receivedAt, ownerHint, routes) {
+    // parser.ts 의 matchSmsCategory 와 동일: 치환 후 가맹점/제목·치환 원문에서 키워드 우선순위 순 매칭
+    function matchCategory(parsed, categoryRules) {
+      var list = (categoryRules || []).map(function (r, i) { return { r: r, i: i }; })
+        .filter(function (x) { return x.r && x.r.active !== false && x.r.is_active !== false && typeof x.r.keyword === 'string' && x.r.keyword.trim().length > 0; })
+        .sort(function (a, b) { return (routePriority(a.r) - routePriority(b.r)) || (a.i - b.i); });
+      for (var i = 0; i < list.length; i++) {
+        var r = list[i].r;
+        if (keywordMatches([parsed.merchant, parsed.transformedText], r.keyword)) {
+          return { rule: r, categoryId: r.categoryId || r.category_id || null, categoryName: r.categoryName || r.category_name || null };
+        }
+      }
+      return null;
+    }
+    function processText(text, rules, cards, receivedAt, ownerHint, routes, categoryRules) {
       var warnings = [];
       var raw = typeof text === 'string' ? text : '';
       var normalizedRaw = normText(raw);
@@ -6552,13 +6819,15 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (parsed.reason) return { status: 'parse_failed', reason: parsed.reason, parsed: parsed, warnings: warnings };
       var matched = matchCard(parsed, cards || []);
       var routeHit = matchRoute(parsed, routes || []);
+      var catHit = matchCategory(parsed, categoryRules || []);
       return {
         status: 'ok', parsed: parsed, card: matched.card, confidence: matched.confidence,
         route: routeHit ? routeHit.rule : null, routeBookId: routeHit ? routeHit.bookId : null, routeBookName: routeHit ? routeHit.bookName : null,
+        category: catHit ? catHit.rule : null, categoryId: catHit ? catHit.categoryId : null, categoryName: catHit ? catHit.categoryName : null,
         warnings: warnings
       };
     }
-    return { processText: processText, sha256Hex: sha256Hex, matchRoute: matchRoute };
+    return { processText: processText, sha256Hex: sha256Hex, matchRoute: matchRoute, matchCategory: matchCategory };
   })();
 
   // SHA-256 (parser.ts 의 순수 JS 구현과 동일) — Excel ingest_hash 계산용
@@ -6646,7 +6915,21 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       return bid && activeBookIds[bid] ? { id: r.id, keyword: smsRouteKeywordOf(r), bookId: bid, priority: smsRoutePriorityOf(r), active: true } : null;
     }).filter(Boolean);
-    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date(), ownerInput ? ownerInput.value : '', testRoutes);
+    // 자동 분류 규칙도 활성 분류를 가리키는 것만 사용(Edge Function extractCategoryRules 와 동일)
+    var activeCatIds = {};
+    store.categories.forEach(function (c) { if (c && c.id && c.active !== false) activeCatIds[c.id] = true; });
+    var testCategoryRules = sortedSmsCategoryRules().map(function (r) {
+      var cid = smsCategoryIdOf(r);
+      if (!cid) {
+        var cn = String(r.categoryName || r.category_name || '').trim();
+        var hitCat = cn ? store.categories.filter(function (c) { return (c.parent + ' · ' + c.name) === cn || c.name === cn; })[0] : null;
+        if (hitCat) cid = hitCat.id;
+      }
+      return cid && activeCatIds[cid]
+        ? { id: r.id, keyword: smsCategoryKeywordOf(r), categoryId: cid, categoryName: smsCategoryLabel(r), priority: smsCategoryPriorityOf(r), active: true }
+        : null;
+    }).filter(Boolean);
+    var res = SmsJs.processText(text, store.smsRules, store.cards, new Date(), ownerInput ? ownerInput.value : '', testRoutes, testCategoryRules);
     var h = '';
     if (res.status === 'excluded') {
       h += '<div class="alert warn">🚫 제외 규칙에 걸렸습니다: <b>' + esc(res.matchedRule.name || res.matchedRule.pattern) + '</b> (“' + esc(res.matchedRule.pattern) + '”) → 가계부에 기록하지 않음</div>';
@@ -6661,6 +6944,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var routeHit = res.route || null;
       var routeTargetId = routeHit ? (res.routeBookId || smsRouteBookIdOf(routeHit)) : '';
       var routeBook = routeTargetId ? store.books.filter(function (b) { return b.id === routeTargetId; })[0] : null;
+      var catHit = res.category || null;
+      var catRuleLabel = catHit ? smsCategoryLabel(catHit) : '';
       var defaultBookObj = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
       var bookLine;
       if (routeHit) bookLine = esc(routeBook ? routeBook.name : smsRouteBookName(routeHit)) + ' (자동 이동 규칙: “' + esc(routeHit.keyword) + '” 일치)';
@@ -6677,6 +6962,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '<div class="kv"><span class="k">카드 끝4자리</span><span class="v">' + esc(p.cardLast4 || '-') + '</span></div>' +
         '<div class="kv"><span class="k">매칭 카드</span><span class="v">' + (card ? esc(card.name) + ' (' + esc(res.confidence) + ')' : '매칭 없음 — 카드 없이 저장') + '</span></div>' +
         '<div class="kv"><span class="k">즉시결제 정산</span><span class="v">' + (card && card.instant ? '미정산(unsettled)으로 저장 → 정산판에 표시' : '해당 없음') + '</span></div>' +
+        '<div class="kv sms-test-category"><span class="k">자동 분류</span><span class="v">' + (catHit ? '“' + esc(catHit.keyword) + '” → ' + esc(catRuleLabel) : '매칭 없음') + '</span></div>' +
         '<div class="kv sms-test-route"><span class="k">자동 이동 규칙</span><span class="v">' + (routeHit ? '“' + esc(routeHit.keyword) + '” → ' + esc(routeBook ? routeBook.name : smsRouteBookName(routeHit)) : '매칭 없음') + '</span></div>' +
         '<div class="kv sms-test-book"><span class="k">귀속 가계부</span><span class="v">' + bookLine + '</span></div>' +
         '<div class="kv"><span class="k">치환 후 원문</span><span class="v" style="font-weight:500">' + esc(p.transformedText) + '</span></div>' +
@@ -7725,13 +8011,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       case 'calc-key':
         if (el.closest('#txEditModal')) txEditCalcPress(el.dataset.key);
+        else if (el.closest('#recModal')) recCalcPress(el.dataset.key);
         else calcPress(el.dataset.key);
         break;
       // ---- 분류·카드 2단 선택 팝업 ----
       case 'open-picker': {
         if (document.activeElement && document.activeElement.blur) { try { document.activeElement.blur(); } catch (e) { /* ignore */ } }
         var pf = el.closest('form');
-        if (pf) openTxPicker(el.dataset.picker === 'card' ? 'card' : 'category', pf);
+        if (pf) openTxPicker(el.dataset.picker === 'card' ? 'card' : el.dataset.picker === 'asset' ? 'asset' : 'category', pf);
         break;
       }
       case 'picker-close': {
@@ -8350,6 +8637,48 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         }, true);
         break;
       }
+      case 'sms-cat-add': openSmsCategoryModal(); break;
+      case 'sms-cat-edit': openSmsCategoryModal(el.dataset.id); break;
+      case 'sms-cat-up':
+      case 'sms-cat-down': {
+        var catArr = normalizeSmsCategoryRulesOrder();
+        var cIdx = -1;
+        for (var ci = 0; ci < catArr.length; ci++) { if (catArr[ci].id === el.dataset.id) { cIdx = ci; break; } }
+        var cNext = cIdx + (el.dataset.action === 'sms-cat-up' ? -1 : 1);
+        if (cIdx >= 0 && cNext >= 0 && cNext < catArr.length) {
+          var cTmp = catArr[cIdx]; catArr[cIdx] = catArr[cNext]; catArr[cNext] = cTmp;
+          catArr.forEach(function (cr, i) { cr.priority = (i + 1) * 10; });
+          settingsExtra().smsCategoryRules = catArr;
+          saveSettingsExtra(); persist(); renderApp();
+          toast('분류 자동 지정 규칙 순서를 바꿨습니다', 'ok');
+        }
+        break;
+      }
+      case 'sms-cat-delete': {
+        var cdelId = el.dataset.id;
+        var cdel = smsCategoryRules().filter(function (x) { return x.id === cdelId; })[0];
+        confirmDialog('분류 자동 지정 규칙 삭제', '“' + esc(smsCategoryKeywordOf(cdel)) + '” → ' + esc(smsCategoryLabel(cdel)) + ' 규칙을 삭제할까요?', '삭제', function () {
+          var nextCatArr = normalizeSmsCategoryRulesOrder().filter(function (x) { return x.id !== cdelId; });
+          nextCatArr.forEach(function (cr, i) { cr.priority = (i + 1) * 10; });
+          settingsExtra().smsCategoryRules = nextCatArr;
+          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('분류 자동 지정 규칙을 삭제했습니다', 'ok');
+        }, true);
+        break;
+      }
+      case 'sms-rule-sample': {
+        var srf = el.closest('form');
+        if (!srf) break;
+        var setF = function (name, val) { var f = srf.querySelector('[name="' + name + '"]'); if (f) f.value = val; };
+        setF('name', '12월 청구서 → 소이폰비');
+        setF('ruleType', 'replace');
+        setF('matchMode', 'contains');
+        setF('pattern', '12월-**98-0491');
+        setF('replacement', '소이폰비');
+        setF('targetField', 'merchant');
+        if (!srf.querySelector('[name="priority"]').value) setF('priority', '10');
+        toast('제목 변환 예시를 채웠습니다 · 저장을 누르면 적용됩니다', 'ok');
+        break;
+      }
       case 'sms-toggle': {
         var sr = store.smsRules.filter(function (x) { return x.id === el.dataset.id; })[0];
         if (sr) { sr.active = !(sr.active !== false); persist(); renderApp(); toast((sr.name || sr.pattern) + (sr.active ? ' 켜짐' : ' 꺼짐')); }
@@ -8538,8 +8867,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (kind === 'recurring') {
       var f6 = new FormData(form);
       var rname = String(f6.get('name') || '').trim();
-      var ramt = Math.round(Number(f6.get('amount')) || 0);
-      if (!rname || !ramt) { showFormError(form, '이름과 금액을 입력해 주세요.'); return; }
+      var ramt = parseAmountValue(f6.get('amount'));
+      if (!rname || !ramt || ramt <= 0) { showFormError(form, '이름과 0보다 큰 금액을 입력해 주세요.'); return; }
       var normMonth = function (v, fallback) {
         var s = String(v || '').trim();
         if (!/^\d{4}-\d{2}$/.test(s)) s = fallback || monthKeyOf(new Date());
@@ -8549,21 +8878,55 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var endMkV = String(f6.get('endMonth') || '').trim();
       if (endMkV && !/^\d{4}-\d{2}$/.test(endMkV)) endMkV = '';
       if (endMkV && monthIndexOf(endMkV) < monthIndexOf(startMkV)) { showFormError(form, '종료 월은 시작 월과 같거나 이후여야 합니다.'); return; }
+      var rkind = String(f6.get('kind') || 'expense');
+      if (['expense', 'income', 'transfer'].indexOf(rkind) < 0) rkind = 'expense';
+      var rToAsset = String(f6.get('toAssetId') || '') || null;
+      if (rkind === 'transfer' && !rToAsset) { showFormError(form, '이체는 도착 계좌를 선택해 주세요.'); return; }
+      if (rkind !== 'transfer') rToAsset = null;
+      if (rToAsset) {
+        var rAsset = String(f6.get('assetId') || '') || null;
+        if (rAsset && rAsset === rToAsset) { showFormError(form, '출금 계좌와 도착 계좌가 같습니다.'); return; }
+      }
       var id6 = form.getAttribute('data-id');
       var existing6 = id6 ? store.recurring.filter(function (x) { return x.id === id6; })[0] : null;
       var obj6 = {
-        bookId: String(f6.get('bookId') || BOOK_FIXED), name: rname, kind: String(f6.get('kind') || 'expense'), amount: ramt,
-        categoryId: String(f6.get('categoryId') || '') || null, assetId: String(f6.get('assetId') || '') || null,
-        cardId: String(f6.get('cardId') || '') || null, dayOfMonth: Math.min(31, Math.max(1, Number(f6.get('dayOfMonth')) || 1)),
+        bookId: String(f6.get('bookId') || BOOK_FIXED), name: rname, kind: rkind, amount: ramt,
+        categoryId: rkind === 'transfer' ? null : (String(f6.get('categoryId') || '') || null),
+        assetId: String(f6.get('assetId') || '') || null, toAssetId: rToAsset,
+        cardId: rkind === 'expense' ? (String(f6.get('cardId') || '') || null) : null,
+        dayOfMonth: Math.min(31, Math.max(1, Number(f6.get('dayOfMonth')) || 1)),
         intervalMonths: Math.min(24, Math.max(1, Math.round(Number(f6.get('intervalMonths')) || 1))),
         startMonth: startMkV + '-01', endMonth: endMkV ? endMkV + '-01' : null, autoPost: !!f6.get('autoPost'),
-        tags: splitTags(f6.get('tags')), memo: String(f6.get('memo') || '').trim(), active: true
+        tags: splitTags(f6.get('tags')), memo: String(f6.get('memo') || '').trim(), active: !!f6.get('active')
       };
-      if (existing6) { var keepActive = existing6.active; Object.assign(existing6, obj6); existing6.active = keepActive; }
+      if (existing6) { Object.assign(existing6, obj6); }
       else { obj6.id = uid('rec'); store.recurring.push(obj6); }
       persist(); closeModal(); renderApp(); toast(existing6 ? '고정 금액을 수정했습니다' : '고정 금액을 추가했습니다', 'ok');
       // 저장한 규칙이 자동 반영 대상이면 지금 바로 반영(이번 달 등)
       triggerAutoPostRecurring(ui.month, 'rule-save');
+      return;
+    }
+    if (kind === 'sms-category') {
+      var f7c = new FormData(form);
+      var ckw = String(f7c.get('keyword') || '').trim();
+      if (!ckw) { showFormError(form, '키워드를 입력해 주세요.'); return; }
+      var cCatId = String(f7c.get('categoryId') || '');
+      var cCatObj = cCatId ? catById(cCatId) : null;
+      if (!cCatObj) { showFormError(form, '분류를 선택해 주세요.'); return; }
+      var catRuleId = form.getAttribute('data-id');
+      var existingC = catRuleId ? smsCategoryRules().filter(function (x) { return x.id === catRuleId; })[0] : null;
+      var cNameTxt = cCatObj.parent + ' · ' + cCatObj.name;
+      if (existingC) {
+        existingC.keyword = ckw; existingC.categoryId = cCatId; existingC.categoryName = cNameTxt;
+        delete existingC.category_id; delete existingC.category_name;
+      } else {
+        var cArr = normalizeSmsCategoryRulesOrder();
+        var maxCP = cArr.reduce(function (m, x) { return Math.max(m, Number(x.priority) || 0); }, 0);
+        cArr.push({ id: uid('scat'), keyword: ckw, categoryId: cCatId, categoryName: cNameTxt, priority: maxCP + 10 });
+        settingsExtra().smsCategoryRules = cArr;
+      }
+      saveSettingsExtra(); persist(); closeModal(); renderApp();
+      toast(existingC ? '분류 자동 지정 규칙을 수정했습니다' : '분류 자동 지정 규칙을 추가했습니다', 'ok');
       return;
     }
     if (kind === 'sms-route') {
@@ -8756,8 +9119,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var opens = document.querySelectorAll('.tx-swipe.open');
         for (var oi = 0; oi < opens.length; oi++) opens[oi].classList.remove('open');
       }
-      // 금액 입력칸 탭 → 수정 모달 커스텀 계산기 / 카드 입력칸 탭 → 2단 팝업
-      if (tEl && tEl.matches && tEl.matches('.tx-amount-input')) { openTxEditCalc(); return; }
+      // 금액 입력칸 탭 → 수정/고정금액 모달 커스텀 계산기 / 카드 입력칸 탭 → 2단 팝업
+      if (tEl && tEl.matches && tEl.matches('.tx-amount-input')) {
+        if (tEl.closest('#recForm')) openRecCalc(); else openTxEditCalc();
+        return;
+      }
       var el = ev.target.closest ? ev.target.closest('[data-action]') : null;
       if (!el) return;
       var action = el.getAttribute('data-action');
@@ -8848,6 +9214,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         ui.search[el.dataset.search] = el.value;
         renderSearchResults();
       }
+      if (el.closest && el.closest('form[data-form="sms-rule"]') && el.name === 'ruleType') {
+        var sf = el.closest('form[data-form="sms-rule"]');
+        var tf = sf.querySelector('select[name="targetField"]');
+        // 치환(제목 변환)을 고르면 대상 기본값을 가맹점/제목(merchant)으로 맞춰 준다
+        if (tf && el.value === 'replace' && tf.value === 'raw') tf.value = 'merchant';
+      }
       if (el.closest && el.closest('form[data-form="tx"]') && el.name === 'cardName') {
         syncCardNameInput(el.closest('form[data-form="tx"]'));
       }
@@ -8857,6 +9229,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         if (txEditCalc && fA && fA.id === 'txEditForm') {
           txEditCalc.expr = rawA; txEditCalc.resultShown = false; txEditCalc.confirmed = false;
           updateTxEditCalcUi();
+        }
+        if (recCalc && fA && fA.id === 'recForm') {
+          recCalc.expr = rawA; recCalc.resultShown = false; recCalc.confirmed = false;
+          updateRecCalcUi();
         }
       }
       if (el.closest && el.closest('#txEntryForm')) {
@@ -9066,7 +9442,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }
     document.addEventListener('pointerdown', function (ev) {
       if (ev.pointerType === 'touch') return;
-      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal, #settleDrillModal') : null;
+      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal, #settleDrillModal, #recModal') : null;
       if (!m || ev.button !== 0) return;
       editPull = editPullStart(ev.clientY, ev.clientX, m);
     });
@@ -9078,7 +9454,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     document.addEventListener('pointercancel', function (ev) { if (ev.pointerType !== 'touch') editPullEnd(); });
     document.addEventListener('touchstart', function (ev) {
       if (!ev.touches || ev.touches.length !== 1) return;
-      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal, #settleDrillModal') : null;
+      var m = ev.target.closest ? ev.target.closest('#txEditModal, #catDrillModal, #settleDrillModal, #recModal') : null;
       if (!m) return;
       editPull = editPullStart(ev.touches[0].clientY, ev.touches[0].clientX, m);
     }, { passive: true });
