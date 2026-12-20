@@ -1461,7 +1461,10 @@ def run_demo_viewport(browser, name, width, height):
 # 2) Supabase 실제 DB 연동 (전부 네트워크 mock)
 # =============================================================================
 def run_sms_badge(browser, name, width, height):
-    """내역 목록(달력 하단·일일)에서 source==='sms' 거래의 초록 '문자' 배지 제거 + 분류 없음/시간/카드명 유지 검증 (데모)."""
+    """내역 목록(달력 하단·일일·검색 결과)에서 출처(source) 배지 전부 제거 검증 (데모).
+    source==='sms'(문자) · 'excel_import'(엑셀) · 'recurring'(고정) 거래 행에 출처 배지가 보이지 않고
+    '분류 없음'·태그 배지·시간·카드명·메모·가맹점(제목) 표시는 유지되며, 저장된 source 값은 보존된다.
+    """
     r = Runner(f"smsbadge-{name}: ")
     ctx = browser.new_context(viewport={"width": width, "height": height})
     page = ctx.new_page()
@@ -1475,8 +1478,11 @@ def run_sms_badge(browser, name, width, height):
       const pad = n => String(n).padStart(2, '0');
       const now = new Date();
       const date = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-      const t = {id: 'tx_qa_sms', bookId: '11111111-1111-4111-8111-111111111101', date, time: '14:32', kind: 'expense', amount: 15000, categoryId: null, assetId: null, toAssetId: null, cardId: card ? card.id : null, merchant: 'QA문자스타벅스', memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'sms', ingestHash: 'qa-sms-hash', rawSms: '[신한카드] 승인 QA 15,000원 일시불 12/19 14:32 QA문자스타벅스', importBatchId: null, createdAt: new Date().toISOString()};
-      s.transactions.push(t);
+      const base = {bookId: '11111111-1111-4111-8111-111111111101', date, kind: 'expense', categoryId: null, assetId: null, toAssetId: null, instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, createdAt: new Date().toISOString()};
+      const tSms = Object.assign({}, base, {id: 'tx_qa_sms', time: '14:32', amount: 15000, cardId: card ? card.id : null, merchant: 'QA문자스타벅스', memo: '', tags: [], source: 'sms', ingestHash: 'qa-sms-hash', rawSms: '[신한카드] 승인 QA 15,000원 일시불 12/19 14:32 QA문자스타벅스', importBatchId: null});
+      const tExcel = Object.assign({}, base, {id: 'tx_qa_excel', time: '09:15', amount: 23400, cardId: card ? card.id : null, merchant: 'QA엑셀가져오기', memo: 'QA엑셀메모', tags: ['카페'], source: 'excel_import', ingestHash: 'qa-excel-hash', rawSms: null, importBatchId: '00000000-0000-4000-8000-000000000001'});
+      const tRec = Object.assign({}, base, {id: 'tx_qa_recurring', time: '08:00', amount: 600000, cardId: null, merchant: 'QA고정월세', memo: '', tags: [], source: 'recurring', ingestHash: null, rawSms: null, importBatchId: null});
+      s.transactions.push(tSms, tExcel, tRec);
       localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
       return {date, cardName: card ? card.name : '', cardId: card ? card.id : null};
     }""")
@@ -1484,38 +1490,71 @@ def run_sms_badge(browser, name, width, height):
     select_book(page, BOOK_SOEUN)
     page.click(".mn-label"); page.wait_for_timeout(180)
 
-    def sms_row_info(selector):
+    txns = {
+        "sms": {"id": "tx_qa_sms", "source": "sms", "badge": "문자", "title": "QA문자스타벅스", "time": "14:32", "memo": "", "tag": None, "card": True},
+        "excel_import": {"id": "tx_qa_excel", "source": "excel_import", "badge": "엑셀", "title": "QA엑셀가져오기", "time": "09:15", "memo": "QA엑셀메모", "tag": "#카페", "card": True},
+        "recurring": {"id": "tx_qa_recurring", "source": "recurring", "badge": "고정", "title": "QA고정월세", "time": "08:00", "memo": "", "tag": None, "card": False},
+    }
+    source_badge_texts = ("문자", "엑셀", "고정")
+
+    def tx_row_info(selector):
         return page.evaluate("""(sel) => {
           const r = document.querySelector(sel);
           if (!r) return null;
-          const badges = Array.from(r.querySelectorAll('.badge')).map(b => b.textContent.trim());
+          const badgeEls = Array.from(r.querySelectorAll('.badge'));
           const cat = r.querySelector('.badge.cat-solid');
           const extra = r.querySelector('.tx-extra');
           const title = r.querySelector('.tx-title');
           return {
-            badges: badges,
+            badges: badgeEls.map(b => b.textContent.trim()),
+            plainBadges: badgeEls.filter(b => b.className.trim() === 'badge').map(b => b.textContent.trim()),
+            accentBadges: badgeEls.filter(b => b.classList.contains('accent')).map(b => b.textContent.trim()),
             cat: cat ? cat.textContent.trim() : '',
             extra: extra ? extra.textContent.trim() : '',
-            title: title ? title.textContent.trim() : '',
-            accentSms: Array.from(r.querySelectorAll('.badge.accent')).some(b => b.textContent.trim() === '문자')
+            title: title ? title.textContent.trim() : ''
           };
         }""", selector)
 
-    def check_row(label, selector):
-        ci = sms_row_info(selector)
-        r.check(f"{label} — source='sms' 거래 행 표시", ci is not None, str(ci))
-        r.check(f"{label} — 초록 '문자' 배지 없음", bool(ci) and "문자" not in ci["badges"] and not ci["accentSms"], str(ci and ci["badges"]))
-        r.check(f"{label} — '분류 없음' 배지·시간·카드명·가맹점 표시 유지",
-                bool(ci) and ci["cat"] == "분류 없음" and "14:32" in ci["extra"]
-                and (not info["cardName"] or info["cardName"] in ci["extra"]) and "QA문자스타벅스" in ci["title"],
-                str(ci))
+    def check_row(label, selector, t):
+        ci = tx_row_info(selector)
+        r.check(f"{label} — source='{t['source']}' 거래 행 표시", ci is not None, str(ci))
+        no_source_badge = (bool(ci)
+                          and not any(b in ci["badges"] for b in source_badge_texts)
+                          and not ci["plainBadges"] and not ci["accentBadges"])
+        r.check(f"{label} — source='{t['source']}' '{t['badge']}' 등 출처 배지 없음",
+                no_source_badge, str(ci and {"badges": ci["badges"], "plain": ci["plainBadges"], "accent": ci["accentBadges"]}))
+        keep_ok = (bool(ci) and ci["cat"] == "분류 없음" and t["time"] in ci["extra"]
+                   and (not t["card"] or not info["cardName"] or info["cardName"] in ci["extra"])
+                   and (not t["memo"] or t["memo"] in ci["extra"])
+                   and (not t["tag"] or t["tag"] in ci["badges"])
+                   and t["title"] in ci["title"])
+        r.check(f"{label} — source='{t['source']}' '분류 없음'·태그·시간·카드명·메모·가맹점 표시 유지", keep_ok, str(ci))
 
-    check_row("달력 하단 내역", '#dayPanel .tx-item[data-id="tx_qa_sms"]')
-    r.check("달력 하단 내역(문자 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    def check_all(label, selector_of):
+        for key, t in txns.items():
+            check_row(f"{label}[{t['badge']}]", selector_of(t), t)
+
+    check_all("달력 하단 내역", lambda t: f'#dayPanel .tx-item[data-id="{t["id"]}"]')
+    r.check("달력 하단 내역(출처 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     go_view(page, "daily", width); page.wait_for_timeout(220)
-    check_row("일일 탭", '#viewRoot .tx-item[data-id="tx_qa_sms"]')
-    r.check("일일 탭(문자 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    check_all("일일 탭", lambda t: f'#viewRoot .tx-item[data-id="{t["id"]}"]')
+    r.check("일일 탭(출처 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    page.click("#headerSearchBtn"); page.wait_for_timeout(220)
+    page.fill('#viewRoot [data-search="q"]', "QA엑셀"); page.wait_for_timeout(220)
+    check_row("검색 결과[엑셀]", '#searchResults .tx-item[data-id="tx_qa_excel"]', txns["excel_import"])
+    r.check("검색 결과(엑셀 출처 배지 제거 후) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    saved_sources = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const want = {tx_qa_sms: 'sms', tx_qa_excel: 'excel_import', tx_qa_recurring: 'recurring'};
+      const out = {};
+      Object.keys(want).forEach(id => { const t = s.transactions.find(x => x.id === id); out[id] = t ? t.source : null; });
+      return out;
+    }""")
+    r.check("저장된 source 값 보존(sms/excel_import/recurring 그대로)",
+            saved_sources == {"tx_qa_sms": "sms", "tx_qa_excel": "excel_import", "tx_qa_recurring": "recurring"}, str(saved_sources))
     ctx.close()
     return r
 

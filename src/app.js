@@ -1888,8 +1888,7 @@
       meta += '<span class="badge tag-dash" style="color:' + tc + ';border-color:' + tc + ';background:' + tc + '12">#' + esc(tg) + '</span>';
     });
     if (t.kind === 'transfer') meta += '<span class="badge blue">이체</span>';
-    if (t.source === 'excel_import') meta += '<span class="badge">엑셀</span>';
-    if (t.source === 'recurring') meta += '<span class="badge">고정</span>';
+    // 출처(source: 문자·엑셀·고정 등) 배지는 내역 목록에 표시하지 않음 — DB의 source 값은 그대로 보존
     var extras = [];
     if (opts.showDate) extras.push(t.date + (t.time ? ' ' + t.time : ''));
     else if (t.time) extras.push(t.time);
