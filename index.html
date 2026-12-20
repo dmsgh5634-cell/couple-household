@@ -704,6 +704,12 @@ ul{margin:0;padding:0}
 .cat-report-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0;width:100%;text-align:left;cursor:pointer}
 .cat-report-card:hover,.cat-report-card:active{background:var(--surface-2)}
 
+/* 4-4) 보고서 → 카드별 리포트 카드 행 탭 → 내역 팝업 */
+.card-report-row{width:100%;min-width:0;text-align:left;border-radius:8px;padding:5px 2px;cursor:pointer}
+.card-report-row:hover,.card-report-row:active{background:var(--surface-2)}
+.card-report-row:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
+.card-report-row .bar-track,.card-report-row .bar-fill{display:block}
+
 /* 4-3) 보고서 → 분류별 내역 팝업 */
 .cat-drill-modal{position:relative;max-width:560px;padding-bottom:14px}
 .cat-drill-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;row-gap:3px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,#fff,#f3faf8);margin-bottom:8px;min-width:0}
@@ -828,9 +834,10 @@ html, body{background:#ffffff}
 body{overflow-x:clip}
 .topbar{position:sticky !important;top:0 !important;z-index:30 !important;background:#ffffff !important;border-bottom:1px solid var(--line) !important;padding-top:calc(10px + env(safe-area-inset-top, 0px)) !important;padding-bottom:8px !important}
 
-/* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 */
-input[type="date"], input[type="time"]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
-.tx-datetime .field, .entry-two .field{min-width:0}
+/* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 (2차: 부모 래퍼 클리핑 + appearance/height 고정) */
+input[type="date"], input[type="time"]{-webkit-appearance:none;appearance:none;display:block;width:100%;max-width:100%;min-width:0;height:42px;box-sizing:border-box}
+.tx-datetime .field, .entry-two .field, .dt-field{min-width:0;overflow:hidden}
+.dt-field input[type="date"]:focus, .dt-field input[type="time"]:focus{outline:none;border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent-soft)}
 .entry-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 
 /* 1) 카드 선택 팝업 — 직접 입력은 팝업 안에서만 */
@@ -3751,26 +3758,54 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     h += '</svg></div>';
     return h;
   }
-  function tagCardBody(list) {
+  // 카드별 리포트: 태그 유무와 무관하게 ‘카드가 지정된 지출(cardId 또는 직접입력 카드명)’ 전체를 카드별로 집계
+  function txnCardText(t) {
+    if (!t) return '';
+    if (t.cardText) return String(t.cardText).trim();
+    var ct = cardTextMap();
+    return ct && ct[t.id] ? String(ct[t.id]).trim() : '';
+  }
+  function cardGroupOfTxn(t) {
+    if (!t || t.kind !== 'expense') return null;
+    if (t.cardId) {
+      var c = cardById(t.cardId);
+      return { key: 'card:' + t.cardId, name: (c && c.name) ? c.name : '알 수 없는 카드', color: (c && c.color) ? c.color : '#64748b' };
+    }
+    var txt = txnCardText(t);
+    if (txt) return { key: 'text:' + txt, name: txt, color: '#64748b' };
+    return null;
+  }
+  function cardReportRows(list) {
     var map = {};
     list.forEach(function (t) {
-      if (t.kind !== 'expense') return;
-      if (!(t.tags || []).length) return;
-      var key = t.cardId || 'none';
-      if (!map[key]) map[key] = { key: key, amount: 0, count: 0 };
-      map[key].amount += t.amount; map[key].count += 1;
+      var g = cardGroupOfTxn(t);
+      if (!g) return;
+      if (!map[g.key]) map[g.key] = { key: g.key, name: g.name, color: g.color, amount: 0, count: 0 };
+      map[g.key].amount += Number(t.amount) || 0;
+      map[g.key].count += 1;
     });
-    var rows = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.amount - a.amount; });
-    if (!rows.length) return '<div class="empty">카드로 결제한 태그 지출이 없어요.</div>';
+    return Object.keys(map).map(function (k) { return map[k]; })
+      .sort(function (a, b) { return b.amount - a.amount || b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+  }
+  function tagReportPeriodTxt(report) {
+    var period = (report && report.period) || 'month';
+    var rr = tagReportRange(period);
+    return period === 'all' ? '전체 기간' : (period === '3m' ? ('최근 3개월 · ' + rangeLabel(rr)) : ('이번 달 · ' + rangeLabel(rr)));
+  }
+  function tagCardBody(list, report, groupId) {
+    var rows = cardReportRows(list);
+    var rf = ((report && report.tags) || []).filter(Boolean);
+    var tagNote = rf.length ? ' · 태그 #' + rf.join(' #') : '';
+    if (!rows.length) return '<div class="empty">' + (rf.length ? '선택한 태그 필터에 해당하는 카드 지출이 없어요.' : '카드로 결제한 지출이 없어요.') + '</div>';
     var maxAmt = rows[0].amount || 1;
-    var h = '<div class="row small muted mb8"><span>태그가 붙은 지출의 카드별 합계</span></div>';
+    var grpAttr = esc(groupId || '');
+    var rpAttr = esc((report && report.id) || '');
+    var h = '<div class="row small muted mb8"><span>카드별 지출 · ' + esc(tagReportPeriodTxt(report)) + esc(tagNote) + '</span></div>';
     rows.forEach(function (r) {
-      var card = r.key !== 'none' ? cardById(r.key) : null;
-      var name = card ? card.name : '카드 없음';
-      var color = card && card.color ? card.color : '#64748b';
-      h += '<div class="bar-row"><span class="ellipsis">' + esc(name) + '</span>' +
-        '<span class="bar-track"><span class="bar-fill" style="width:' + (r.amount / maxAmt * 100).toFixed(1) + '%;background:' + color + '"></span></span>' +
-        '<span class="num right nowrap"><b>' + fmtWon(r.amount) + '</b> <span class="muted small">' + r.count + '건</span></span></div>';
+      h += '<button type="button" class="bar-row card-report-row" data-action="card-drill" data-group="' + grpAttr + '" data-report="' + rpAttr + '" data-card-key="' + esc(r.key) + '" data-card-name="' + esc(r.name) + '" data-drill-label="' + esc(r.name) + '" aria-label="' + esc(r.name) + ' 내역 보기" title="' + esc(r.name) + ' 내역 보기">' +
+        '<span class="ellipsis">' + esc(r.name) + '</span>' +
+        '<span class="bar-track"><span class="bar-fill" style="width:' + (r.amount / maxAmt * 100).toFixed(1) + '%;background:' + r.color + '"></span></span>' +
+        '<span class="num right nowrap"><b>' + fmtWon(r.amount) + '</b> <span class="muted small">' + r.count + '건</span></span></button>';
     });
     return h;
   }
@@ -3904,6 +3939,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     });
     return out;
   }
+  function cardDrillBaseRows(report) {
+    var list = tagReportList(report);
+    var out = [];
+    list.forEach(function (t) {
+      var g = cardGroupOfTxn(t);
+      if (!g) return;
+      out.push({ t: t, key: g.key, name: g.name });
+    });
+    return out;
+  }
   function catDrillSortDesc(a, b) {
     if (a.date !== b.date) return a.date < b.date ? 1 : -1;
     var ta = a.time || '', tb = b.time || '';
@@ -3921,31 +3966,38 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var found = findTagReport(drill.groupId, drill.reportId);
     if (!found) return null;
     var report = found.report;
-    var rows = catDrillBaseRows(report).filter(function (r) {
-      if (r.parent !== drill.parent) return false;
-      if (drill.catKey) return r.key === drill.catKey;
-      return true;
-    });
+    var rows;
+    if (drill.cardKey) {
+      rows = cardDrillBaseRows(report).filter(function (r) { return r.key === drill.cardKey; });
+    } else {
+      rows = catDrillBaseRows(report).filter(function (r) {
+        if (r.parent !== drill.parent) return false;
+        if (drill.catKey) return r.key === drill.catKey;
+        return true;
+      });
+    }
     var txns = rows.map(function (r) { return r.t; }).sort(catDrillSortDesc);
     var total = txns.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
-    var period = report.period || 'month';
-    var rr = tagReportRange(period);
-    var periodTxt = period === 'all' ? '전체 기간' : (period === '3m' ? ('최근 3개월 · ' + rangeLabel(rr)) : ('이번 달 · ' + rangeLabel(rr)));
-    return { group: found.group, report: report, rows: txns, total: total, count: txns.length, periodTxt: periodTxt };
+    return { group: found.group, report: report, rows: txns, total: total, count: txns.length, periodTxt: tagReportPeriodTxt(report) };
   }
   function catDrillTitle(drill) {
+    if (drill.cardKey) return drill.cardName || '카드';
     return drill.catKey ? (drill.parent + ' · ' + (drill.catName || '')) : drill.parent;
   }
   function catDrillModalHtml(drill) {
     var d = catDrillData(drill);
     if (!d) return '';
+    var isCard = !!drill.cardKey;
     var title = catDrillTitle(drill);
-    var emoji = PARENT_EMOJI[drill.parent] || '📌';
-    var excludedNote = d.report.excludeCardTag ? ' · 카드 태그 제외' : '';
+    var emoji = isCard ? '💳' : (PARENT_EMOJI[drill.parent] || '📌');
+    var excludedNote = (!isCard && d.report.excludeCardTag) ? ' · 카드 태그 제외' : '';
     var rf = (d.report.tags || []).filter(Boolean);
-    var tagNote = rf.length ? ' · #' + rf.join(' #') : '';
+    var tagNote = rf.length ? ' · 태그 #' + rf.join(' #') : '';
+    var attrs = ' data-group="' + esc(drill.groupId) + '" data-report="' + esc(drill.reportId) + '" data-parent="' + esc(drill.parent || '') + '"';
+    if (isCard) attrs += ' data-card-key="' + esc(drill.cardKey) + '" data-card-name="' + esc(drill.cardName || '') + '"';
+    else if (drill.catKey) attrs += ' data-cat-key="' + esc(drill.catKey) + '" data-cat="' + esc(drill.catName || '') + '"';
     var h = '<div class="modal-backdrop cat-drill-backdrop" data-action="modal-close">' +
-      '<div class="modal cat-drill-modal" id="catDrillModal" role="dialog" aria-modal="true" aria-label="' + esc(title) + ' 내역" data-group="' + esc(drill.groupId) + '" data-report="' + esc(drill.reportId) + '" data-parent="' + esc(drill.parent) + '"' + (drill.catKey ? ' data-cat-key="' + esc(drill.catKey) + '" data-cat="' + esc(drill.catName || '') + '"' : '') + ' data-drill-count="' + d.count + '" data-drill-total="' + d.total + '">' +
+      '<div class="modal cat-drill-modal" id="catDrillModal" role="dialog" aria-modal="true" aria-label="' + esc(title) + ' 내역"' + attrs + ' data-drill-count="' + d.count + '" data-drill-total="' + d.total + '">' +
         modalHead(emoji + ' ' + title) +
         '<div class="tx-pull-hint"><span class="tph-ic">↓</span><span>아래로 당겨서 닫기</span></div>' +
         '<div class="cat-drill-summary">' +
@@ -3953,7 +4005,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<span class="cds-meta" id="catDrillMeta">' + esc(d.periodTxt + excludedNote + tagNote) + '</span>' +
         '</div>' +
         '<div class="cat-drill-list tx-list" id="catDrillList">';
-    if (!d.rows.length) h += '<div class="empty">이 분류에 해당하는 내역이 없어요.</div>';
+    if (!d.rows.length) h += '<div class="empty">' + (isCard ? '이 카드에 해당하는 내역이 없어요.' : '이 분류에 해당하는 내역이 없어요.') + '</div>';
     else d.rows.forEach(function (t) { h += txItemHtml(t, { showDate: true }); });
     h += '</div>';
     if (d.rows.length) h += '<p class="note mt8 cat-drill-note">내역을 탭하면 수정 · 삭제할 수 있어요.</p>';
@@ -3961,8 +4013,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return h;
   }
   function openCatDrill(drill) {
-    if (!drill || !drill.reportId || !drill.parent) return false;
-    var next = { groupId: drill.groupId || '', reportId: drill.reportId, parent: drill.parent, catKey: drill.catKey || null, catName: drill.catName || null };
+    if (!drill || !drill.reportId || !(drill.parent || drill.cardKey)) return false;
+    var next = { groupId: drill.groupId || '', reportId: drill.reportId, parent: drill.parent || '', catKey: drill.catKey || null, catName: drill.catName || null, cardKey: drill.cardKey || null, cardName: drill.cardName || null };
     var html = catDrillModalHtml(next);
     if (!html) { toast('리포트를 찾을 수 없습니다', 'err'); return false; }
     ui.catDrill = next;
@@ -4039,7 +4091,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         list._reportTags = (rp.tags || []).filter(Boolean);
         var body = '';
         if (rp.metric === 'tag_trend') body = tagTrendBody(list);
-        else if (rp.metric === 'tag_card') body = tagCardBody(list);
+        else if (rp.metric === 'tag_card') body = tagCardBody(list, rp, g.id);
         else if (rp.metric === 'category') body = tagCategoryBody(list, rp, g.id);
         else body = tagTotalBody(list, rp);
         h += '<div class="tag-report-block" data-report-id="' + esc(rp.id) + '" data-metric="' + esc(rp.metric) + '"' + (rp.excludeCardTag ? ' data-exclude-card-tag="1"' : '') + '>' +
@@ -4901,8 +4953,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '<input type="hidden" name="kind" value="' + esc(kind) + '">' +
         '<input type="hidden" name="date" value="' + esc(date) + '">' +
         '<div class="form-grid two tx-datetime">' +
-          '<div class="field"><label>날짜</label><input type="date" class="input" name="dateInput" value="' + esc(date) + '" required></div>' +
-          '<div class="field"><label>시간 (선택)</label><input type="time" class="input" name="time" value="' + esc(t && t.time ? t.time : '') + '"></div>' +
+          '<div class="field dt-field"><label>날짜</label><input type="date" class="input" name="dateInput" value="' + esc(date) + '" required></div>' +
+          '<div class="field dt-field"><label>시간 (선택)</label><input type="time" class="input" name="time" value="' + esc(t && t.time ? t.time : '') + '"></div>' +
         '</div>' +
         '<div class="form-grid two tx-datetime mt8">' +
           '<div class="field"><label>금액 (원)</label><input type="text" class="input tx-amount-input" name="amount" inputmode="none" placeholder="0" value="' + esc(t ? fmtNum(t.amount) : '') + '" required autocomplete="off"></div>' +
@@ -5176,7 +5228,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
               '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml('') + '</select></div>' +
             '<div class="entry-two">' +
               '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(bookId) + '</select></div>' +
-              '<div class="field"><label>시간 (선택)</label><input type="time" class="input" name="time" value=""></div>' +
+              '<div class="field dt-field"><label>시간 (선택)</label><input type="time" class="input" name="time" value=""></div>' +
             '</div>' +
             '<div class="entry-two">' +
               '<div class="field"><label>자산 / 계좌</label><select class="select" name="assetId">' + assetOptionsHtml('', '자산 없음') + '</select></div>' +
@@ -7389,6 +7441,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       case 'cat-drill-cat': {
         openCatDrill({ groupId: el.dataset.group, reportId: el.dataset.report, parent: el.dataset.parent, catKey: el.dataset.key || '', catName: el.dataset.cat || '' });
+        break;
+      }
+      case 'card-drill': {
+        openCatDrill({ groupId: el.dataset.group, reportId: el.dataset.report, cardKey: el.dataset.cardKey || '', cardName: el.dataset.cardName || '' });
         break;
       }
       case 'tag-report-edit-toggle': ui.tagReportEdit = !ui.tagReportEdit; renderApp(); break;

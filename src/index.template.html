@@ -704,6 +704,12 @@ ul{margin:0;padding:0}
 .cat-report-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line);border-radius:12px;background:#fff;min-width:0;width:100%;text-align:left;cursor:pointer}
 .cat-report-card:hover,.cat-report-card:active{background:var(--surface-2)}
 
+/* 4-4) 보고서 → 카드별 리포트 카드 행 탭 → 내역 팝업 */
+.card-report-row{width:100%;min-width:0;text-align:left;border-radius:8px;padding:5px 2px;cursor:pointer}
+.card-report-row:hover,.card-report-row:active{background:var(--surface-2)}
+.card-report-row:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
+.card-report-row .bar-track,.card-report-row .bar-fill{display:block}
+
 /* 4-3) 보고서 → 분류별 내역 팝업 */
 .cat-drill-modal{position:relative;max-width:560px;padding-bottom:14px}
 .cat-drill-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;row-gap:3px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,#fff,#f3faf8);margin-bottom:8px;min-width:0}
@@ -828,9 +834,10 @@ html, body{background:#ffffff}
 body{overflow-x:clip}
 .topbar{position:sticky !important;top:0 !important;z-index:30 !important;background:#ffffff !important;border-bottom:1px solid var(--line) !important;padding-top:calc(10px + env(safe-area-inset-top, 0px)) !important;padding-bottom:8px !important}
 
-/* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 */
-input[type="date"], input[type="time"]{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
-.tx-datetime .field, .entry-two .field{min-width:0}
+/* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 (2차: 부모 래퍼 클리핑 + appearance/height 고정) */
+input[type="date"], input[type="time"]{-webkit-appearance:none;appearance:none;display:block;width:100%;max-width:100%;min-width:0;height:42px;box-sizing:border-box}
+.tx-datetime .field, .entry-two .field, .dt-field{min-width:0;overflow:hidden}
+.dt-field input[type="date"]:focus, .dt-field input[type="time"]:focus{outline:none;border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent-soft)}
 .entry-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 
 /* 1) 카드 선택 팝업 — 직접 입력은 팝업 안에서만 */

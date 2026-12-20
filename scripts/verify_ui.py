@@ -2064,7 +2064,7 @@ def run_ui7(browser, name, width, height):
       const desc = Array.from(t.querySelectorAll('*')).map(e => getComputedStyle(e).backdropFilter).filter(x => x && x !== 'none');
       const h = document.querySelector('.app-header').getBoundingClientRect(); const bs = document.querySelector('#bookSelect').getBoundingClientRect();
       const anc = ['.main-col', '.app-shell'].map(sel => { const e = document.querySelector(sel); const c = getComputedStyle(e); return {sel: sel, filter: c.filter, bf: c.backdropFilter, op: c.opacity, mask: c.maskImage || c.webkitMaskImage}; });
-      const styles = Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\\n');
+      const styles = Array.from(document.querySelectorAll('style')).map(s => s.textContent).join(' ');
       const meta = sel => { const m = document.querySelector(sel); return m ? (m.getAttribute('content') || '') : null; };
       return {bg: cs.backgroundColor, bgi: cs.backgroundImage, bf: cs.backdropFilter, wbf: cs.getPropertyValue('-webkit-backdrop-filter'), filter: cs.filter, op: cs.opacity, mask: cs.maskImage || cs.webkitMaskImage, fs: cs.getPropertyValue('-webkit-font-smoothing'), descBlur: desc, h: Math.round(h.height), z: cs.zIndex, selW: Math.round(bs.width), pt: cs.paddingTop, pl: cs.paddingLeft, pr: cs.paddingRight, top: Math.round(r.top), hdrTop: Math.round(h.top), anc: anc,
         cssBase: /\\.topbar\\{padding:max\\(12px,\\s*calc\\(env\\(safe-area-inset-top\\) \\+ 8px\\)\\) 12px 0/.test(styles),
@@ -2614,6 +2614,43 @@ def run_feedback8(browser, name, width, height):
             and dt_geom["overflow"] <= 0, str(dt_geom))
     r.check("2) 시간 입력칸 computed width = 100% 컬럼 폭(오른쪽 튀어나옴 0)", abs(dt_geom["time"]["w"] - col_w) <= 1.5, str(dt_geom["time"]))
 
+    # ---------- 2-B) 날짜·시간(선택) 칸 iOS 미세 넘침 추가 보정: appearance/height + 부모 래퍼 클리핑 + 모달 패딩 경계 ----------
+    dt_fix = page.evaluate("""() => {
+      const m = document.querySelector('#txEditModal'); const f = document.querySelector('#txEditForm');
+      const info = inp => { const p = inp.parentElement; const cs = getComputedStyle(inp); const ps = getComputedStyle(p);
+        const r = inp.getBoundingClientRect(), pr = p.getBoundingClientRect();
+        return { input: {appearance: cs.appearance, webkitAppearance: cs.webkitAppearance, display: cs.display, maxWidth: cs.maxWidth, minWidth: cs.minWidth, height: cs.height, boxSizing: cs.boxSizing},
+                 parent: {minWidth: ps.minWidth, overflow: ps.overflow, overflowX: ps.overflowX, overflowY: ps.overflowY},
+                 box: {l: r.left, r: r.right, w: r.width, h: r.height}, pbox: {l: pr.left, r: pr.right, w: pr.width} }; };
+      const mr = m.getBoundingClientRect(); const mcs = getComputedStyle(m);
+      return {
+        date: info(f.querySelector('input[name="dateInput"]')), time: info(f.querySelector('input[name="time"]')),
+        inner: {l: mr.left + parseFloat(mcs.paddingLeft), r: mr.right - parseFloat(mcs.paddingRight)},
+        modalScrollW: m.scrollWidth, modalClientW: m.clientWidth,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        rawcss: Array.from(document.querySelectorAll('style')).map(s => s.textContent).join(' ')
+      };
+    }""")
+    want_in = {"appearance": "none", "webkitAppearance": "none", "display": "block", "maxWidth": "100%", "minWidth": "0px", "height": "42px", "boxSizing": "border-box"}
+    m_css = re.search(r'input\[type="date"\],\s*input\[type="time"\]\s*\{([^}]*)\}', dt_fix["rawcss"] or "")
+    decl_c = re.sub(r"\s+", "", m_css.group(1)) if m_css else ""
+    r.check("2-B) 날짜·시간 입력칸 computed — appearance:none · display:block · height:42px · max-width:100% · min-width:0 · border-box",
+            all(all(dt_fix[k]["input"][p] == v for p, v in want_in.items()) for k in ("date", "time"))
+            and all(abs(dt_fix[k]["box"]["h"] - 42) <= 0.6 for k in ("date", "time")),
+            str({k: dt_fix[k]["input"] for k in ("date", "time")}))
+    r.check("2-B) CSS 규칙 — input[type=date/time]에 -webkit-appearance:none, appearance:none, display:block, width:100%, max-width:100%, min-width:0, height:42px, box-sizing:border-box 선언",
+            all(s in decl_c for s in ("-webkit-appearance:none", "appearance:none", "display:block", "width:100%", "max-width:100%", "min-width:0", "height:42px", "box-sizing:border-box")),
+            decl_c[:260])
+    r.check("2-B) 날짜·시간 각 부모 래퍼 — min-width:0 · overflow:hidden",
+            all(dt_fix[k]["parent"]["minWidth"] == "0px" and dt_fix[k]["parent"]["overflow"] == "hidden" and dt_fix[k]["parent"]["overflowX"] == "hidden" for k in ("date", "time")),
+            str({k: dt_fix[k]["parent"] for k in ("date", "time")}))
+    r.check("2-B) 모바일 390 모달 패딩 경계 내 완전 수용 — 날짜·시간 입력칸이 부모 래퍼·모달 패딩 안쪽 경계를 넘지 않음 · 가로 넘침 0",
+            all(dt_fix[k]["box"]["l"] >= dt_fix["inner"]["l"] - 0.5 and dt_fix[k]["box"]["r"] <= dt_fix["inner"]["r"] + 0.5
+                and dt_fix[k]["box"]["l"] >= dt_fix[k]["pbox"]["l"] - 0.5 and dt_fix[k]["box"]["r"] <= dt_fix[k]["pbox"]["r"] + 0.5
+                and abs(dt_fix[k]["box"]["w"] - dt_fix[k]["pbox"]["w"]) <= 0.6 for k in ("date", "time"))
+            and dt_fix["modalScrollW"] <= dt_fix["modalClientW"] and dt_fix["overflow"] <= 0,
+            str({k: (dt_fix[k]["box"], dt_fix[k]["pbox"]) for k in ("date", "time")} | {"inner": dt_fix["inner"], "mw": (dt_fix["modalScrollW"], dt_fix["modalClientW"])}))
+
     # ---------- 3) 분류 선택 팝업 편집 모드 확장 ----------
     page.click('#txEditForm [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(220)
     page.click('#txPickerModal [data-action="picker-edit"]'); page.wait_for_timeout(200)
@@ -2811,7 +2848,7 @@ def _catdrill_modal_info(page):
       const q = (sel) => (m.querySelector(sel) || {}).textContent || '';
       return {
         title: q('.modal-head h2').trim(), countTxt: q('#catDrillCount').trim(), totalTxt: q('#catDrillTotal').trim(), metaTxt: q('#catDrillMeta').trim(),
-        dataCount: m.dataset.drillCount, dataTotal: m.dataset.drillTotal, parent: m.dataset.parent, catKey: m.dataset.catKey || '',
+        dataCount: m.dataset.drillCount, dataTotal: m.dataset.drillTotal, parent: m.dataset.parent, catKey: m.dataset.catKey || '', cardKey: m.dataset.cardKey || '', cardName: m.dataset.cardName || '',
         items: Array.from(m.querySelectorAll('.tx-item')).map(e => ({id: e.dataset.id, hasDate: /\\d{4}-\\d{2}-\\d{2}/.test(e.innerText), text: e.innerText})),
         box: {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom)},
         vw: window.innerWidth, vh: window.innerHeight,
@@ -2827,6 +2864,291 @@ def _catdrill_order_ok(items, expected_meta):
     by_id = {m["id"]: m for m in expected_meta}
     seq = [(by_id[i["id"]]["date"], by_id[i["id"]]["time"]) for i in items if i["id"] in by_id]
     return len(seq) == len(items) and all(seq[k] >= seq[k + 1] for k in range(len(seq) - 1))
+
+
+def _carddrill_expected(page, card_key=None, report_tags=None, period="month"):
+    """데모 localStorage 스토어에서 카드별 리포트·내역 팝업과 같은 필터·정렬의 기대값을 계산.
+    카드별 리포트: 태그 유무와 무관하게 카드가 지정된(cardId 또는 직접입력 cardText) 지출 전체 집계."""
+    return page.evaluate("""(opts) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const bookId = '11111111-1111-4111-8111-111111111101';
+      const sd = Math.max(1, Math.min(28, Number(s.settings.monthStartDay) || 1));
+      let from, to;
+      if (opts.period === 'all') { from = '0000-01-01'; to = '9999-12-31'; }
+      else {
+        const now = new Date();
+        const y = now.getFullYear(), m = now.getMonth();
+        const pad = n => String(n).padStart(2, '0');
+        const mk = y + '-' + pad(m + 1);
+        if (sd === 1) {
+          from = mk + '-01';
+          to = mk + '-' + pad(new Date(y, m + 1, 0).getDate());
+        } else {
+          const a = new Date(y, m, sd);
+          const b = new Date(y, m + 1, sd - 1);
+          from = a.getFullYear() + '-' + pad(a.getMonth() + 1) + '-' + pad(a.getDate());
+          to = b.getFullYear() + '-' + pad(b.getMonth() + 1) + '-' + pad(b.getDate());
+        }
+      }
+      const rf = (opts.reportTags || []).filter(Boolean);
+      const ctMap = (s.settings && s.settings.extra && s.settings.extra.cardText) || {};
+      const cardById = id => (s.cards || []).find(c => c.id === id) || null;
+      const groups = {};
+      const all = [];
+      for (const t of s.transactions) {
+        if (t.bookId !== bookId) continue;
+        if (t.date < from || t.date > to) continue;
+        if (t.kind !== 'expense') continue;
+        if (rf.length && !(t.tags || []).some(x => rf.includes(x))) continue;
+        let key = '', name = '', color = '#64748b';
+        if (t.cardId) {
+          const c = cardById(t.cardId);
+          key = 'card:' + t.cardId; name = c && c.name ? c.name : '알 수 없는 카드'; color = (c && c.color) || color;
+        } else {
+          const txt = String(t.cardText || ctMap[t.id] || '').trim();
+          if (!txt) continue;
+          key = 'text:' + txt; name = txt;
+        }
+        all.push({ t: t, key: key });
+        if (!groups[key]) groups[key] = { key: key, name: name, color: color, amount: 0, count: 0 };
+        groups[key].amount += Number(t.amount) || 0;
+        groups[key].count += 1;
+      }
+      const rows = Object.values(groups).sort((a, b) => b.amount - a.amount || b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      const pick = (opts.cardKey ? all.filter(x => x.key === opts.cardKey) : all).map(x => x.t);
+      pick.sort((a, b) => {
+        if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+        const ta = a.time || '', tb = b.time || '';
+        if (ta !== tb) { if (!ta) return 1; if (!tb) return -1; return ta < tb ? 1 : -1; }
+        const ca = a.createdAt || '', cb = b.createdAt || '';
+        if (ca !== cb) return ca < cb ? 1 : -1;
+        return 0;
+      });
+      return {
+        rows: rows.map(r => ({ key: r.key, name: r.name, amount: r.amount, count: r.count })),
+        totalAll: rows.reduce((x, r) => x + r.amount, 0),
+        untaggedIds: all.filter(x => !(x.t.tags || []).length).map(x => x.t.id),
+        count: pick.length,
+        total: pick.reduce((x, t) => x + Number(t.amount || 0), 0),
+        ids: pick.map(t => t.id),
+        meta: pick.map(t => ({ id: t.id, date: t.date, time: t.time || '', amount: t.amount, merchant: t.merchant || '', tags: t.tags || [] }))
+      };
+    }""", {"cardKey": card_key, "reportTags": report_tags or [], "period": period})
+
+
+def _card_report_rows(page):
+    """카드별 리포트 DOM의 카드 행 목록(탭 가능한 버튼)을 읽는다."""
+    return page.evaluate("""() => Array.from(document.querySelectorAll('.tag-report-block[data-metric="tag_card"] .card-report-row')).map(e => ({
+      tag: e.tagName, action: e.dataset.action || '', group: e.dataset.group || '', report: e.dataset.report || '', key: e.dataset.cardKey || '', name: e.dataset.cardName || '',
+      label: ((e.querySelector('.ellipsis') || {}).textContent || '').trim(),
+      amount: Number((((e.querySelector('.num b') || {}).textContent) || '').replace(/[^0-9]/g, '') || 0),
+      count: Number((((e.querySelector('.num .muted') || {}).textContent) || '').replace(/[^0-9]/g, '') || 0),
+      w: Math.round(e.getBoundingClientRect().width)
+    }))""")
+
+
+def run_carddrill(browser, name, width, height):
+    """보고서 → 카드별 리포트: 태그 없는 카드 지출 포함 집계 · 카드 항목 탭 → 내역 팝업 → 수정/삭제 즉시 반영 → 태그 필터."""
+    r = Runner(f"carddrill-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"carddrill-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+
+    # ---------- 0) QA 거래 시딩(로컬 데모 localStorage만 — 운영 DB 무관) ----------
+    page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const bookId = '11111111-1111-4111-8111-111111111101';
+      const c = s.categories.find(x => x.parent === '식비' && x.name === '외식') || s.categories[0];
+      const now = new Date(); const pad = n => String(n).padStart(2, '0');
+      const date = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-18';
+      const base = { bookId, date, time: '12:00', kind: 'expense', categoryId: c.id, assetId: null, toAssetId: null, cardId: null, memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString() };
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacard_untag', amount: 12340, merchant: 'QA무태그카드', cardId: 'cd_1', tags: [] }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacard_text', amount: 23450, merchant: 'QA직접입력카드', cardText: '현대체크', tags: [] }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacard_cafe', amount: 34560, merchant: 'QA카페카드', cardId: 'cd_2', time: '12:30', tags: ['카페'] }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacard_asset', amount: 9990, merchant: 'QA카드없음', cardId: null, tags: ['카페'] }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacard_income', kind: 'income', amount: 500000, merchant: 'QA카드수입', cardId: 'cd_1', tags: [] }));
+      s.settings.extra = s.settings.extra || {};
+      s.settings.extra.cardText = s.settings.extra.cardText || {};
+      s.settings.extra.cardText['tx_qacard_text'] = '현대체크';
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(500)
+    go_view(page, "tags", width)
+    page.click('#viewRoot [data-action="tag-report-tab"][data-tab="card"]'); page.wait_for_timeout(220)
+    block = page.locator('.tag-report-block[data-metric="tag_card"]').first
+
+    # ---------- 1) 카드별 집계: 태그 없는 카드 지출 포함 · 카드 지정 지출 전체 ----------
+    exp0 = _carddrill_expected(page)
+    rows0 = _card_report_rows(page)
+    r.check("1) 카드별 리포트 — 태그 없는 카드 지출 포함, 카드 지정 지출 전체를 카드별로 집계(그룹 수·이름·금액·건수 기대값 일치)",
+            len(rows0) == len(exp0["rows"]) and len(rows0) >= 3
+            and [(x["key"], x["label"], x["amount"], x["count"]) for x in rows0] == [(x["key"], x["name"], x["amount"], x["count"]) for x in exp0["rows"]],
+            f"dom={[(x['key'], x['label'], x['amount'], x['count']) for x in rows0]} exp={[(x['key'], x['name'], x['amount'], x['count']) for x in exp0['rows']]}")
+    r.check("1) 태그 없는 카드 지출(QA무태그카드·직접입력)이 집계에 포함 · 카드 없는 지출(QA카드없음)·수입(QA카드수입)은 제외",
+            "tx_qacard_untag" in exp0["untaggedIds"] and "tx_qacard_text" in exp0["untaggedIds"]
+            and "tx_qacard_asset" not in [m["id"] for m in _carddrill_expected(page, card_key="card:cd_1")["meta"]]
+            and "tx_qacard_income" not in [m["id"] for m in _carddrill_expected(page, card_key="card:cd_1")["meta"]]
+            and all(x["label"] != "카드 없음" for x in rows0)
+            and sum(x["amount"] for x in rows0) == exp0["totalAll"], str(exp0["untaggedIds"][:8]))
+    cd1_exp = _carddrill_expected(page, card_key="card:cd_1")
+    r.check("1) 카드(QA무태그카드 포함) 행 금액·건수가 기대값과 일치하고 태그 유무와 무관",
+            any(x["key"] == "card:cd_1" and x["amount"] == cd1_exp["total"] and x["count"] == cd1_exp["count"] for x in rows0)
+            and "tx_qacard_untag" in cd1_exp["ids"], f"exp={cd1_exp['count']}/{cd1_exp['total']}")
+    r.check("1) 직접입력 카드명(현대체크) 지출도 별도 카드 행으로 집계",
+            any(x["key"] == "text:현대체크" and x["label"] == "현대체크" and x["amount"] == 23450 and x["count"] == 1 for x in rows0), str(rows0)[:200])
+    r.check("1) 각 카드 행은 탭 가능한 <button data-action=card-drill> · data-group/report/card-key/card-name 포함",
+            len(rows0) >= 3 and all(
+                x["tag"] == "BUTTON" and x["action"] == "card-drill" and x["group"] == "tg_default" and x["report"] == "tr_card" and x["key"] and x["name"]
+                for x in rows0), str(rows0)[:200])
+    head0 = block.locator('.row.small.muted').first.inner_text()
+    r.check("1) 카드별 안내 문구 — '카드별 지출 · 기간' 표시(태그 지출 한정 문구 제거)",
+            "카드별 지출" in head0 and "이번 달" in head0 and ("12월" in head0 or "1월" in head0 or "기간" in head0)
+            and "태그가 붙은" not in head0, head0)
+
+    # ---------- 2) 카드 항목 탭 → 내역 팝업 ----------
+    cd1_row = block.locator('.card-report-row[data-card-key="card:cd_1"]')
+    cd1_before = next(x for x in rows0 if x["key"] == "card:cd_1")
+    cd1_row.click(); page.wait_for_timeout(260)
+    mi = _catdrill_modal_info(page)
+    r.check("2) 카드 항목 탭 → 해당 카드 내역 팝업(#catDrillModal) 표시 · 헤더에 카드명",
+            mi is not None and page.locator(".cat-drill-backdrop").count() == 1 and "소이신한" in mi["title"] and mi["cardKey"] == "card:cd_1", str(mi and mi["title"]))
+    r.check("2) 팝업 헤더 — 카드명·건수·합계가 기대값 및 리포트 행(건수·금액)과 일치",
+            mi is not None and mi["countTxt"] == f"{cd1_exp['count']}건" and mi["totalTxt"] == f"합계 {_won(cd1_exp['total'])}"
+            and mi["dataCount"] == str(cd1_exp["count"]) and mi["dataTotal"] == str(cd1_exp["total"])
+            and cd1_before["amount"] == cd1_exp["total"] and cd1_before["count"] == cd1_exp["count"],
+            f"modal={mi and (mi['countTxt'], mi['totalTxt'])} exp={cd1_exp['count']}/{cd1_exp['total']} row={cd1_before}")
+    r.check("2) 팝업 목록 — 해당 카드 거래만(태그 유무 무관 · QA무태그카드 포함) · 최신순 정렬 · 날짜 표기",
+            mi is not None and [i["id"] for i in mi["items"]] == cd1_exp["ids"] and all(i["hasDate"] for i in mi["items"])
+            and _catdrill_order_ok(mi["items"], cd1_exp["meta"]) and "QA무태그카드" in page.inner_text("#catDrillModal"),
+            str(mi and [i["id"] for i in mi["items"]][:6]))
+    r.check("2) 팝업 기간 안내 · 레이아웃(화면 수용·세로 스크롤·가로 넘침 0)",
+            mi is not None and "이번 달" in mi["metaTxt"] and ("12월" in mi["metaTxt"] or "1월" in mi["metaTxt"])
+            and mi["box"]["x"] >= 0 and mi["box"]["right"] <= mi["vw"] + 1 and mi["box"]["bottom"] <= mi["vh"] + 1
+            and mi["overflowY"] in ("auto", "scroll") and mi["modalOverflowX"] <= 0 and mi["docOverflow"] <= 0,
+            str(mi and {k: mi[k] for k in ("metaTxt", "box", "overflowY", "modalOverflowX", "docOverflow")}))
+    try:
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(SHOT_DIR / f"carddrill_{name}.png"))
+    except Exception:
+        pass
+
+    # ---------- 2-B) 직접입력 카드명 팝업 ----------
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    block.locator('.card-report-row[data-card-key="text:현대체크"]').click(); page.wait_for_timeout(260)
+    mi_text = _catdrill_modal_info(page)
+    r.check("2-B) 직접입력 카드명(현대체크) 항목 탭 → 카드명 헤더·1건·23,450원 팝업 표시",
+            mi_text is not None and "현대체크" in mi_text["title"] and mi_text["cardKey"] == "text:현대체크"
+            and mi_text["countTxt"] == "1건" and mi_text["totalTxt"] == f"합계 {_won(23450)}"
+            and page.locator('#catDrillModal .tx-item[data-id="tx_qacard_text"]').count() == 1
+            and mi_text["modalOverflowX"] <= 0 and mi_text["docOverflow"] <= 0,
+            str(mi_text and {k: mi_text[k] for k in ("title", "cardKey", "countTxt", "totalTxt")}))
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+
+    # ---------- 3) 팝업 내 항목 탭 → 내역 수정 모달 연결 ----------
+    block.locator('.card-report-row[data-card-key="card:cd_1"]').click(); page.wait_for_timeout(260)
+    tid = cd1_exp["ids"][0]
+    old_amt = cd1_exp["meta"][0]["amount"]
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(260)
+    tx_state = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? {date: t.date, amount: t.amount} : null; }""", tid)
+    r.check("3) 팝업 내역 항목 탭 → 기존 '내역 수정' 모달(#txEditModal) 바로 연결",
+            page.locator("#txEditModal").count() == 1 and "내역 수정" in page.inner_text("#txEditModal .modal-head")
+            and page.input_value('#txEditForm input[name="dateInput"]') == tx_state["date"] and _num(page.input_value('#txEditForm input[name="amount"]')) == old_amt,
+            str(tx_state))
+    page.click("#txEditModal .modal-close"); page.wait_for_timeout(240)
+    r.check("3) 내역 수정 모달 닫기(✕) → 카드 내역 팝업으로 복귀",
+            page.locator("#txEditModal").count() == 0 and page.locator("#catDrillModal").count() == 1
+            and page.locator("#catDrillModal .tx-item").count() == cd1_exp["count"] and page.locator('#catDrillModal[data-card-key="card:cd_1"]').count() == 1)
+
+    # ---------- 4) 수정 저장 → 팝업·카드별 리포트 즉시 반영 ----------
+    new_amt = 77777
+    delta = new_amt - old_amt
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(240)
+    page.fill('#txEditForm input[name="amount"]', str(new_amt)); page.wait_for_timeout(80)
+    page.click('#txEditForm button[type="submit"]'); page.wait_for_timeout(420)
+    mi3 = _catdrill_modal_info(page)
+    exp_u = _carddrill_expected(page, card_key="card:cd_1")
+    stored_u = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? t.amount : null; }""", tid)
+    r.check("4) 수정 저장 → 카드 내역 팝업이 갱신된 합계로 다시 표시(건수 유지 · 항목 저장)",
+            page.locator("#txEditModal").count() == 0 and mi3 is not None and mi3["dataTotal"] == str(cd1_exp["total"] + delta)
+            and mi3["totalTxt"] == f"합계 {_won(cd1_exp['total'] + delta)}" and mi3["countTxt"] == f"{cd1_exp['count']}건"
+            and mi3["dataTotal"] == str(exp_u["total"]) and stored_u == new_amt,
+            f"modal={mi3 and mi3['totalTxt']} exp={_won(cd1_exp['total'] + delta)} stored={stored_u}")
+    row_u = _card_report_rows(page)
+    r.check("4) 수정 저장 후 카드별 리포트 즉시 반영 — 해당 카드 행 금액 갱신",
+            any(x["key"] == "card:cd_1" and x["amount"] == cd1_exp["total"] + delta and x["count"] == cd1_exp["count"] for x in row_u),
+            str([(x['key'], x['amount'], x['count']) for x in row_u]))
+
+    # ---------- 5) 삭제 → 팝업·카드별 리포트 즉시 반영 ----------
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(240)
+    page.click('#txEditModal [data-action="tx-delete"]'); page.wait_for_timeout(220)
+    r.check("5) 내역 수정 모달 삭제 → 삭제 확인 대화상자 표시", page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(420)
+    mi4 = _catdrill_modal_info(page)
+    exp_d = _carddrill_expected(page, card_key="card:cd_1")
+    still = page.evaluate("""(id) => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.some(x => x.id === id)""", tid)
+    r.check("5) 삭제 저장 → 카드 내역 팝업이 남은 목록·합계·건수로 즉시 갱신(삭제 항목 제거)",
+            mi4 is not None and page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').count() == 0
+            and mi4["countTxt"] == f"{exp_d['count']}건" and mi4["totalTxt"] == f"합계 {_won(exp_d['total'])}"
+            and int(mi4["dataCount"]) == cd1_exp["count"] - 1 and int(mi4["dataTotal"]) == cd1_exp["total"] + delta - new_amt
+            and still is False and "삭제했습니다" in page.inner_text("#toastRoot"), str(mi4 and {k: mi4[k] for k in ("countTxt", "totalTxt")}))
+    row_d = _card_report_rows(page)
+    r.check("5) 삭제 후 카드별 리포트 즉시 반영 — 해당 카드 행 건수 -1 · 금액 감소",
+            any(x["key"] == "card:cd_1" and x["amount"] == cd1_exp["total"] + delta - new_amt and x["count"] == cd1_exp["count"] - 1 for x in row_d),
+            str([(x['key'], x['amount'], x['count']) for x in row_d]))
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    r.check("5) 카드 내역 팝업 닫기 → 보고서 화면 복귀 · 가로 넘침 0", page.locator("#catDrillModal").count() == 0 and r.overflow(page) <= 0)
+
+    # ---------- 6) 태그 필터를 직접 입력한 경우에만 적용 ----------
+    block.locator('[data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(200)
+    page.fill('form[data-form="tag-report"] input[name="tags"]', '카페'); page.wait_for_timeout(80)
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(320)
+    block = page.locator('.tag-report-block[data-metric="tag_card"]').first
+    exp_f = _carddrill_expected(page, report_tags=["카페"])
+    rows_f = _card_report_rows(page)
+    r.check("6) 카드별 리포트에 태그 필터('카페') 직접 입력 → 해당 태그가 붙은 카드 지출만 집계(기대값 일치)",
+            "카페" in block.locator(".tag-report-head").inner_text()
+            and [(x["key"], x["amount"], x["count"]) for x in rows_f] == [(x["key"], x["amount"], x["count"]) for x in exp_f["rows"]]
+            and all(x["key"] != "text:현대체크" for x in rows_f),
+            f"dom={[(x['key'], x['amount'], x['count']) for x in rows_f]} exp={[(x['key'], x['amount'], x['count']) for x in exp_f['rows']]}")
+    head_f = block.locator('.row.small.muted').first.inner_text()
+    r.check("6) 태그 필터 적용 시 안내 문구에 '태그 #카페' 표시", "태그 #카페" in head_f, head_f)
+    # 필터된 카드 행 탭 → 팝업 헤더/목록에 필터 안내·필터 거래만
+    first_f = rows_f[0]
+    block.locator(f'.card-report-row[data-card-key="{first_f["key"]}"]').click(); page.wait_for_timeout(260)
+    mi_f = _catdrill_modal_info(page)
+    exp_ff = _carddrill_expected(page, card_key=first_f["key"], report_tags=["카페"])
+    r.check("6) 필터 적용 카드 팝업 — 필터 안내('태그 #카페') · 건수/합계/목록이 필터 기대값과 일치",
+            mi_f is not None and "태그 #카페" in mi_f["metaTxt"] and mi_f["countTxt"] == f"{exp_ff['count']}건"
+            and mi_f["totalTxt"] == f"합계 {_won(exp_ff['total'])}" and [i["id"] for i in mi_f["items"]] == exp_ff["ids"]
+            and _catdrill_order_ok(mi_f["items"], exp_ff["meta"]),
+            str(mi_f and {k: mi_f[k] for k in ("metaTxt", "countTxt", "totalTxt")}))
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    # 필터 결과가 없을 때 문맥에 맞는 빈 화면 문구
+    block.locator('[data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(200)
+    page.fill('form[data-form="tag-report"] input[name="tags"]', 'QA없는태그'); page.wait_for_timeout(80)
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(320)
+    block = page.locator('.tag-report-block[data-metric="tag_card"]').first
+    empty_txt = block.locator(".empty").inner_text() if block.locator(".empty").count() else ""
+    r.check("6) 필터에 해당하는 카드 지출이 없으면 빈 화면 안내('선택한 태그 필터에 해당하는 카드 지출이 없어요.') · 카드 행 0",
+            block.locator('.card-report-row').count() == 0 and empty_txt == "선택한 태그 필터에 해당하는 카드 지출이 없어요.", empty_txt)
+    # 필터 비우면 원복
+    block.locator('[data-action="tag-report-edit"]').first.click(); page.wait_for_timeout(200)
+    page.fill('form[data-form="tag-report"] input[name="tags"]', ''); page.wait_for_timeout(80)
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(320)
+    block = page.locator('.tag-report-block[data-metric="tag_card"]').first
+    exp_back = _carddrill_expected(page)
+    rows_back = _card_report_rows(page)
+    r.check("6) 태그 필터를 비우면 카드별 리포트가 카드 지정 지출 전체 집계로 원복",
+            [(x["key"], x["amount"], x["count"]) for x in rows_back] == [(x["key"], x["amount"], x["count"]) for x in exp_back["rows"]]
+            and "태그 #" not in block.locator('.row.small.muted').first.inner_text(),
+            f"dom={[(x['key'], x['amount'], x['count']) for x in rows_back]}")
+
+    r.check(f"carddrill {name} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
 
 
 def run_catdrill(browser, name, width, height):
@@ -3030,6 +3352,8 @@ def main() -> int:
             runners.append(run_feedback8(browser, name, w, h))
         for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
             runners.append(run_catdrill(browser, name, w, h))
+        for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+            runners.append(run_carddrill(browser, name, w, h))
         r_supa, mock = run_supabase_mock(browser)
         runners.append(r_supa)
         runners.extend(run_ios_ptr(browser))
