@@ -3989,6 +3989,94 @@
     h += '</div>';
     return h;
   }
+  function catTrendChartTextWidth(txt, fs) {
+    var w = 0;
+    String(txt || '').split('').forEach(function (ch) {
+      if (ch >= '0' && ch <= '9') w += fs * 0.58;
+      else if (ch === '.' || ch === ',') w += fs * 0.3;
+      else w += fs * 0.95;
+    });
+    return w;
+  }
+  function catTrendDeltaShort(rows, idx) {
+    if (idx <= 0) return null;
+    var cur = rows[idx].amount, prev = rows[idx - 1].amount;
+    if (prev === 0 && cur === 0) return null;
+    if (prev === 0) return { dir: 'up', text: '▲신규' };
+    if (cur === 0) return { dir: 'down', text: '▼100%' };
+    var diff = cur - prev;
+    if (diff === 0) return { dir: 'flat', text: '0%' };
+    var pct = Math.round(Math.abs(diff) / prev * 100);
+    if (pct === 0) return { dir: diff > 0 ? 'up' : 'down', text: (diff > 0 ? '▲' : '▼') + fmtShort(Math.abs(diff)) };
+    return { dir: diff > 0 ? 'up' : 'down', text: (diff > 0 ? '▲' : '▼') + pct + '%' };
+  }
+  function catTrendChartHtml(rows, report, groupId, selMk) {
+    if (!rows || !rows.length) return '';
+    var n = rows.length;
+    var maxAmt = Math.max.apply(null, rows.map(function (r) { return r.amount; }).concat([1]));
+    var colW = n <= 3 ? 74 : (n <= 6 ? 58 : (n <= 12 ? 46 : 40));
+    var padL = 8, padR = 8, padT = 32, padB = 44;
+    var W = padL + padR + colW * n;
+    var H = 200;
+    var plotTop = padT, plotBottom = H - padB, plotH = plotBottom - plotTop;
+    var bw = Math.min(26, Math.max(14, Math.round(colW * 0.46)));
+    var fs = n <= 6 ? 9.8 : (n <= 12 ? 9 : 8.2);
+    var manyCls = n > 12 ? ' ct-chart-xl' : (n > 6 ? ' ct-chart-many' : '');
+    var grpAttr = esc(groupId || '');
+    var rpAttr = esc((report && report.id) || '');
+    var pts = rows.map(function (r, i) {
+      var cx = padL + colW * (i + 0.5);
+      var ratio = maxAmt > 0 ? Math.max(0, r.amount) / maxAmt : 0;
+      var y = r.amount > 0 ? plotBottom - Math.max(3, ratio * plotH) : plotBottom;
+      return { r: r, i: i, cx: cx, y: y, isCur: r.mk === ui.month, isZero: r.amount <= 0 };
+    });
+    var lineD = pts.map(function (p, i) { return (i ? 'L' : 'M') + p.cx.toFixed(1) + ' ' + p.y.toFixed(1); }).join(' ');
+    var h = '<div class="row small muted ct-chart-cap"><span>월별 지출 추이 그래프</span><span class="ct-chart-hint">· 막대를 탭하면 월별 상세</span></div>';
+    var scroll = n > 6;
+    h += scroll ? '<div class="ct-chart-scroll"><div class="ct-chart-inner" style="width:' + W + 'px">' : '<div class="ct-chart-wrap">';
+    h += '<svg class="ct-chart-svg ct-chart' + manyCls + '" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="' + esc('월별 지출 추이 막대·선 그래프 (' + n + '개월)') + '">';
+    // 이번 달 · 선택한 달 세로 강조 배경
+    pts.forEach(function (p) {
+      if (p.isCur) h += '<rect class="ct-chart-cur-col" x="' + (p.cx - colW / 2 + 2).toFixed(1) + '" y="6" width="' + (colW - 4).toFixed(1) + '" height="' + (plotBottom - 4) + '" rx="10"/>';
+    });
+    pts.forEach(function (p) {
+      if (selMk && p.r.mk === selMk) h += '<rect class="ct-chart-sel-col" x="' + (p.cx - colW / 2 + 2).toFixed(1) + '" y="6" width="' + (colW - 4).toFixed(1) + '" height="' + (plotBottom - 4) + '" rx="10"/>';
+    });
+    // 기준선·보조선
+    h += '<line class="ct-chart-grid dash" x1="' + padL + '" y1="' + plotTop + '" x2="' + (W - padR) + '" y2="' + plotTop + '"/>';
+    h += '<line class="ct-chart-grid dash" x1="' + padL + '" y1="' + (plotTop + plotH / 2).toFixed(1) + '" x2="' + (W - padR) + '" y2="' + (plotTop + plotH / 2).toFixed(1) + '"/>';
+    h += '<line class="ct-chart-grid" x1="' + padL + '" y1="' + plotBottom + '" x2="' + (W - padR) + '" y2="' + plotBottom + '"/>';
+    if (pts.length > 1) h += '<path class="ct-chart-line" d="' + lineD + '"/>';
+    pts.forEach(function (p) {
+      var r = p.r, isZero = p.isZero, sel = !!selMk && r.mk === selMk;
+      var cls = 'ct-chart-col' + (p.isCur ? ' cur' : '') + (sel ? ' sel' : '') + (isZero ? ' zero' : '');
+      var dFull = catTrendDelta(rows, p.i);
+      var dShort = catTrendDeltaShort(rows, p.i);
+      var attrs = ' class="' + cls + '" data-month="' + esc(r.mk) + '" data-amount="' + r.amount + '" data-count="' + r.count + '"';
+      if (!isZero) attrs += ' data-action="cat-trend-drill" data-group="' + grpAttr + '" data-report="' + rpAttr + '" aria-expanded="' + (sel ? 'true' : 'false') + '" aria-label="' + esc(catTrendMonthTitle(r.mk) + ' ' + fmtWon(r.amount) + (dFull ? ' · 전월 대비 ' + dFull.text : '') + ' 자세히 보기') + '"';
+      h += '<g' + attrs + '>';
+      if (!isZero) h += '<rect class="ct-chart-hit" x="' + (p.cx - colW / 2).toFixed(1) + '" y="0" width="' + colW + '" height="' + H + '" fill="transparent"/>';
+      if (!isZero) {
+        var bh = plotBottom - p.y;
+        h += '<rect class="ct-chart-bar" x="' + (p.cx - bw / 2).toFixed(1) + '" y="' + p.y.toFixed(1) + '" width="' + bw + '" height="' + bh.toFixed(1) + '" rx="6"/>';
+      }
+      if (isZero) h += '<circle class="ct-chart-point zero" cx="' + p.cx.toFixed(1) + '" cy="' + plotBottom + '" r="2.4"/>';
+      else h += '<circle class="ct-chart-point' + (p.isCur ? ' cur' : '') + '" cx="' + p.cx.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (p.isCur ? 4.2 : 3.4) + '"/>';
+      if (!isZero) {
+        var lbl = fmtShort(r.amount);
+        var pw = Math.max(24, Math.ceil(catTrendChartTextWidth(lbl, fs) + 10));
+        var px = Math.min(W - pw / 2 - 1, Math.max(pw / 2 + 1, p.cx));
+        var py = Math.max(2, p.y - 24);
+        h += '<rect class="ct-chart-pill" x="' + (px - pw / 2).toFixed(1) + '" y="' + py.toFixed(1) + '" width="' + pw.toFixed(1) + '" height="17" rx="8.5"/>';
+        h += '<text class="ct-chart-val" x="' + px.toFixed(1) + '" y="' + (py + 12).toFixed(1) + '" text-anchor="middle">' + esc(lbl) + '</text>';
+      }
+      h += '<text class="ct-chart-lbl' + (p.isCur ? ' cur' : '') + '" x="' + p.cx.toFixed(1) + '" y="' + (plotBottom + 17) + '" text-anchor="middle">' + Number(r.mk.slice(5, 7)) + '월</text>';
+      if (dShort) h += '<text class="ct-chart-delta ' + dShort.dir + '" x="' + p.cx.toFixed(1) + '" y="' + (plotBottom + 30) + '" text-anchor="middle">' + esc(dShort.text) + '</text>';
+      h += '</g>';
+    });
+    h += '</svg></div>' + (scroll ? '</div>' : '');
+    return h;
+  }
   function categoryTrendBody(list, report, groupId) {
     var period = (report && report.period) || 'month';
     var built = catTrendMonthRows(report);
@@ -4007,9 +4095,6 @@
     var totalCount = rows.reduce(function (s, r) { return s + r.count; }, 0);
     var activeMonths = rows.filter(function (r) { return r.amount > 0; }).length;
     var avg = activeMonths ? Math.round(total / activeMonths) : 0;
-    var maxAmt = Math.max.apply(null, rows.map(function (r) { return r.amount; }).concat([1]));
-    var grpAttr = esc(groupId || '');
-    var rpAttr = esc((report && report.id) || '');
     var drill = ui.catTrendDrill;
     var drillMk = (drill && drill.groupId === groupId && drill.reportId === (report && report.id)) ? drill.month : '';
     var h = '<div class="row small muted mb8 ct-meta"><span>' + esc(metaTxt) + '</span></div>';
@@ -4017,28 +4102,8 @@
       '<div class="crt-main"><span class="crt-l">기간 합계</span><span class="crt-v">' + fmtWon(total) + '</span></div>' +
       '<span class="crt-s">' + totalCount + '건 · 월평균 ' + fmtWon(avg) + '</span>' +
     '</div>';
-    h += '<div class="ct-list">';
-    rows.forEach(function (r, idx) {
-      var isCur = r.mk === ui.month;
-      var isZero = r.amount <= 0;
-      var delta = catTrendDelta(rows, idx);
-      var dHtml = delta ? '<span class="ct-delta ' + delta.dir + '">' + esc(delta.text) + '</span>' : '';
-      var inner = '<span class="ct-top">' +
-          '<span class="ct-m">' + Number(r.mk.slice(5, 7)) + '월' + (isCur ? ' <span class="ct-cur">이번 달</span>' : '') + '</span>' +
-          '<span class="ct-cnt">' + (isZero ? '지출 없음' : r.count + '건') + '</span>' +
-          dHtml +
-          '<b class="ct-amt">' + (isZero ? '—' : fmtWon(r.amount)) + '</b>' +
-        '</span>' +
-        '<span class="bar-track ct-track">' + (isZero ? '' : '<span class="bar-fill ct-fill" style="width:' + (r.amount / maxAmt * 100).toFixed(1) + '%;background:' + (isCur ? '#059669' : '#0f766e') + '"></span>') + '</span>';
-      if (isZero) {
-        h += '<div class="ct-row zero' + (isCur ? ' cur' : '') + '" data-month="' + r.mk + '" data-amount="0" data-count="0">' + inner + '</div>';
-      } else {
-        var sel = drillMk === r.mk;
-        h += '<button type="button" class="ct-row' + (isCur ? ' cur' : '') + (sel ? ' sel' : '') + '" data-action="cat-trend-drill" data-group="' + grpAttr + '" data-report="' + rpAttr + '" data-month="' + r.mk + '" data-amount="' + r.amount + '" data-count="' + r.count + '" aria-expanded="' + (sel ? 'true' : 'false') + '" aria-label="' + esc(catTrendMonthTitle(r.mk) + ' ' + fmtWon(r.amount) + ' 자세히 보기') + '">' + inner + '</button>';
-        if (sel) h += categoryTrendDrillHtml(report, groupId, r.mk);
-      }
-    });
-    h += '</div>';
+    h += catTrendChartHtml(rows, report, groupId, drillMk);
+    if (drillMk) h += categoryTrendDrillHtml(report, groupId, drillMk);
     return h;
   }
 
@@ -4673,6 +4738,19 @@
     renderBottomNav();
     renderSummary();
     renderView();
+    if (ui.view === 'tags') {
+      // 가로 스크롤 차트(12개월·전체 등)는 처음엔 최근 달(오른쪽 끝)이 보이게, 이후엔 저장한 위치를 유지
+      try {
+        var ctScs = document.querySelectorAll('.ct-chart-scroll');
+        for (var cti = 0; cti < ctScs.length; cti++) {
+          var cts = ctScs[cti];
+          var ctb = cts.closest ? cts.closest('.tag-report-block') : null;
+          var ctr = ctb ? ctb.dataset.reportId : '';
+          if (ui.ctChartScroll && typeof ui.ctChartScroll[ctr] === 'number') cts.scrollLeft = ui.ctChartScroll[ctr];
+          else cts.scrollLeft = cts.scrollWidth;
+        }
+      } catch (e) { /* ignore */ }
+    }
     document.title = (store.settings.householdName || '우리 가계부') + ' · ' + (bookById(ui.bookId) ? bookById(ui.bookId).name : '');
   }
 
@@ -7972,9 +8050,24 @@
       case 'cat-trend-drill': {
         var ctdGroup = el.dataset.group || '', ctdReport = el.dataset.report || '', ctdMonth = el.dataset.month || '';
         var curCtd = ui.catTrendDrill;
-        if (curCtd && curCtd.groupId === ctdGroup && curCtd.reportId === ctdReport && curCtd.month === ctdMonth) ui.catTrendDrill = null;
-        else ui.catTrendDrill = { groupId: ctdGroup, reportId: ctdReport, month: ctdMonth };
+        var fromChart = !!(el.classList && el.classList.contains('ct-chart-col'));
+        if (fromChart && el.closest) {
+          var ctSc = el.closest('.ct-chart-scroll');
+          if (ctSc) { ui.ctChartScroll = ui.ctChartScroll || {}; ui.ctChartScroll[ctdReport] = ctSc.scrollLeft; }
+        }
+        var openingCtd = !(curCtd && curCtd.groupId === ctdGroup && curCtd.reportId === ctdReport && curCtd.month === ctdMonth);
+        if (openingCtd) ui.catTrendDrill = { groupId: ctdGroup, reportId: ctdReport, month: ctdMonth };
+        else ui.catTrendDrill = null;
         renderApp();
+        if (fromChart && openingCtd) {
+          setTimeout(function () {
+            var dpanel = document.getElementById('catTrendDrillPanel');
+            if (dpanel && dpanel.scrollIntoView) {
+              try { dpanel.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+              catch (e) { try { dpanel.scrollIntoView(); } catch (e2) { /* ignore */ } }
+            }
+          }, 40);
+        }
         break;
       }
       case 'cat-trend-drill-close': ui.catTrendDrill = null; renderApp(); break;

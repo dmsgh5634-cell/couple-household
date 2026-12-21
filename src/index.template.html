@@ -839,6 +839,42 @@ ul{margin:0;padding:0}
 .ctd-cat-track .bar-fill{display:block;height:100%;border-radius:999px}
 .ctd-tx-list{display:flex;flex-direction:column;min-width:0;overflow-x:hidden;background:#fff;border:1px solid var(--line);border-radius:9px;padding:0 6px}
 .ctd-tx-list .tx-item{padding-left:2px;padding-right:2px}
+/* 분류별 추이 — 월별 SVG 막대·추세선·포인트 그래프 */
+.ct-chart-cap{flex-wrap:wrap;row-gap:1px;margin:0 0 4px;min-width:0}
+.ct-chart-hint{font-weight:700;color:var(--muted)}
+.ct-chart-wrap{min-width:0;margin-bottom:8px;padding:2px 2px 0;border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
+.ct-chart-scroll{min-width:0;margin-bottom:8px;padding:2px 0 0;border:1px solid var(--line);border-radius:12px;background:#fff;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
+.ct-chart-inner{margin:0 auto}
+.ct-chart-svg{display:block;width:100%;height:auto;max-height:260px}
+.ct-chart-svg text{font-family:var(--font)}
+.ct-chart-cur-col{fill:#eefaf6}
+.ct-chart-sel-col{fill:#d1fae5;opacity:.72}
+.ct-chart-grid{stroke:#e7e2d7;stroke-width:1}
+.ct-chart-grid.dash{stroke:#efebe1;stroke-dasharray:2 3}
+.ct-chart-bar{fill:#8fd0c4}
+.ct-chart-col.cur .ct-chart-bar{fill:#35a78f}
+.ct-chart-col.sel .ct-chart-bar{fill:#0f766e}
+.ct-chart-line{fill:none;stroke:#0f766e;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.ct-chart-point{fill:#0f766e;stroke:#fff;stroke-width:1.4}
+.ct-chart-point.cur{fill:#059669}
+.ct-chart-point.zero{fill:#fff;stroke:#cfc8b8;stroke-width:1.2}
+.ct-chart-col.sel .ct-chart-point{fill:#065f46}
+.ct-chart-pill{fill:#fff;stroke:#bfe0db;stroke-width:1}
+.ct-chart-col.sel .ct-chart-pill{stroke:var(--accent)}
+.ct-chart-val{font-size:9.8px;font-weight:800;fill:var(--accent-ink)}
+.ct-chart-many .ct-chart-val{font-size:9px}
+.ct-chart-xl .ct-chart-val{font-size:8.2px}
+.ct-chart-lbl{font-size:10px;fill:var(--ink-2);font-weight:700}
+.ct-chart-lbl.cur{fill:var(--accent-ink);font-weight:800}
+.ct-chart-col.zero .ct-chart-lbl{fill:var(--muted)}
+.ct-chart-delta{font-size:8.2px;font-weight:800;font-variant-numeric:tabular-nums}
+.ct-chart-delta.up{fill:var(--expense)}
+.ct-chart-delta.down{fill:var(--accent-ink)}
+.ct-chart-delta.flat{fill:var(--muted)}
+.ct-chart-hit{pointer-events:all}
+.ct-chart-col:not(.zero){cursor:pointer}
+.ct-chart-col:not(.zero):hover .ct-chart-bar{fill:#5fc4b4}
+.ct-chart-col.sel:hover .ct-chart-bar{fill:#0f766e}
 
 /* ============================== 더보기 폴더형 메뉴 ============================== */
 .settings-menu-card{padding:8px 6px}

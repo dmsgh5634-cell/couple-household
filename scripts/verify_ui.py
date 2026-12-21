@@ -5877,7 +5877,7 @@ def _cattrend_expected(page, period="6m", category_group="", category_id="", rep
 
 
 def _cattrend_block_info(page, report_id=None):
-    """분류별 추이 리포트 블록 DOM 정보(월별 행·막대·금액·건수·레이아웃 측정값)를 읽는다."""
+    """분류별 추이 리포트 블록 DOM 정보(그래프 단독 여부·요약·드릴 패널·레이아웃 측정값)를 읽는다."""
     return page.evaluate("""(rid) => {
       const blk = rid ? document.querySelector('.tag-report-block[data-report-id="' + rid + '"]') : document.querySelector('.tag-report-block[data-metric="category_trend"]');
       if (!blk) return null;
@@ -5885,73 +5885,226 @@ def _cattrend_block_info(page, report_id=None):
       const num = txt => Number(String(txt || '').replace(/[^0-9]/g, '') || 0);
       const nl = txt => String(txt || '').split(String.fromCharCode(10)).join(' | ');
       const rect = e => { if (!e) return null; const r = e.getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height, l: r.left, r: r.right, t: r.top, b: r.bottom}; };
-      const rows = Array.from(blk.querySelectorAll('.ct-row')).map(row => {
-        const fill = row.querySelector('.bar-fill');
-        const track = row.querySelector('.bar-track');
-        const top = row.querySelector('.ct-top');
-        const amt = row.querySelector('.ct-amt');
-        const kids = top ? Array.from(top.children).map(c => ({ cls: c.className, text: c.textContent.trim(), rect: rect(c) })) : [];
-        return {
-          cls: row.className, tag: row.tagName, action: row.dataset.action || '', month: row.dataset.month || '',
-          amount: Number(row.dataset.amount || 0), count: Number(row.dataset.count || 0), text: nl(row.innerText),
-          amtTxt: amt ? amt.textContent.trim() : '', amtNum: num(amt ? amt.textContent : ''),
-          cntTxt: (row.querySelector('.ct-cnt') || {}).textContent || '',
-          deltaTxt: (row.querySelector('.ct-delta') || {}).textContent || '',
-          fill: fill ? rect(fill) : null, track: track ? rect(track) : null, fillStyle: fill ? fill.style.width : '',
-          rowSW: row.scrollWidth, rowCW: row.clientWidth, rowRect: rect(row), amtRect: rect(amt), topRect: rect(top), kids
-        };
-      });
+      const allBarTracks = Array.from(blk.querySelectorAll('.bar-track'));
+      const monthBarTracks = allBarTracks.filter(e => !e.closest('#catTrendDrillPanel'));
+      const d = blk.querySelector('#catTrendDrillPanel');
+      let drill = null;
+      if (d) {
+        const rr = rect(d), br = rect(blk);
+        drill = { month: d.dataset.month || '', cats: d.querySelectorAll('.ctd-cat').length, tx: d.querySelectorAll('.tx-item').length,
+                  txt: nl(d.innerText), rect: rr,
+                  inside: rr.l >= br.l - 0.5 && rr.r <= br.r + 0.5 && rr.t >= br.t - 0.5 && rr.b <= br.b + 0.5 };
+      }
       return {
         metric: blk.dataset.metric, group: blk.dataset.categoryGroup || '', catId: blk.dataset.categoryId || '',
         headTxt: nl(blk.querySelector('.tag-report-head').innerText),
         summaryV: num((q('.ct-summary .crt-v') || {}).textContent), summaryS: (q('.ct-summary .crt-s') || {}).textContent || '',
         metaTxt: nl((q('.ct-meta') || {}).innerText),
-        rows, blockRect: rect(blk), blockSW: blk.scrollWidth, blockCW: blk.clientWidth,
+        blockRect: rect(blk), blockSW: blk.scrollWidth, blockCW: blk.clientWidth,
         docOverflow: Math.round(document.documentElement.scrollWidth - window.innerWidth),
         badgeFilter: (q('.ct-filter-badge') || {}).textContent || '',
-        barCount: blk.querySelectorAll('.ct-fill').length, deltaCount: blk.querySelectorAll('.ct-delta').length
+        ctListCount: blk.querySelectorAll('.ct-list').length, ctRowCount: blk.querySelectorAll('.ct-row').length,
+        ctTrackCount: blk.querySelectorAll('.ct-track').length, ctFillCount: blk.querySelectorAll('.ct-fill').length,
+        monthBarTracks: monthBarTracks.length, chartCount: blk.querySelectorAll('svg.ct-chart').length,
+        drillCount: document.querySelectorAll('#catTrendDrillPanel').length, drill: drill
       };
     }""", report_id)
 
 
 def _cattrend_layout_ok(info):
-    """월별 행·금액·증감·막대가 카드 경계 안에서 겹침·넘침 없이 배치됐는지 검사."""
+    """블록/문서 가로 넘침 0 · 기존 월별 행 목록(.ct-row/.ct-list/.ct-track/.ct-fill/.bar-track) 제거 · 그래프 1개 · 드릴 패널 카드 안 안착."""
     if not info or info["docOverflow"] > 0:
         return False
     br = info.get("blockRect")
     if not br or info.get("blockSW", 0) > info.get("blockCW", 0) + 1:
         return False
-    for r in info["rows"]:
-        rr, ar = r["rowRect"], r["amtRect"]
-        if r["rowSW"] > r["rowCW"] + 1:
-            return False
-        if rr["l"] < br["l"] - 0.5 or rr["r"] > br["r"] + 0.5 or rr["t"] < br["t"] - 0.5 or rr["b"] > br["b"] + 0.5:
-            return False
-        if ar and (ar["r"] > rr["r"] + 0.5 or ar["l"] < rr["l"] - 0.5 or ar["t"] < rr["t"] - 0.5 or ar["b"] > rr["b"] + 0.5):
-            return False
-        for k in r["kids"]:
-            kr = k["rect"]
-            if kr["l"] < rr["l"] - 0.5 or kr["r"] > rr["r"] + 0.5 or kr["t"] < rr["t"] - 0.5 or kr["b"] > rr["b"] + 0.5:
-                return False
-        ks = [k for k in r["kids"] if k["text"]]
-        for i in range(len(ks)):
-            for j in range(i + 1, len(ks)):
-                a, b = ks[i]["rect"], ks[j]["rect"]
-                if min(a["b"], b["b"]) - max(a["t"], b["t"]) > 2 and min(a["r"], b["r"]) - max(a["l"], b["l"]) > 0.5:
-                    return False
-        if r["fill"] and r["track"]:
-            fr, tr = r["fill"], r["track"]
-            if fr["w"] <= 0 or fr["h"] <= 0 or fr["w"] > tr["w"] + 0.5 or fr["l"] < tr["l"] - 0.5 or fr["r"] > tr["r"] + 0.5:
-                return False
+    if (info.get("ctListCount", 0) or info.get("ctRowCount", 0) or info.get("ctTrackCount", 0)
+            or info.get("ctFillCount", 0) or info.get("monthBarTracks", 0)):
+        return False
+    if info.get("chartCount", 0) != 1:
+        return False
+    dr = info.get("drill")
+    if dr and (not dr.get("inside") or dr["rect"]["l"] < br["l"] - 0.5 or dr["rect"]["r"] > br["r"] + 0.5):
+        return False
     return True
 
 
-def _cattrend_rows_match(info, exp):
-    if not info or len(info["rows"]) != len(exp["rows"]):
+def _fmt_short_py(n):
+    a = abs(int(round(n or 0)))
+    sign = "-" if n < 0 else ""
+
+    def trim(s):
+        return s[:-2] if s.endswith(".0") else s
+
+    if a >= 100000000:
+        return sign + trim(f"{a / 100000000:.1f}") + "억"
+    if a >= 10000:
+        return sign + trim(f"{a / 10000:.1f}") + "만"
+    if a >= 1000:
+        return sign + trim(f"{a / 1000:.1f}") + "천"
+    return sign + f"{a:,}"
+
+
+def _cattrend_delta_short_py(rows, idx):
+    """카테고리 추이 그래프의 compact 전월 대비 라벨(방향, 텍스트) — JS catTrendDeltaShort 와 동일 규칙."""
+    if idx <= 0:
+        return ("", "")
+    cur = rows[idx]["amount"]
+    prev = rows[idx - 1]["amount"]
+    if prev == 0 and cur == 0:
+        return ("", "")
+    if prev == 0:
+        return ("up", "▲신규")
+    if cur == 0:
+        return ("down", "▼100%")
+    diff = cur - prev
+    if diff == 0:
+        return ("flat", "0%")
+    pct = int(abs(diff) / prev * 100 + 0.5)
+    if pct == 0:
+        return ("up" if diff > 0 else "down", ("▲" if diff > 0 else "▼") + _fmt_short_py(abs(diff)))
+    return ("up" if diff > 0 else "down", ("▲" if diff > 0 else "▼") + str(pct) + "%")
+
+
+def _cattrend_chart_info(page, report_id=None):
+    """분류별 추이 카드의 SVG 그래프(svg.ct-chart) — 월별 막대·선·포인트·금액/월/전월 대비 라벨·레이아웃 측정값."""
+    return page.evaluate("""(rid) => {
+      const blk = rid ? document.querySelector('.tag-report-block[data-report-id="' + rid + '"]') : document.querySelector('.tag-report-block[data-metric="category_trend"]');
+      if (!blk) return null;
+      const svg = blk.querySelector('svg.ct-chart');
+      const rect = e => { if (!e) return null; const r = e.getBoundingClientRect(); return {l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height}; };
+      const sc = blk.querySelector('.ct-chart-scroll');
+      const wrap = blk.querySelector('.ct-chart-wrap');
+      const base = { docOverflow: Math.round(document.documentElement.scrollWidth - window.innerWidth), blockSW: blk.scrollWidth, blockCW: blk.clientWidth, blockRect: rect(blk) };
+      if (!svg) return Object.assign({ present: false }, base);
+      const cols = Array.from(svg.querySelectorAll('.ct-chart-col')).map(g => {
+        const bar = g.querySelector('.ct-chart-bar');
+        const pt = g.querySelector('.ct-chart-point');
+        const pill = g.querySelector('.ct-chart-pill');
+        const val = g.querySelector('.ct-chart-val');
+        const lbl = g.querySelector('.ct-chart-lbl');
+        const dl = g.querySelector('.ct-chart-delta');
+        return {
+          month: g.dataset.month || '', amount: Number(g.dataset.amount || 0), count: Number(g.dataset.count || 0),
+          action: g.getAttribute('data-action') || '', group: g.dataset.group || '', report: g.dataset.report || '',
+          ariaExpanded: g.getAttribute('aria-expanded'), ariaLabel: g.getAttribute('aria-label') || '',
+          cls: g.getAttribute('class') || '', cur: g.classList.contains('cur'), sel: g.classList.contains('sel'), zero: g.classList.contains('zero'),
+          bar: rect(bar), barY: bar ? Number(bar.getAttribute('y')) : null, barH: bar ? Number(bar.getAttribute('height')) : null,
+          barW: bar ? Number(bar.getAttribute('width')) : null,
+          point: rect(pt), pointR: pt ? Number(pt.getAttribute('r')) : null,
+          pill: rect(pill), valTxt: val ? val.textContent.trim() : '', valRect: rect(val),
+          lblTxt: lbl ? lbl.textContent.trim() : '', lblRect: rect(lbl),
+          deltaTxt: dl ? dl.textContent.trim() : '', deltaRect: rect(dl), deltaCls: dl ? (dl.getAttribute('class') || '') : ''
+        };
+      });
+      const line = svg.querySelector('path.ct-chart-line');
+      return Object.assign({}, base, {
+        present: true, cls: svg.getAttribute('class') || '', vb: svg.getAttribute('viewBox') || '',
+        svg: rect(svg), scroll: sc ? { sw: sc.scrollWidth, cw: sc.clientWidth, sl: sc.scrollLeft } : null, wrap: rect(wrap),
+        cols, line: !!line, lineD: line ? (line.getAttribute('d') || '') : '',
+        hits: svg.querySelectorAll('.ct-chart-hit').length, cap: (blk.querySelector('.ct-chart-cap') || {}).innerText || ''
+      });
+    }""", report_id)
+
+
+def _cattrend_chart_data_ok(info, exp):
+    """그래프 월별 막대·추세선·포인트·금액/월/전월 대비 라벨이 월별 집계 기대값과 일치하는지 검사."""
+    if not info or not info.get("present"):
         return False
-    if [r["month"] for r in info["rows"]] != exp["months"]:
+    cols = info["cols"]
+    if len(cols) != len(exp["rows"]) or [c["month"] for c in cols] != exp["months"]:
         return False
-    return all(r["amount"] == e["amount"] and r["count"] == e["count"] for r, e in zip(info["rows"], exp["rows"]))
+    if not all(c["amount"] == e["amount"] and c["count"] == e["count"] for c, e in zip(cols, exp["rows"])):
+        return False
+    pos = [c for c in cols if c["amount"] > 0]
+    zero = [c for c in cols if c["amount"] <= 0]
+    if len(cols) > 1 and (not info["line"] or not info["lineD"].strip()):
+        return False
+    if any(c["zero"] or c["action"] != "cat-trend-drill" or not c["group"] or not c["report"] or not c["ariaLabel"] for c in pos):
+        return False
+    if any((not c["zero"]) or c["action"] or c["bar"] is not None or c["pill"] is not None or c["point"] is None for c in zero):
+        return False
+    for i, c in enumerate(cols):
+        if c["lblTxt"] != str(int(c["month"][5:7])) + "월" or not c["lblRect"] or c["lblRect"]["w"] <= 0:
+            return False
+        if c["point"] is None or not c["point"]["w"] > 0:
+            return False
+        exp_dir, exp_txt = _cattrend_delta_short_py(exp["rows"], i)
+        if c["deltaTxt"] != exp_txt:
+            return False
+        if exp_txt:
+            if not c["deltaRect"] or c["deltaRect"]["w"] <= 0 or exp_dir not in c["deltaCls"].split():
+                return False
+        elif c["deltaRect"] is not None:
+            return False
+    for c in pos:
+        if not c["bar"] or c["bar"]["w"] <= 0 or c["bar"]["h"] <= 0 or c["barH"] is None or c["barW"] is None:
+            return False
+        if not c["pill"] or not c["valRect"] or c["valTxt"] != _fmt_short_py(c["amount"]):
+            return False
+    if pos:
+        max_amt = max(c["amount"] for c in pos) or 1
+        max_h = max(c["barH"] for c in pos) or 1
+        for c in pos:
+            if abs((c["barY"] + c["barH"]) - (pos[0]["barY"] + pos[0]["barH"])) > 0.6:
+                return False
+            ratio_h = c["barH"] / max_h
+            ratio_a = c["amount"] / max_amt
+            if c["barH"] > 3.5 and max_h > 3.5 and abs(ratio_h - ratio_a) > 0.04:
+                return False
+            if c["barH"] < 3 - 0.01:
+                return False
+    cur_base = exp.get("base")
+    if cur_base in exp["months"]:
+        cur_cols = [c for c in cols if c["cur"]]
+        if len(cur_cols) != 1 or cur_cols[0]["month"] != cur_base:
+            return False
+    return True
+
+
+def _cattrend_chart_layout_ok(info):
+    """그래프 라벨·금액표·전월 대비·막대·점 겹침 0 · SVG/카드/문서 가로 넘침 0 · 가로 스크롤은 카드 안 컨테이너만."""
+    if not info or not info.get("present"):
+        return False
+    if info.get("docOverflow", 0) > 0 or info.get("blockSW", 0) > info.get("blockCW", 0) + 1:
+        return False
+    sr = info.get("svg")
+    if not sr or sr["w"] <= 0 or sr["h"] <= 0:
+        return False
+    cols = info["cols"]
+    tol = 1.5
+    boxes = []
+    for c in cols:
+        for key in ("bar", "point", "pill", "valRect", "lblRect", "deltaRect"):
+            b = c.get(key)
+            if not b:
+                continue
+            if b["l"] < sr["l"] - tol or b["r"] > sr["r"] + tol or b["t"] < sr["t"] - tol or b["b"] > sr["b"] + tol:
+                return False
+        if c["pill"] and c["valRect"]:
+            pr, vr = c["pill"], c["valRect"]
+            if vr["l"] < pr["l"] - 1 or vr["r"] > pr["r"] + 1 or vr["t"] < pr["t"] - 1 or vr["b"] > pr["b"] + 1:
+                return False
+        for key in ("pill", "lblRect", "deltaRect"):
+            b = c.get(key)
+            if b:
+                boxes.append((c["month"], key, b))
+    for i in range(len(boxes)):
+        m1, k1, a = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            m2, k2, b = boxes[j]
+            if min(a["b"], b["b"]) - max(a["t"], b["t"]) > 0.5 and min(a["r"], b["r"]) - max(a["l"], b["l"]) > 0.5:
+                return False
+    if info.get("scroll"):
+        sc = info["scroll"]
+        if sc["sw"] < sc["cw"] - 1 or sc["sl"] < 0:
+            return False
+    else:
+        wr = info.get("wrap")
+        br = info.get("blockRect")
+        if wr and br and (wr["l"] < br["l"] - 1 or wr["r"] > br["r"] + 1):
+            return False
+    return True
 
 
 def _cattrend_extra_report(page, rid=None, metric="category_trend"):
@@ -5996,7 +6149,7 @@ def _cattrend_ensure_tab(page):
 
 
 def run_cattrend(browser, name, width, height):
-    """보고서 → 분류별 → 분류별 추이(category_trend) 추가·필터·기간·드릴·레이아웃 검증 (데모 모드)."""
+    """보고서 → 분류별 → 분류별 추이(category_trend) — 그래프 단독 표시·기간·필터·드릴·레이아웃 검증 (데모 모드)."""
     r = Runner(f"cattrend-{name}: ")
     ctx = browser.new_context(viewport={"width": width, "height": height})
     page = ctx.new_page()
@@ -6026,7 +6179,7 @@ def run_cattrend(browser, name, width, height):
 
     # --- A) 전체 분류 · 최근 6개월로 저장 ---
     _cattrend_modal_save(page, name="분류별 추이", metric="category_trend", period="6m", cat="", tags="", exclude=False)
-    cur_tab = page.evaluate("() => (document.querySelector('.report-tabbar [data-action=\"tag-report-tab\"].active') || {}).dataset?.tab || ''")
+    cur_tab = page.evaluate("""() => (document.querySelector('.report-tabbar [data-action="tag-report-tab"].active') || {}).dataset?.tab || ''""")
     blocks = page.eval_on_selector_all('.tag-report-block', "els => els.map(e => [e.dataset.metric, e.dataset.reportId])")
     rid = next((bid for m, bid in blocks if m == "category_trend"), "")
     r.check("2) 저장 즉시 분류별 탭 자동 전환 + 분류별 추이 카드 표시(분류별 1 + 분류별 추이 1)",
@@ -6038,42 +6191,61 @@ def run_cattrend(browser, name, width, height):
             and bool(saved["store"]) and saved["store"]["metric"] == "category_trend", str(saved)[:260])
     info = _cattrend_block_info(page, rid)
     exp6 = _cattrend_expected(page, "6m")
-    r.check("4) 최근 6개월 월별 행 — 월 키·금액·건수가 데모 데이터 기대값과 일치 · 기간 합계/건수 표시",
-            bool(info) and _cattrend_rows_match(info, exp6) and info["summaryV"] == exp6["total"] and exp6["total"] > 0
+    ch6 = _cattrend_chart_info(page, rid)
+    r.check("4) 최근 6개월 분류별 추이 그래프 — 월별 막대·추세선·포인트·월 라벨·금액 요약 라벨·전월 대비(▲신규/0%/▼%)가 기대값과 일치 · 기간 합계/건수 표시",
+            bool(info) and _cattrend_chart_data_ok(ch6, exp6) and info["summaryV"] == exp6["total"] and exp6["total"] > 0
             and (str(exp6["totalCount"]) + "건") in info["summaryS"] and "분류별 추이" in info["headTxt"] and "최근 6개월" in info["headTxt"],
-            f"dom={info['summaryV'] if info else None}/{info['summaryS'] if info else None} exp={exp6['total']}/{exp6['totalCount']} rows={len(info['rows']) if info else 0}")
-    pos6 = [x for x in info["rows"] if x["amount"] > 0]
-    max6 = max([x["amount"] for x in info["rows"]] + [1])
-    bars_ok = all(x["fill"] and x["fill"]["w"] > 0 and x["track"] and x["track"]["w"] > 0
-                  and abs(x["fill"]["w"] / x["track"]["w"] - x["amount"] / max6) <= 0.01 for x in pos6)
-    zero_ok = all(x["fill"] is None for x in info["rows"] if x["amount"] <= 0)
-    r.check("5) 월별 가로 막대(.bar-track/.bar-fill) — 지출 있는 달은 .bar-fill 폭 > 0 · 최대 금액 비례 · 지출 없는 달은 막대 없음",
-            len(pos6) >= 2 and bars_ok and zero_ok and info["barCount"] == len(pos6), str([(x["month"], x["amount"], x["fill"]["w"] if x["fill"] else None) for x in info["rows"]]))
-    r.check("6) 월별 행 — 금액(원)·건수(N건)·전월 대비 증감(▲/▼/0%) 표시 · 전월 대비 증감 요소 존재",
-            all(x["amtTxt"].endswith("원") and x["amtNum"] == x["amount"] and x["cntTxt"].strip().endswith("건") for x in pos6)
-            and any(x["deltaTxt"].strip() for x in info["rows"]) and info["deltaCount"] >= 1
-            and any(("▲" in x["deltaTxt"] or "▼" in x["deltaTxt"] or "0%" in x["deltaTxt"]) for x in info["rows"]),
-            str([x["text"] for x in info["rows"]][:3]))
-    r.check("7) 분류별 추이 카드 레이아웃 — 행·금액·증감 겹침 0 · 카드/문서 가로 넘침 0", _cattrend_layout_ok(info), str(info["docOverflow"] if info else None))
+            f"dom={info['summaryV'] if info else None}/{info['summaryS'] if info else None} exp={exp6['total']}/{exp6['totalCount']} cols={len(ch6['cols']) if ch6 else 0} vals={[c['valTxt'] for c in ch6['cols']] if ch6 else None} deltas={[c['deltaTxt'] for c in ch6['cols']] if ch6 else None}")
+    pos6 = [c for c in ch6["cols"] if c["amount"] > 0] if ch6 else []
+    zero6 = [c for c in ch6["cols"] if c["amount"] <= 0] if ch6 else []
+    r.check("5) 그래프 단독 표시 — 기존 월별 가로 막대 목록(.ct-row/.ct-list/.ct-track/.ct-fill/.bar-track) 0개 · 그래프 1개 · 지출 있는 달 3개 막대/점 · 지출 없는 달은 막대 없이 기준선 점만",
+            bool(info) and info["ctRowCount"] == 0 and info["ctListCount"] == 0 and info["ctTrackCount"] == 0 and info["ctFillCount"] == 0
+            and info["monthBarTracks"] == 0 and info["chartCount"] == 1
+            and len(ch6["cols"]) == 6 and len(pos6) == 3 and len(zero6) == 3
+            and all(c["bar"] and c["bar"]["w"] > 0 and c["bar"]["h"] > 0 for c in pos6)
+            and all(c["bar"] is None and c["pill"] is None and c["point"] for c in zero6),
+            f"rows={info['ctRowCount'] if info else None} tracks={info['monthBarTracks'] if info else None} pos={len(pos6)} zero={len(zero6)}")
+    r.check("6) 그래프 라벨·전월 대비 — 월 라벨(7~12월)·금액 요약 라벨·전월 대비(▲신규·▼%) 표시 · 이번 달 강조 · 탭 안내",
+            bool(ch6) and ch6["present"] and all(c["lblTxt"] == str(int(c["month"][5:7])) + "월" for c in ch6["cols"])
+            and all(c["valTxt"] == _fmt_short_py(c["amount"]) for c in pos6)
+            and any(c["deltaTxt"] == "▲신규" for c in ch6["cols"])
+            and any(c["deltaTxt"].startswith("▼") or c["deltaTxt"].startswith("▲") for c in ch6["cols"])
+            and sum(1 for c in ch6["cols"] if c["cur"]) == 1 and ch6["cols"][-1]["cur"] is True
+            and bool(ch6["cap"]) and "막대를 탭하면" in ch6["cap"],
+            f"lbls={[c['lblTxt'] for c in ch6['cols']]} vals={[c['valTxt'] for c in ch6['cols']]} deltas={[c['deltaTxt'] for c in ch6['cols']]} cur={[c['month'] for c in ch6['cols'] if c['cur']]}")
+    r.check("7) 분류별 추이 카드 레이아웃 — 그래프 금액표·월 라벨·전월 대비·막대·점 겹침 0 · 카드/문서 가로 넘침 0",
+            _cattrend_layout_ok(info) and _cattrend_chart_layout_ok(ch6),
+            str({k: ch6.get(k) for k in ('docOverflow', 'blockSW', 'blockCW')} if ch6 else None))
 
-    # --- 월 행 탭 → 해당 월 분류별 상세 + 거래 내역 인라인 패널 ---
+    # --- 그래프 막대 탭 → 해당 월 분류별 상세 + 거래 내역 인라인 패널 ---
     tgt = pos6[-1]
-    page.locator(f'.tag-report-block[data-report-id="{rid}"] .ct-row[data-month="{tgt["month"]}"]').click(); page.wait_for_timeout(260)
-    drill = page.evaluate("""(m) => {
-      const d = document.querySelector('#catTrendDrillPanel');
-      if (!d) return null;
-      const blk = document.querySelector('.tag-report-block[data-metric="category_trend"]');
-      const rr = d.getBoundingClientRect(), br = blk.getBoundingClientRect();
-      const txt = d.innerText.split(String.fromCharCode(10)).join(' | ');
-      return { month: d.dataset.month || '', cats: d.querySelectorAll('.ctd-cat').length, tx: d.querySelectorAll('.tx-item').length, txt: txt,
-               overflowDoc: Math.round(document.documentElement.scrollWidth - window.innerWidth), inside: rr.left >= br.left - 0.5 && rr.right <= br.right + 0.5 };
-    }""", tgt["month"])
-    r.check("8) 월 행 탭 → 해당 월 분류별 지출·거래 내역 인라인 패널(건수·합계·분류 행·거래 목록) 표시 · 카드 안에 안착",
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] .ct-chart-col[data-month="{tgt["month"]}"]').click(); page.wait_for_timeout(450)
+    info_dr = _cattrend_block_info(page, rid)
+    drill = info_dr["drill"] if info_dr else None
+    ch_sel = _cattrend_chart_info(page, rid)
+    sel_cols = [c for c in ch_sel["cols"] if c["sel"]] if ch_sel else []
+    r.check("8) 그래프 막대 탭 → 해당 월 분류별 지출·거래 내역 인라인 패널(#catTrendDrillPanel) 열림 · 카드 안에 안착 · 선택 막대 .sel/aria-expanded=true 강조",
             bool(drill) and drill["month"] == tgt["month"] and drill["cats"] >= 1 and drill["tx"] == tgt["count"]
-            and (f"{tgt['count']}건" in drill["txt"]) and _won(tgt["amount"]) in drill["txt"] and drill["overflowDoc"] <= 0 and drill["inside"],
-            str(drill)[:220] if drill else "none")
-    page.click('#catTrendDrillPanel [data-action="cat-trend-drill-close"]'); page.wait_for_timeout(220)
-    r.check("9) 월별 상세 닫기 버튼 → 인라인 패널 닫힘", page.locator('#catTrendDrillPanel').count() == 0 and page.locator(f'.tag-report-block[data-report-id="{rid}"]').count() == 1)
+            and (f"{tgt['count']}건" in drill["txt"]) and _won(tgt["amount"]) in drill["txt"]
+            and info_dr["drillCount"] == 1 and drill["inside"] and info_dr["docOverflow"] <= 0
+            and len(sel_cols) == 1 and sel_cols[0]["month"] == tgt["month"] and sel_cols[0]["ariaExpanded"] == "true",
+            str(drill)[:240] if drill else "none")
+    page.click('#catTrendDrillPanel [data-action="cat-trend-drill-close"]'); page.wait_for_timeout(240)
+    info_cl = _cattrend_block_info(page, rid)
+    ch_cl = _cattrend_chart_info(page, rid)
+    r.check("9) 드릴 패널 닫기 버튼 → 패널 닫힘 · 선택 강조(.sel) 해제 · 그래프 유지",
+            info_cl["drill"] is None and info_cl["drillCount"] == 0 and info_cl["chartCount"] == 1
+            and bool(ch_cl) and not any(c["sel"] for c in ch_cl["cols"]),
+            f"drill={info_cl['drill'] is not None} charts={info_cl['chartCount']}")
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] .ct-chart-col[data-month="{tgt["month"]}"]').click(); page.wait_for_timeout(420)
+    ch_re = _cattrend_chart_info(page, rid)
+    r.check("9-1) 그래프 막대 다시 탭 → 드릴 패널 열림(토글) · 선택 막대 강조",
+            page.locator('#catTrendDrillPanel').count() == 1 and bool(ch_re) and any(c["sel"] and c["month"] == tgt["month"] for c in ch_re["cols"]))
+    page.locator(f'.tag-report-block[data-report-id="{rid}"] .ct-chart-col[data-month="{tgt["month"]}"]').click(); page.wait_for_timeout(300)
+    ch_end = _cattrend_chart_info(page, rid)
+    r.check("9-2) 선택된 그래프 막대 다시 탭 → 드릴 패널 닫힘 · .sel 해제",
+            page.locator('#catTrendDrillPanel').count() == 0 and bool(ch_end) and not any(c["sel"] for c in ch_end["cols"]),
+            str([(c["month"], c["sel"]) for c in ch_end["cols"]]) if ch_end else None)
 
     # --- B) 대분류 전체(식비) + 카드 태그 제외 ---
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
@@ -6089,9 +6261,10 @@ def run_cattrend(browser, name, width, height):
             and saved["extra"].get("excludeCardTag") is True and saved["extra"].get("period") == "6m"
             and info_g and info_g["group"] == "식비" and "식비 전체" in info_g["headTxt"] and "카드 태그 제외" in info_g["headTxt"] and "식비 전체" in info_g["badgeFilter"],
             str(saved["extra"])[:220] + " | " + (info_g["headTxt"] if info_g else ""))
-    r.check("12) 대분류 필터 결과 — 모든 월 금액·건수가 식비 지출 기대값과 일치(전체 분류 합계보다 작음)",
-            _cattrend_rows_match(info_g, exp_g) and info_g["summaryV"] == exp_g["total"] and 0 < exp_g["total"] < exp6["total"]
-            and _cattrend_layout_ok(info_g), f"dom={info_g['summaryV'] if info_g else None} exp={exp_g['total']} all={exp6['total']}")
+    ch_g = _cattrend_chart_info(page, rid)
+    r.check("12) 대분류 필터 결과 — 그래프 모든 월 금액·건수·라벨이 식비 지출 기대값과 일치(전체 분류 합계보다 작음) · 겹침/넘침 0",
+            _cattrend_chart_data_ok(ch_g, exp_g) and info_g["summaryV"] == exp_g["total"] and 0 < exp_g["total"] < exp6["total"]
+            and _cattrend_layout_ok(info_g) and _cattrend_chart_layout_ok(ch_g), f"dom={info_g['summaryV'] if info_g else None} exp={exp_g['total']} all={exp6['total']}")
 
     # --- 카드 태그 제외 동작: '카드' 태그 지출 1,000원 추가 ---
     open_entry(page, desktop=not mobile)
@@ -6112,8 +6285,9 @@ def run_cattrend(browser, name, width, height):
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
     _cattrend_modal_save(page, exclude=False)
     info_in = _cattrend_block_info(page, rid)
-    r.check("14) 카드 태그 제외 해제 — 같은 리포트 합계가 +1,000원 포함된 기대값과 일치",
-            info_in and info_in["summaryV"] == exp_g_in["total"] and _cattrend_rows_match(info_in, exp_g_in), f"dom={info_in['summaryV'] if info_in else None} exp={exp_g_in['total']}")
+    ch_in = _cattrend_chart_info(page, rid)
+    r.check("14) 카드 태그 제외 해제 — 같은 리포트 합계가 +1,000원 포함된 기대값과 일치 · 그래프도 갱신",
+            info_in and info_in["summaryV"] == exp_g_in["total"] and _cattrend_chart_data_ok(ch_in, exp_g_in), f"dom={info_in['summaryV'] if info_in else None} exp={exp_g_in['total']}")
 
     # --- C) 소분류 필터(식비 · 외식) ---
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
@@ -6124,10 +6298,11 @@ def run_cattrend(browser, name, width, height):
     saved = _cattrend_extra_report(page, rid=rid)
     info_sub = _cattrend_block_info(page, rid)
     exp_sub = _cattrend_expected(page, "6m", category_group="식비", category_id=sub_id, exclude_card_tag=True)
-    r.check("15) 소분류 필터(식비 · 외식) 저장 — extra.categoryId=외식 id · categoryGroup=식비 · 헤더 배지 '식비 · 외식' · 월별 금액 일치",
+    ch_sub = _cattrend_chart_info(page, rid)
+    r.check("15) 소분류 필터(식비 · 외식) 저장 — extra.categoryId=외식 id · categoryGroup=식비 · 헤더 배지 '식비 · 외식' · 그래프 월별 금액 일치",
             bool(sub_id) and bool(saved["extra"]) and saved["extra"].get("categoryId") == sub_id and saved["extra"].get("categoryGroup") == "식비"
             and info_sub and info_sub["catId"] == sub_id and "식비 · 외식" in info_sub["headTxt"] and "식비 · 외식" in info_sub["badgeFilter"]
-            and _cattrend_rows_match(info_sub, exp_sub) and info_sub["summaryV"] == exp_sub["total"] and _cattrend_layout_ok(info_sub),
+            and _cattrend_chart_data_ok(ch_sub, exp_sub) and info_sub["summaryV"] == exp_sub["total"] and _cattrend_layout_ok(info_sub) and _cattrend_chart_layout_ok(ch_sub),
             str(saved["extra"])[:200] + " | " + (info_sub["headTxt"] if info_sub else ""))
 
     # --- D) 기간 3m / 12m / all / month ---
@@ -6135,40 +6310,45 @@ def run_cattrend(browser, name, width, height):
     _cattrend_modal_save(page, period="3m")
     info_3m = _cattrend_block_info(page, rid)
     exp_3m = _cattrend_expected(page, "3m", category_group="식비", category_id=sub_id, exclude_card_tag=True)
-    r.check("16) 기간 최근 3개월(3m) — 월별 행 3개 · 기대값 일치 · 헤더 '최근 3개월' 배지",
-            info_3m and len(info_3m["rows"]) == 3 and _cattrend_rows_match(info_3m, exp_3m) and info_3m["summaryV"] == exp_3m["total"]
-            and "최근 3개월" in info_3m["headTxt"] and "최근 3개월" in info_3m["metaTxt"] and _cattrend_layout_ok(info_3m),
-            f"rows={len(info_3m['rows']) if info_3m else None} total={info_3m['summaryV'] if info_3m else None} exp={exp_3m['total']}")
+    ch_3m = _cattrend_chart_info(page, rid)
+    r.check("16) 기간 최근 3개월(3m) — 그래프 3개월 막대/라벨/전월 대비 기대값 일치 · 헤더 '최근 3개월' 배지 · 월별 행 목록 없음 · 겹침/넘침 0",
+            info_3m and len(ch_3m["cols"]) == 3 and _cattrend_chart_data_ok(ch_3m, exp_3m) and info_3m["summaryV"] == exp_3m["total"]
+            and "최근 3개월" in info_3m["headTxt"] and "최근 3개월" in info_3m["metaTxt"] and _cattrend_layout_ok(info_3m) and _cattrend_chart_layout_ok(ch_3m),
+            f"cols={len(ch_3m['cols']) if ch_3m else None} total={info_3m['summaryV'] if info_3m else None} exp={exp_3m['total']}")
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
     _cattrend_modal_save(page, period="12m")
     info_12m = _cattrend_block_info(page, rid)
     exp_12m = _cattrend_expected(page, "12m", category_group="식비", category_id=sub_id, exclude_card_tag=True)
-    r.check("17) 기간 최근 12개월(12m) — 월별 행 12개 · 기대값 일치 · 헤더 '최근 12개월' 배지",
-            info_12m and len(info_12m["rows"]) == 12 and _cattrend_rows_match(info_12m, exp_12m) and info_12m["summaryV"] == exp_12m["total"]
-            and "최근 12개월" in info_12m["headTxt"] and _cattrend_layout_ok(info_12m),
-            f"rows={len(info_12m['rows']) if info_12m else None} total={info_12m['summaryV'] if info_12m else None}")
+    ch_12m = _cattrend_chart_info(page, rid)
+    mobile_scroll_ok = (not mobile) or (ch_12m and ch_12m.get("scroll") is not None and ch_12m["scroll"]["sw"] > ch_12m["scroll"]["cw"] and ch_12m["scroll"]["sl"] > 0)
+    r.check("17) 기간 최근 12개월(12m) — 그래프 12개월 라벨 겹침 0 · 기대값 일치 · 헤더 '최근 12개월' 배지 · 모바일은 카드 안 가로 스크롤(문서 넘침 0)·최근 달 위치",
+            info_12m and len(ch_12m["cols"]) == 12 and _cattrend_chart_data_ok(ch_12m, exp_12m) and info_12m["summaryV"] == exp_12m["total"]
+            and "최근 12개월" in info_12m["headTxt"] and _cattrend_layout_ok(info_12m) and _cattrend_chart_layout_ok(ch_12m) and mobile_scroll_ok,
+            f"cols={len(ch_12m['cols']) if ch_12m else None} total={info_12m['summaryV'] if info_12m else None} scroll={ch_12m.get('scroll') if ch_12m else None}")
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
     _cattrend_modal_save(page, period="all")
     info_all = _cattrend_block_info(page, rid)
     exp_all = _cattrend_expected(page, "all", category_group="식비", category_id=sub_id, exclude_card_tag=True)
-    r.check("18) 기간 전체(all) — 거래가 있는 첫 달부터 기준월까지 월별 행 · 기대값 일치 · '전체 기간' 배지",
-            info_all and len(info_all["rows"]) == len(exp_all["rows"]) and _cattrend_rows_match(info_all, exp_all)
-            and info_all["summaryV"] == exp_all["total"] and "전체" in info_all["headTxt"] and _cattrend_layout_ok(info_all),
-            f"rows={len(info_all['rows']) if info_all else None} expRows={len(exp_all['rows'])} months={exp_all['months']}")
+    ch_all = _cattrend_chart_info(page, rid)
+    r.check("18) 기간 전체(all) — 거래가 있는 첫 달부터 기준월까지 그래프 월 수/라벨 기대값 일치 · '전체 기간' 배지 · 겹침/넘침 0",
+            info_all and len(ch_all["cols"]) == len(exp_all["rows"]) and _cattrend_chart_data_ok(ch_all, exp_all)
+            and info_all["summaryV"] == exp_all["total"] and "전체" in info_all["headTxt"]
+            and _cattrend_layout_ok(info_all) and _cattrend_chart_layout_ok(ch_all),
+            f"cols={len(ch_all['cols']) if ch_all else None} expRows={len(exp_all['rows'])} months={exp_all['months']}")
     # month 기간: 기준월 포함 최근 6개월 표시 + 전체 분류 · 태그 '카페' 필터
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
     _cattrend_modal_save(page, period="month", cat="", tags="카페", exclude=False)
     info_m = _cattrend_block_info(page, rid)
     exp_m = _cattrend_expected(page, "month", report_tags=["카페"])
-    pos_m = [x for x in info_m["rows"] if x["amount"] > 0] if info_m else []
-    max_m = max([x["amount"] for x in info_m["rows"]] + [1]) if info_m else 1
-    r.check("19) 기간 '이번 달'(month) — 기준월 포함 최근 6개월 월별 추이(이전 달 금액도 실제 반영) · 태그 '카페' 필터 · 헤더 '이번 달' 배지 + 본문 '최근 6개월(이번 달 포함)'",
-            info_m and len(info_m["rows"]) == 6 and _cattrend_rows_match(info_m, exp_m) and info_m["summaryV"] == exp_m["total"]
-            and len(pos_m) >= 2 and any(x["month"] != exp_m["base"] and x["amount"] > 0 for x in pos_m)
+    ch_m = _cattrend_chart_info(page, rid)
+    pos_m = [c for c in ch_m["cols"] if c["amount"] > 0] if ch_m else []
+    r.check("19) 기간 '이번 달'(month) — 기준월 포함 최근 6개월 그래프(이전 달 금액도 실제 반영) · 태그 '카페' 필터 · 헤더 '이번 달' 배지 + 본문 '최근 6개월(이번 달 포함)' · 라벨/전월 대비 일치",
+            info_m and len(ch_m["cols"]) == 6 and _cattrend_chart_data_ok(ch_m, exp_m) and info_m["summaryV"] == exp_m["total"]
+            and len(pos_m) >= 2 and any(c["month"] != exp_m["base"] and c["amount"] > 0 for c in pos_m)
             and "이번 달" in info_m["headTxt"] and "최근 6개월(이번 달 포함)" in info_m["metaTxt"] and "#카페" in info_m["metaTxt"]
-            and all(x["fill"] and abs(x["fill"]["w"] / x["track"]["w"] - x["amount"] / max_m) <= 0.01 for x in pos_m)
-            and _cattrend_layout_ok(info_m),
-            f"rows={len(info_m['rows']) if info_m else None} pos={[(x['month'], x['amount']) for x in pos_m]} exp={exp_m['total']} dom={info_m['summaryV'] if info_m else None}")
+            and all(c["bar"] and c["bar"]["w"] > 0 for c in pos_m)
+            and _cattrend_layout_ok(info_m) and _cattrend_chart_layout_ok(ch_m),
+            f"cols={len(ch_m['cols']) if ch_m else None} pos={[(c['month'], c['amount']) for c in pos_m]} exp={exp_m['total']} dom={info_m['summaryV'] if info_m else None}")
 
     # --- 정리: QA 리포트 삭제 ---
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(160)
@@ -6224,13 +6404,17 @@ def run_cattrend_supabase_mock(browser):
             and rep_db.get("name") == "QA분류추이" and db_rep(db_groups()) is not None, str(rep_db))
     info = _cattrend_block_info(page)
     curmk = today_iso()[:7]
-    cur_row = next((x for x in (info["rows"] if info else []) if x["month"] == curmk), None)
-    r.check("3) mock 분류별 탭 자동 전환 + 분류별 추이 카드 렌더 — 식비 지출 23,000원·2건(스타벅스 15,000 + 김밥천국 8,000) · 6개월 행 · .bar-fill 폭 > 0 · 가로 넘침 0",
+    chm = _cattrend_chart_info(page)
+    cur_col = next((c for c in (chm["cols"] if chm else []) if c["month"] == curmk), None)
+    r.check("3) mock 분류별 탭 자동 전환 + 분류별 추이 카드 그래프 렌더 — 식비 지출 23,000원·2건(스타벅스 15,000 + 김밥천국 8,000) · 그래프 6개월 월별 막대/라벨 · 월별 행 목록 0 · 가로 넘침 0",
             bool(info) and info["metric"] == "category_trend" and info["summaryV"] == 23000 and "2건" in info["summaryS"]
-            and len(info["rows"]) == 6 and cur_row and cur_row["amount"] == 23000 and cur_row["count"] == 2
-            and cur_row["fill"] and cur_row["fill"]["w"] > 0 and cur_row["track"] and cur_row["fill"]["w"] <= cur_row["track"]["w"] + 0.5
-            and "식비 전체" in info["headTxt"] and _cattrend_layout_ok(info),
-            f"sum={info['summaryV'] if info else None} sub={info['summaryS'] if info else None} cur={cur_row}")
+            and info["ctRowCount"] == 0 and info["chartCount"] == 1
+            and "식비 전체" in info["headTxt"]
+            and bool(chm) and chm.get("present") and len(chm["cols"]) == 6
+            and cur_col and cur_col["amount"] == 23000 and cur_col["count"] == 2
+            and cur_col["bar"] and cur_col["bar"]["w"] > 0 and cur_col["valTxt"] == _fmt_short_py(23000)
+            and _cattrend_layout_ok(info) and _cattrend_chart_layout_ok(chm),
+            f"sum={info['summaryV'] if info else None} sub={info['summaryS'] if info else None} cur={cur_col} chart={len(chm['cols']) if chm else 0}")
 
     # --- Realtime(ledger_settings UPDATE) 재조회 후에도 유지 ---
     n_get = len(mock.rest("ledger_settings", "GET"))
@@ -6248,12 +6432,14 @@ def run_cattrend_supabase_mock(browser):
     page.wait_for_timeout(600)
     db_rep2 = db_rep(db_groups())
     info2 = _cattrend_block_info(page)
-    cur_row2 = next((x for x in (info2["rows"] if info2 else []) if x["month"] == curmk), None)
-    r.check("5) mock 편집 — 소분류(식비 · 카페·간식)·기간 3m 이 ledger_settings.extra 에 저장 + 총액 15,000원·1건·3개월 행 렌더",
+    ch2 = _cattrend_chart_info(page)
+    cur_col2 = next((c for c in (ch2["cols"] if ch2 else []) if c["month"] == curmk), None)
+    r.check("5) mock 편집 — 소분류(식비 · 카페·간식)·기간 3m 이 ledger_settings.extra 에 저장 + 그래프 3개월·총액 15,000원·1건 렌더",
             bool(db_rep2) and db_rep2.get("categoryId") == mock.cat_cafe and db_rep2.get("categoryGroup") == "식비" and db_rep2.get("period") == "3m"
-            and info2 and info2["summaryV"] == 15000 and "1건" in info2["summaryS"] and len(info2["rows"]) == 3
-            and cur_row2 and cur_row2["amount"] == 15000 and cur_row2["count"] == 1 and cur_row2["fill"] and cur_row2["fill"]["w"] > 0
-            and "식비 · 카페·간식" in info2["headTxt"] and _cattrend_layout_ok(info2),
+            and info2 and info2["summaryV"] == 15000 and "1건" in info2["summaryS"] and info2["ctRowCount"] == 0
+            and bool(ch2) and len(ch2["cols"]) == 3 and cur_col2 and cur_col2["amount"] == 15000 and cur_col2["count"] == 1
+            and cur_col2["bar"] and cur_col2["bar"]["w"] > 0
+            and "식비 · 카페·간식" in info2["headTxt"] and _cattrend_layout_ok(info2) and _cattrend_chart_layout_ok(ch2),
             str(db_rep2)[:200] + " | " + (info2["headTxt"] if info2 else ""))
 
     # --- 새로고침 후에도 유지(normalizeTagReport 가 category_trend 를 되돌리지 않음) ---
@@ -6264,8 +6450,10 @@ def run_cattrend_supabase_mock(browser):
     page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(240)
     _cattrend_ensure_tab(page)
     info_rl = _cattrend_block_info(page)
-    r.check("6) mock 새로고침 후에도 분류별 추이 리포트 유지 — metric=category_trend · 소분류/3m 설정 · 카드 렌더",
-            bool(info_rl) and info_rl["metric"] == "category_trend" and info_rl["summaryV"] == 15000 and len(info_rl["rows"]) == 3
+    ch_rl = _cattrend_chart_info(page)
+    r.check("6) mock 새로고침 후에도 분류별 추이 리포트 유지 — metric=category_trend · 소분류/3m 설정 · 그래프 3개월 렌더",
+            bool(info_rl) and info_rl["metric"] == "category_trend" and info_rl["summaryV"] == 15000 and info_rl["ctRowCount"] == 0
+            and bool(ch_rl) and len(ch_rl["cols"]) == 3
             and "식비 · 카페·간식" in info_rl["headTxt"] and "최근 3개월" in info_rl["headTxt"] and db_rep(db_groups()) is not None
             and db_rep(db_groups()).get("metric") == "category_trend", str(info_rl["headTxt"] if info_rl else None))
 
