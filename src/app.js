@@ -765,6 +765,8 @@
     tagReportTab: 'category',
     tagReportEdit: false,
     cardBoardFilter: 'all',
+    recKind: 'all',
+    recStatus: 'all',
     select: { on: false, scope: 'day', ids: [] },
     dayEdit: false,
     summaryOpts: loadSummaryOpts()
@@ -4880,34 +4882,98 @@
   }
 
   function settingsRecurringHtml() {
-    var h = '<div class="card mt8"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정지출 가계부에 매월 반영할 항목입니다. <b>자동 반영</b>을 켠 활성 규칙은 로그인·데이터 로드·월/가계부 전환 시 반영일(말일 보정)이 지나면 자동으로 거래가 생성됩니다. “이번 달 반영”은 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래를 생성합니다.</p></div>' +
-      '<div class="row wrap rec-head-actions"><button type="button" class="btn sm primary" data-action="rec-post-all">이번 달 고정지출 반영</button><button type="button" class="btn sm" data-action="rec-add">＋ 고정 금액 추가</button></div></div><div class="master-list">';
-    var list = store.recurring.slice().sort(function (a, b) { return a.dayOfMonth - b.dayOfMonth; });
-    if (!list.length) h += '<div class="empty">등록된 고정 금액이 없어요.</div>';
-    list.forEach(function (r) {
-      var c = catById(r.categoryId);
-      var card = r.cardId ? cardById(r.cardId) : null;
-      var asset = r.assetId ? assetById(r.assetId) : null;
-      var postedThisMonth = store.transactions.some(function (t) { return t.recurringRuleId === r.id && t.date.slice(0, 7) === ui.month; });
-      var dupThisMonth = !postedThisMonth && !!recurringDupReason(r, ui.month);
-      h += '<div class="settings-row rec-row" data-rec-id="' + esc(r.id) + '" data-auto-post="' + (r.autoPost ? '1' : '0') + '" data-active="' + (r.active ? '1' : '0') + '">' +
-        '<div class="sr-main"><div class="sr-title"><span class="rec-name">' + esc(r.name) + '</span>' + '<span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? '<span class="badge accent">자동 반영</span>' : '') + (!r.active ? '<span class="badge">중지</span>' : '') + (postedThisMonth ? '<span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? '<span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
-        '<div class="sr-sub">' + esc(bookName(r.bookId)) + ' · 매월 ' + r.dayOfMonth + '일 · ' + fmtWon(r.amount) + ' · ' + esc(c ? c.parent + ' · ' + c.name : '분류 없음') + (card ? ' · ' + card.name : asset ? ' · ' + asset.name : '') + '</div></div>' +
-        '<div class="rec-bottom">' +
-          '<div class="rec-toggle-bar">' +
-            '<button type="button" class="btn xs rec-toggle-btn' + (r.autoPost ? ' primary' : '') + '" data-action="rec-toggle-auto" data-id="' + esc(r.id) + '" aria-pressed="' + (r.autoPost ? 'true' : 'false') + '">자동 반영 ' + (r.autoPost ? '켜짐' : '꺼짐') + '</button>' +
-            '<button type="button" class="btn xs rec-toggle-btn' + (r.active ? ' primary' : '') + '" data-action="rec-toggle" data-id="' + esc(r.id) + '" aria-pressed="' + (r.active ? 'true' : 'false') + '" title="' + (r.active ? '누르면 이 규칙을 중지합니다' : '누르면 이 규칙을 다시 사용합니다') + '">' + (r.active ? '사용 중' : '중지됨') + '</button>' +
-          '</div>' +
-          '<div class="sr-actions">' +
-            (postedThisMonth
-              ? '<button type="button" class="btn xs" data-action="rec-unpost" data-id="' + esc(r.id) + '">반영 취소</button>'
-              : '<button type="button" class="btn xs primary" data-action="rec-post" data-id="' + esc(r.id) + '">이번 달 반영</button>') +
-            '<button type="button" class="icon-btn" data-action="rec-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
-            '<button type="button" class="icon-btn" data-action="rec-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
-          '</div>' +
-        '</div></div>';
+    var recKind = ui.recKind || 'all';
+    var recStatus = ui.recStatus || 'all';
+    var allRec = store.recurring || [];
+    var recKindOf = function (r) { return r.kind === 'income' ? 'income' : (r.kind === 'transfer' ? 'transfer' : 'expense'); };
+    var kindDefs = [['all', '전체'], ['expense', '지출'], ['income', '수입']];
+    if (allRec.some(function (r) { return recKindOf(r) === 'transfer'; })) kindDefs.push(['transfer', '이체']);
+    if (recKind !== 'all' && !kindDefs.some(function (d) { return d[0] === recKind; })) recKind = 'all';
+    var kindCounts = { all: allRec.length, expense: 0, income: 0, transfer: 0 };
+    var sumByKind = { expense: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 }, income: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 } };
+    allRec.forEach(function (r) {
+      var k = recKindOf(r);
+      kindCounts[k] = (kindCounts[k] || 0) + 1;
+      if (k === 'expense' || k === 'income') {
+        var b = sumByKind[k], amt = Number(r.amount) || 0;
+        if (r.active) { b.active += amt; b.activeN++; } else { b.inactive += amt; b.inactiveN++; }
+      }
     });
-    h += '</div></div>';
+    var kindList = allRec.filter(function (r) { return recKind === 'all' || recKindOf(r) === recKind; });
+    var activeAll = kindList.filter(function (r) { return !!r.active; });
+    var inactiveAll = kindList.filter(function (r) { return !r.active; });
+    var sumOf = function (arr) { return arr.reduce(function (s, r) { return s + (Number(r.amount) || 0); }, 0); };
+
+    // 유형(지출/수입) 필터 · 상태(사용 중/미사용) 필터 · 유형별 사용 중 합계 요약
+    var h = '<div class="card mt8 rec-card"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정지출 가계부에 매월 반영할 항목입니다. <b>자동 반영</b>을 켠 활성 규칙은 로그인·데이터 로드·월/가계부 전환 시 반영일(말일 보정)이 지나면 자동으로 거래가 생성됩니다. “이번 달 반영”은 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래를 생성합니다.</p></div>' +
+      '<div class="row wrap rec-head-actions"><button type="button" class="btn sm primary" data-action="rec-post-all">이번 달 고정지출 반영</button><button type="button" class="btn sm" data-action="rec-add">＋ 고정 금액 추가</button></div></div>';
+    h += '<div class="rec-filters">' +
+      '<div class="seg rec-kind-seg" role="tablist" aria-label="고정 금액 유형">' + kindDefs.map(function (d) {
+        var kOn = recKind === d[0];
+        return '<button type="button" class="' + (kOn ? 'active' : '') + '" role="tab" aria-selected="' + (kOn ? 'true' : 'false') + '" data-action="rec-kind-filter" data-val="' + d[0] + '">' + d[1] + ' <span class="rec-fcount">' + (kindCounts[d[0]] || 0) + '</span></button>';
+      }).join('') + '</div>' +
+      '<div class="seg rec-status-seg" role="tablist" aria-label="고정 금액 사용 상태">' +
+        [['all', '전체', kindList.length], ['active', '사용 중', activeAll.length], ['inactive', '미사용', inactiveAll.length]].map(function (d) {
+          var sOn = recStatus === d[0];
+          return '<button type="button" class="' + (sOn ? 'active' : '') + '" role="tab" aria-selected="' + (sOn ? 'true' : 'false') + '" data-action="rec-status-filter" data-val="' + d[0] + '">' + d[1] + ' <span class="rec-fcount">' + d[2] + '</span></button>';
+        }).join('') + '</div>' +
+      '</div>';
+    h += '<div class="rec-summary" id="recSummary">';
+    [['expense', '지출'], ['income', '수입']].forEach(function (kd) {
+      if (recKind !== 'all' && recKind !== kd[0]) return;
+      var sb = sumByKind[kd[0]];
+      h += '<div class="rec-sum-item ' + kd[0] + '" data-rec-summary="' + kd[0] + '" data-active-count="' + sb.activeN + '" data-active-sum="' + sb.active + '" data-inactive-count="' + sb.inactiveN + '" data-inactive-sum="' + sb.inactive + '">' +
+        '<div class="rec-sum-label">사용 중 ' + kd[1] + ' 합계</div>' +
+        '<div class="rec-sum-amount">' + fmtWon(sb.active) + '</div>' +
+        '<div class="rec-sum-sub">' + sb.activeN + '건 사용 중 · ' + sb.inactiveN + '건 미사용</div>' +
+      '</div>';
+    });
+    h += '</div>';
+
+    if (!allRec.length) {
+      h += '<div class="empty">등록된 고정 금액이 없어요.</div></div>';
+      return h;
+    }
+
+    var groups = [];
+    if (recStatus !== 'inactive') groups.push({ key: 'active', label: '사용 중', rows: activeAll });
+    if (recStatus !== 'active') groups.push({ key: 'inactive', label: '미사용', rows: inactiveAll });
+    var shownN = groups.reduce(function (n, g) { return n + g.rows.length; }, 0);
+    if (!shownN) {
+      h += '<div class="empty">조건에 맞는 고정 금액이 없어요.' + ((recKind !== 'all' || recStatus !== 'all') ? '<div class="mt8"><button type="button" class="btn sm" data-action="rec-filter-reset">전체 보기</button></div>' : '') + '</div>';
+    }
+    groups.forEach(function (g) {
+      if (!g.rows.length) return;
+      var gs = sumOf(g.rows);
+      h += '<div class="rec-group" data-rec-group="' + g.key + '" data-rec-count="' + g.rows.length + '" data-rec-sum="' + gs + '">' +
+        '<div class="rec-group-head"><span class="rec-group-title"><span class="rec-dot" aria-hidden="true"></span>' + g.label + '</span>' +
+        '<span class="rec-group-meta">' + g.rows.length + '건 · ' + fmtWon(gs) + '</span></div>';
+      g.rows.slice().sort(function (a, b) { return a.dayOfMonth - b.dayOfMonth; }).forEach(function (r) {
+        var c = catById(r.categoryId);
+        var card = r.cardId ? cardById(r.cardId) : null;
+        var asset = r.assetId ? assetById(r.assetId) : null;
+        var postedThisMonth = store.transactions.some(function (t) { return t.recurringRuleId === r.id && t.date.slice(0, 7) === ui.month; });
+        var dupThisMonth = !postedThisMonth && !!recurringDupReason(r, ui.month);
+        h += '<div class="settings-row rec-row ' + (r.active ? 'rec-active' : 'rec-inactive') + '" data-rec-id="' + esc(r.id) + '" data-kind="' + recKindOf(r) + '" data-auto-post="' + (r.autoPost ? '1' : '0') + '" data-active="' + (r.active ? '1' : '0') + '">' +
+          '<div class="sr-main"><div class="sr-title"><span class="rec-name">' + esc(r.name) + '</span>' + '<span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? '<span class="badge accent">자동 반영</span>' : '') + (!r.active ? '<span class="badge">중지</span>' : '') + (postedThisMonth ? '<span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? '<span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
+          '<div class="sr-sub">' + esc(bookName(r.bookId)) + ' · 매월 ' + r.dayOfMonth + '일 · ' + fmtWon(r.amount) + ' · ' + esc(c ? c.parent + ' · ' + c.name : '분류 없음') + (card ? ' · ' + card.name : asset ? ' · ' + asset.name : '') + '</div></div>' +
+          '<div class="rec-bottom">' +
+            '<div class="rec-toggle-bar">' +
+              '<button type="button" class="btn xs rec-toggle-btn' + (r.autoPost ? ' primary' : '') + '" data-action="rec-toggle-auto" data-id="' + esc(r.id) + '" aria-pressed="' + (r.autoPost ? 'true' : 'false') + '">자동 반영 ' + (r.autoPost ? '켜짐' : '꺼짐') + '</button>' +
+              '<button type="button" class="btn xs rec-toggle-btn' + (r.active ? ' primary' : '') + '" data-action="rec-toggle" data-id="' + esc(r.id) + '" aria-pressed="' + (r.active ? 'true' : 'false') + '" title="' + (r.active ? '누르면 이 규칙을 중지합니다' : '누르면 이 규칙을 다시 사용합니다') + '">' + (r.active ? '사용 중' : '중지됨') + '</button>' +
+            '</div>' +
+            '<div class="sr-actions">' +
+              (postedThisMonth
+                ? '<button type="button" class="btn xs" data-action="rec-unpost" data-id="' + esc(r.id) + '">반영 취소</button>'
+                : '<button type="button" class="btn xs primary" data-action="rec-post" data-id="' + esc(r.id) + '">이번 달 반영</button>') +
+              '<button type="button" class="icon-btn" data-action="rec-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
+              '<button type="button" class="icon-btn" data-action="rec-delete" data-id="' + esc(r.id) + '" title="삭제">🗑️</button>' +
+            '</div>' +
+          '</div></div>';
+      });
+      h += '</div>';
+    });
+    h += '</div>';
     return h;
   }
 
@@ -8773,6 +8839,9 @@
 
       case 'rec-add': openRecurringModal(); break;
       case 'rec-edit': openRecurringModal(el.dataset.id); break;
+      case 'rec-kind-filter': ui.recKind = el.dataset.val || 'all'; renderApp(); break;
+      case 'rec-status-filter': ui.recStatus = el.dataset.val || 'all'; renderApp(); break;
+      case 'rec-filter-reset': ui.recKind = 'all'; ui.recStatus = 'all'; renderApp(); break;
       case 'rec-toggle': {
         var r0 = store.recurring.filter(function (x) { return x.id === el.dataset.id; })[0];
         if (r0) {
@@ -9137,6 +9206,8 @@
       };
       if (existing6) { Object.assign(existing6, obj6); }
       else { obj6.id = uid('rec'); store.recurring.push(obj6); }
+      // 추가·수정한 규칙이 현재 유형/상태 필터에 가려지지 않도록 전체 보기로 전환
+      ui.recKind = 'all'; ui.recStatus = 'all';
       persist(); closeModal(); renderApp(); toast(existing6 ? '고정 금액을 수정했습니다' : '고정 금액을 추가했습니다', 'ok');
       // 저장한 규칙이 자동 반영 대상이면 지금 바로 반영(이번 달 등)
       triggerAutoPostRecurring(ui.month, 'rule-save');

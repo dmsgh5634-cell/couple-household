@@ -5205,6 +5205,185 @@ def run_recurring_demo(browser, name, width, height):
     except Exception:
         pass
 
+    # 8) 지출/수입 분리 · 사용 중/미사용 구분 (필터 · 유형별 합계 요약 · 그룹 분리 · 토글 즉시 이동)
+    page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(120)
+    st0 = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const kOf = r => r.kind === 'income' ? 'income' : (r.kind === 'transfer' ? 'transfer' : 'expense');
+      const out = {total: s.recurring.length, kindN: {expense: 0, income: 0, transfer: 0},
+                   activeN: 0, inactiveN: 0, sumAll: 0, inactiveSumAll: 0,
+                   sum: {expense: 0, income: 0}, inactiveSum: {expense: 0, income: 0},
+                   activeNByKind: {expense: 0, income: 0}, inactiveNByKind: {expense: 0, income: 0}};
+      s.recurring.forEach(r => {
+        const k = kOf(r), a = Number(r.amount) || 0;
+        out.kindN[k]++;
+        if (r.active) {
+          out.activeN++; out.sumAll += a;
+          if (k === 'expense' || k === 'income') { out.activeNByKind[k]++; out.sum[k] += a; }
+        } else {
+          out.inactiveN++; out.inactiveSumAll += a;
+          if (k === 'expense' || k === 'income') { out.inactiveNByKind[k]++; out.inactiveSum[k] += a; }
+        }
+      });
+      return out;
+    }""")
+
+    def rec_dom_state():
+        return page.evaluate("""() => {
+          const rows = Array.from(document.querySelectorAll('#viewRoot .settings-row[data-rec-id]'));
+          const grp = g => g ? {n: Number(g.dataset.recCount), sum: Number(g.dataset.recSum),
+            rows: Array.from(g.querySelectorAll('.settings-row[data-rec-id]')).map(x => x.dataset.recId),
+            head: (g.querySelector('.rec-group-head') || {}).innerText || ''} : null;
+          const gA = document.querySelector('#viewRoot .rec-group[data-rec-group="active"]');
+          const gI = document.querySelector('#viewRoot .rec-group[data-rec-group="inactive"]');
+          const kindBtns = Array.from(document.querySelectorAll('#viewRoot [data-action="rec-kind-filter"]')).map(b => ({val: b.dataset.val, text: b.innerText.trim(), active: b.classList.contains('active'), sel: b.getAttribute('aria-selected'), n: Number((b.querySelector('.rec-fcount') || {}).textContent || -1)}));
+          const stBtns = Array.from(document.querySelectorAll('#viewRoot [data-action="rec-status-filter"]')).map(b => ({val: b.dataset.val, text: b.innerText.trim(), active: b.classList.contains('active'), sel: b.getAttribute('aria-selected'), n: Number((b.querySelector('.rec-fcount') || {}).textContent || -1)}));
+          const sums = {};
+          document.querySelectorAll('#viewRoot [data-rec-summary]').forEach(e => { sums[e.dataset.recSummary] = {ac: Number(e.dataset.activeCount), as: Number(e.dataset.activeSum), ic: Number(e.dataset.inactiveCount), is: Number(e.dataset.inactiveSum), text: e.innerText.trim()}; });
+          const styleOf = id => { const el = document.querySelector('#viewRoot .settings-row[data-rec-id="' + id + '"]'); if (!el) return null; const cs = getComputedStyle(el); return {opacity: parseFloat(cs.opacity), shadow: cs.boxShadow, bg: cs.backgroundColor, recActive: el.classList.contains('rec-active'), recInactive: el.classList.contains('rec-inactive'), active: el.dataset.active, kind: el.dataset.kind, cls: el.className}; };
+          return {rows: rows.map(x => ({id: x.dataset.recId, active: x.dataset.active, kind: x.dataset.kind, cls: x.className})),
+                  gA: grp(gA), gI: grp(gI), gActiveBeforeInactive: !!(gA && gI && (gA.compareDocumentPosition(gI) & Node.DOCUMENT_POSITION_FOLLOWING)),
+                  kindBtns, stBtns, sums,
+                  styleActiveRow: styleOf('qa_lay_short_posted'), styleMoved: styleOf('qa_lay_long_inactive'),
+                  hasIncomeRow: !!document.querySelector('#viewRoot .settings-row[data-rec-id="qa_lay_long_income"]'),
+                  emptyText: (document.querySelector('#viewRoot .rec-card .empty') || {}).innerText || '',
+                  overflow: document.documentElement.scrollWidth - window.innerWidth};
+        }""")
+
+    d0 = rec_dom_state()
+    r.check("고정 금액 유형 필터 — 전체/지출/수입 탭과 건수 표시(지출·수입 건수 일치) · 기본 전체 선택",
+            [b["val"] for b in d0["kindBtns"]] == ["all", "expense", "income"]
+            and d0["kindBtns"][0]["n"] == st0["total"] and d0["kindBtns"][1]["n"] == st0["kindN"]["expense"]
+            and d0["kindBtns"][2]["n"] == st0["kindN"]["income"] and st0["kindN"]["income"] >= 1
+            and all(kw in d0["kindBtns"][i]["text"] for i, kw in enumerate(["전체", "지출", "수입"]))
+            and d0["kindBtns"][0]["active"] and d0["kindBtns"][0]["sel"] == "true",
+            str(d0["kindBtns"]))
+    r.check("사용 상태 필터 — 전체/사용 중/미사용 탭과 건수 표시 · 기본 전체 선택",
+            [b["val"] for b in d0["stBtns"]] == ["all", "active", "inactive"]
+            and d0["stBtns"][0]["n"] == st0["total"] and d0["stBtns"][1]["n"] == st0["activeN"]
+            and d0["stBtns"][2]["n"] == st0["inactiveN"] and st0["inactiveN"] >= 2
+            and "전체" in d0["stBtns"][0]["text"] and "사용 중" in d0["stBtns"][1]["text"] and "미사용" in d0["stBtns"][2]["text"]
+            and d0["stBtns"][0]["active"] and d0["stBtns"][0]["sel"] == "true",
+            str(d0["stBtns"]))
+    sm0 = d0["sums"]
+    r.check("유형별 사용 중 합계 요약 — 사용 중 지출/수입 합계·건수·미사용 건수 일치",
+            set(sm0.keys()) == {"expense", "income"}
+            and sm0["expense"]["as"] == st0["sum"]["expense"] and sm0["expense"]["ac"] == st0["activeNByKind"]["expense"]
+            and sm0["expense"]["ic"] == st0["inactiveNByKind"]["expense"]
+            and sm0["income"]["as"] == st0["sum"]["income"] and sm0["income"]["ac"] == st0["activeNByKind"]["income"]
+            and sm0["income"]["ic"] == st0["inactiveNByKind"]["income"]
+            and f"{st0['sum']['expense']:,}원" in sm0["expense"]["text"] and f"{st0['sum']['income']:,}원" in sm0["income"]["text"]
+            and "사용 중 지출 합계" in sm0["expense"]["text"] and "사용 중 수입 합계" in sm0["income"]["text"],
+            str(sm0))
+    r.check("사용 중 / 미사용 섹션 분리 — 사용 중 그룹이 미사용 그룹보다 위 · 그룹 건수·합계 일치",
+            d0["gA"] is not None and d0["gI"] is not None and d0["gActiveBeforeInactive"]
+            and d0["gA"]["n"] == st0["activeN"] and d0["gI"]["n"] == st0["inactiveN"]
+            and len(d0["gA"]["rows"]) == st0["activeN"] and len(d0["gI"]["rows"]) == st0["inactiveN"]
+            and "사용 중" in d0["gA"]["head"] and "미사용" in d0["gI"]["head"]
+            and d0["gA"]["sum"] == st0["sumAll"] and d0["gI"]["sum"] == st0["inactiveSumAll"],
+            f"A={d0['gA']} I={d0['gI']} wantA={st0['sumAll']} wantI={st0['inactiveSumAll']}")
+    r.check("카드 상태 구분 — 사용 중=rec-active 강조(불투명·좌측 컬러 바) vs 미사용=rec-inactive 차분한 톤(투명도·배경)",
+            all((x["active"] == "1" and "rec-active" in x["cls"]) or (x["active"] == "0" and "rec-inactive" in x["cls"]) for x in d0["rows"])
+            and all(x["kind"] in ("expense", "income", "transfer") for x in d0["rows"])
+            and d0["styleActiveRow"] is not None and d0["styleMoved"] is not None
+            and d0["styleActiveRow"]["opacity"] == 1.0 and d0["styleMoved"]["opacity"] < d0["styleActiveRow"]["opacity"]
+            and d0["styleActiveRow"]["shadow"] != d0["styleMoved"]["shadow"]
+            and d0["styleActiveRow"]["recActive"] and d0["styleMoved"]["recInactive"] and d0["styleMoved"]["active"] == "0",
+            str([d0["styleActiveRow"], d0["styleMoved"]]))
+    r.check("고정 금액 유형/상태 필터 초기 화면 가로 넘침 0", d0["overflow"] <= 0, str(d0["overflow"]))
+
+    # 지출 탭
+    page.locator('#viewRoot [data-action="rec-kind-filter"][data-val="expense"]').click(); page.wait_for_timeout(220)
+    de = rec_dom_state()
+    r.check("'지출' 탭 — 지출 규칙만 표시(수입 규칙 숨김) · 건수/합계 요약 일치 · 유형 탭 선택 표시",
+            de["kindBtns"][1]["active"] and de["kindBtns"][1]["sel"] == "true"
+            and len(de["rows"]) == st0["kindN"]["expense"] and all(x["kind"] == "expense" for x in de["rows"])
+            and not de["hasIncomeRow"] and set(de["sums"].keys()) == {"expense"}
+            and de["sums"]["expense"]["as"] == st0["sum"]["expense"]
+            and de["stBtns"][0]["n"] == st0["kindN"]["expense"]
+            and de["stBtns"][1]["n"] == st0["activeNByKind"]["expense"]
+            and de["stBtns"][2]["n"] == st0["inactiveNByKind"]["expense"]
+            and de["gA"] is not None and de["gI"] is not None
+            and all(x["active"] == "1" for x in de["rows"] if x["id"] in de["gA"]["rows"])
+            and de["overflow"] <= 0, f"rows={len(de['rows'])} want={st0['kindN']['expense']} sums={de['sums']}")
+
+    # 수입 탭
+    page.locator('#viewRoot [data-action="rec-kind-filter"][data-val="income"]').click(); page.wait_for_timeout(220)
+    di = rec_dom_state()
+    r.check("'수입' 탭 — 수입 규칙만 표시(지출 규칙 숨김) · 사용 중 수입 합계 요약 · 상태 건수 일치",
+            di["kindBtns"][2]["active"]
+            and len(di["rows"]) == st0["kindN"]["income"] and all(x["kind"] == "income" for x in di["rows"])
+            and di["hasIncomeRow"] and set(di["sums"].keys()) == {"income"}
+            and di["sums"]["income"]["as"] == st0["sum"]["income"]
+            and f"{st0['sum']['income']:,}원" in di["sums"]["income"]["text"]
+            and di["stBtns"][1]["n"] == st0["activeNByKind"]["income"]
+            and di["stBtns"][2]["n"] == st0["inactiveNByKind"]["income"]
+            and di["overflow"] <= 0, f"rows={len(di['rows'])} want={st0['kindN']['income']} sums={di['sums']}")
+
+    # 전체 유형 → 사용 중 상태
+    page.locator('#viewRoot [data-action="rec-kind-filter"][data-val="all"]').click(); page.wait_for_timeout(180)
+    page.locator('#viewRoot [data-action="rec-status-filter"][data-val="active"]').click(); page.wait_for_timeout(220)
+    da = rec_dom_state()
+    r.check("'사용 중' 상태 필터 — 사용 중 규칙만 표시 · 미사용 그룹 없음 · 건수 일치",
+            da["stBtns"][1]["active"] and len(da["rows"]) == st0["activeN"]
+            and all(x["active"] == "1" for x in da["rows"])
+            and da["gA"] is not None and da["gI"] is None
+            and da["gA"]["n"] == st0["activeN"] and da["gA"]["sum"] == st0["sumAll"]
+            and da["overflow"] <= 0, f"rows={len(da['rows'])} want={st0['activeN']}")
+
+    # 미사용 상태
+    page.locator('#viewRoot [data-action="rec-status-filter"][data-val="inactive"]').click(); page.wait_for_timeout(220)
+    dn = rec_dom_state()
+    r.check("'미사용' 상태 필터 — 미사용 규칙만 표시 · 사용 중 그룹 없음 · 그룹 건수/합계 일치",
+            dn["stBtns"][2]["active"] and len(dn["rows"]) == st0["inactiveN"]
+            and all(x["active"] == "0" for x in dn["rows"])
+            and dn["gI"] is not None and dn["gA"] is None
+            and dn["gI"]["n"] == st0["inactiveN"] and dn["gI"]["sum"] == st0["inactiveSumAll"]
+            and "qa_lay_long_inactive" in dn["gI"]["rows"] and "qa_lay_verylong_posted" in dn["gI"]["rows"]
+            and dn["overflow"] <= 0, f"rows={len(dn['rows'])} want={st0['inactiveN']}")
+
+    # 지출 + 미사용 조합
+    page.locator('#viewRoot [data-action="rec-kind-filter"][data-val="expense"]').click(); page.wait_for_timeout(220)
+    dc = rec_dom_state()
+    r.check("'지출' + '미사용' 조합 필터 — 지출이면서 미사용인 규칙만 표시",
+            len(dc["rows"]) == st0["inactiveNByKind"]["expense"]
+            and all(x["kind"] == "expense" and x["active"] == "0" for x in dc["rows"])
+            and dc["kindBtns"][1]["active"] and dc["stBtns"][2]["active"]
+            and dc["gA"] is None and dc["gI"] is not None and dc["overflow"] <= 0,
+            f"rows={len(dc['rows'])} want={st0['inactiveNByKind']['expense']}")
+
+    # 전체로 복귀 → 사용 중/미사용 토글 시 즉시 해당 그룹으로 이동
+    page.locator('#viewRoot [data-action="rec-kind-filter"][data-val="all"]').click(); page.wait_for_timeout(150)
+    page.locator('#viewRoot [data-action="rec-status-filter"][data-val="all"]').click(); page.wait_for_timeout(220)
+    row_mv = '#viewRoot .settings-row[data-rec-id="qa_lay_long_inactive"]'
+    r.check("토글 전 — qa_lay_long_inactive 규칙이 미사용 그룹 안에 배치",
+            page.locator('#viewRoot .rec-group[data-rec-group="inactive"] .settings-row[data-rec-id="qa_lay_long_inactive"]').count() == 1
+            and page.locator('#viewRoot .rec-group[data-rec-group="active"] .settings-row[data-rec-id="qa_lay_long_inactive"]').count() == 0,
+            "")
+    page.locator(row_mv + ' [data-action="rec-toggle"]').click(); page.wait_for_timeout(320)
+    dm = rec_dom_state()
+    r.check("사용 중 토글 → 즉시 사용 중 그룹으로 이동(rec-active · 그룹 건수/합계 갱신 · 저장)",
+            page.locator('#viewRoot .rec-group[data-rec-group="active"] .settings-row[data-rec-id="qa_lay_long_inactive"]').count() == 1
+            and page.locator('#viewRoot .rec-group[data-rec-group="inactive"] .settings-row[data-rec-id="qa_lay_long_inactive"]').count() == 0
+            and dm["gA"] is not None and dm["gA"]["n"] == st0["activeN"] + 1 and dm["gA"]["sum"] == st0["sumAll"] + 48000
+            and dm["gI"] is not None and dm["gI"]["n"] == st0["inactiveN"] - 1 and dm["gI"]["sum"] == st0["inactiveSumAll"] - 48000
+            and dm["styleMoved"] is not None and dm["styleMoved"]["recActive"] and dm["styleMoved"]["active"] == "1"
+            and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.find(r => r.id === 'qa_lay_long_inactive').active") is True,
+            f"A={dm['gA']} I={dm['gI']} moved={dm['styleMoved']}")
+    page.locator(row_mv + ' [data-action="rec-toggle"]').click(); page.wait_for_timeout(320)
+    dm2 = rec_dom_state()
+    r.check("중지 토글 → 즉시 미사용 그룹으로 되돌아감(rec-inactive · 그룹 건수/합계 원복 · 저장)",
+            page.locator('#viewRoot .rec-group[data-rec-group="inactive"] .settings-row[data-rec-id="qa_lay_long_inactive"]').count() == 1
+            and page.locator('#viewRoot .rec-group[data-rec-group="active"] .settings-row[data-rec-id="qa_lay_long_inactive"]').count() == 0
+            and dm2["gA"] is not None and dm2["gA"]["n"] == st0["activeN"] and dm2["gA"]["sum"] == st0["sumAll"]
+            and dm2["gI"] is not None and dm2["gI"]["n"] == st0["inactiveN"] and dm2["gI"]["sum"] == st0["inactiveSumAll"]
+            and dm2["styleMoved"] is not None and dm2["styleMoved"]["recInactive"] and dm2["styleMoved"]["active"] == "0"
+            and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.find(r => r.id === 'qa_lay_long_inactive').active") is False,
+            f"A={dm2['gA']} I={dm2['gI']} moved={dm2['styleMoved']}")
+    r.check("고정 금액 지출/수입·사용/미사용 필터 화면 가로 넘침 0 · 콘솔/JS 오류 0",
+            r.overflow(page) <= 0 and len([e for e in r.errors if "favicon" not in e]) == 0,
+            f"overflow={r.overflow(page)} errors={r.errors[:2]}")
+
     ctx.close()
     return r
 
