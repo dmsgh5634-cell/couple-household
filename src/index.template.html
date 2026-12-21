@@ -27,7 +27,7 @@
 }
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere;overflow-x:hidden}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 h1,h2,h3,h4,p{margin:0}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;padding:0}
@@ -150,7 +150,7 @@ ul{margin:0;padding:0}
 .side-mode{font-size:11px;color:var(--muted);line-height:1.45;word-break:break-all}
 
 .topbar{padding:14px 14px 8px;display:flex;flex-direction:column;gap:10px;min-width:0}
-@media (min-width:1024px){ .topbar{padding:18px 26px 8px;flex-direction:row;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:30;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
+@media (min-width:1024px){ .topbar{padding:18px 26px 8px;flex-direction:row;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
 .topbar-brand{display:flex;align-items:center;gap:8px;min-width:0}
 .topbar-brand .logo{font-size:19px}
 .topbar-brand .name{font-weight:800;font-size:15px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -386,9 +386,9 @@ ul{margin:0;padding:0}
 /* ============================== 모바일 홈/탭 레이아웃 개편 ============================== */
 :root{--expense-warm:#d9482b}
 .topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 12px 0;display:flex;flex-direction:column;gap:5px;min-width:0}
-@media (min-width:1024px){ .topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 26px 0;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px;position:sticky;top:0;z-index:30;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
-.view-root{min-width:0;padding:0 12px calc(112px + env(safe-area-inset-bottom, 0px));flex:1}
-@media (min-width:1024px){ .view-root{padding:0 26px 44px} }
+@media (min-width:1024px){ .topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 26px 0;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px;position:sticky;top:0;z-index:50;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
+.view-root{min-width:0;padding:10px 12px calc(112px + env(safe-area-inset-bottom, 0px));flex:1}
+@media (min-width:1024px){ .view-root{padding:10px 26px 44px} }
 
 /* 상단 슬림 헤더 (1줄) */
 .app-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;min-width:0}
@@ -667,8 +667,8 @@ ul{margin:0;padding:0}
 /* 2) 상단 헤더 불투명 · blur 제거 (iOS Safari/PWA 글씨 흐림 수정)
    - padding-top: max(12px, env(safe-area-inset-top) + 8px) 로 상태바·다이나믹 아일랜드 아래로 내려오게 함
    - 배경 #ffffff 가 safe-area-inset-top 영역까지 단단히 채움 (background-image/filter/opacity/mask 없음) */
-.topbar{background:#ffffff !important;background-color:#ffffff !important;background-image:none !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;filter:none !important;opacity:1 !important;-webkit-mask-image:none !important;mask-image:none !important;-webkit-font-smoothing:antialiased;z-index:30;isolation:isolate;position:relative;padding-top:max(12px, calc(env(safe-area-inset-top) + 8px)) !important}
-@media (min-width:1024px){ .topbar{background:#ffffff !important;background-color:#ffffff !important;background-image:none !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;filter:none !important;opacity:1 !important;-webkit-mask-image:none !important;mask-image:none !important;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:30;padding-top:max(12px, calc(env(safe-area-inset-top) + 8px)) !important} }
+.topbar{background:#ffffff !important;background-color:#ffffff !important;background-image:none !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;filter:none !important;opacity:1 !important;-webkit-mask-image:none !important;mask-image:none !important;-webkit-font-smoothing:antialiased;z-index:50;isolation:isolate;position:relative;padding-top:max(12px, calc(env(safe-area-inset-top) + 8px)) !important}
+@media (min-width:1024px){ .topbar{background:#ffffff !important;background-color:#ffffff !important;background-image:none !important;-webkit-backdrop-filter:none !important;backdrop-filter:none !important;filter:none !important;opacity:1 !important;-webkit-mask-image:none !important;mask-image:none !important;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:50;padding-top:max(12px, calc(env(safe-area-inset-top) + 8px)) !important} }
 .app-header,.book-tabs,.book-tabs button,.month-bar,.subtab-bar{-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 .app-header{background:#ffffff;position:relative;z-index:1}
 /* 3) 가계부 4개 원터치 칩 */
@@ -974,10 +974,12 @@ ul{margin:0;padding:0}
 }
 
 /* ============================== 실기기 피드백 8종 ============================== */
-/* 5) 상단 줄 고정 (모바일 포함) · html/body 배경 #ffffff · overflow-x:clip 으로 sticky 차단 방지 */
+/* 5) 상단 줄 고정 (모바일 포함) · html/body 배경 #ffffff · overflow-x:clip 으로 sticky 차단 방지
+   - body/상위 래퍼에는 overflow-x:hidden 을 두지 않는다(clip 미지원 브라우저에서 sticky 가 깨짐)
+   - 상단 바는 완전 불투명 흰 배경 + 높은 z-index(50) + isolation 으로 아래 카드가 절대 위로 올라오지 못한다 */
 html, body{background:#ffffff}
 body{overflow-x:clip}
-.topbar{position:sticky !important;top:0 !important;z-index:30 !important;background:#ffffff !important;border-bottom:1px solid var(--line) !important;padding-top:calc(10px + env(safe-area-inset-top, 0px)) !important;padding-bottom:8px !important}
+.topbar{position:sticky !important;top:0 !important;z-index:50 !important;background:#ffffff !important;border-bottom:1px solid var(--line) !important;padding-top:calc(10px + env(safe-area-inset-top, 0px)) !important;padding-bottom:8px !important;isolation:isolate !important}
 
 /* 2) 내역 수정 날짜·시간(선택) 칸 iOS 기본 폭 튀어나옴 방지 (2차: 부모 래퍼 클리핑 + appearance/height 고정) */
 input[type="date"], input[type="time"]{-webkit-appearance:none;appearance:none;display:block;width:100%;max-width:100%;min-width:0;height:42px;box-sizing:border-box}
@@ -1012,11 +1014,10 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .tag-report-empty-note{font-size:11.5px;color:var(--muted);font-weight:600;padding:8px 2px 4px}
 
 /* 8) 통계 상단 필터 컴팩트 (2~3줄) */
-.stats-top-card{padding:10px 11px;margin-top:10px;position:sticky;top:calc(var(--topbar-h, 55px) + 10px);z-index:25;background:#ffffff;box-shadow:0 1px 2px rgba(30,36,33,.05),0 10px 22px -18px rgba(30,36,33,.35)}
+.stats-top-card{padding:10px 11px}
 .stats-top-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;flex-wrap:nowrap}
 .stats-head-row .month-nav{display:inline-flex;align-items:center;gap:2px;flex:none}
 .stats-head-row .stats-month-lbl{font-size:13.5px;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
-.stats-head-row .stats-book-note{font-size:10.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stats-toolbar.compact{display:flex;flex-direction:column;gap:5px;margin-top:6px;margin-bottom:0;min-width:0}
 .stats-toolbar.compact .stats-row{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:nowrap}
 .stats-toolbar.compact .seg{width:auto;flex:none;min-width:0;padding:2px;border-radius:10px;gap:2px}

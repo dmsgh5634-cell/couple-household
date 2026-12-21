@@ -3475,7 +3475,6 @@
           '<b class="stats-month-lbl nowrap">' + esc(monthLabel(ui.month)) + ' 통계</b>' +
           '<button type="button" class="mn-btn" data-action="month-next" aria-label="다음 달">›</button>' +
         '</div>' +
-        '<span class="note stats-book-note">' + esc(bookName(ui.bookId)) + '</span>' +
       '</div>' +
       '<div class="stats-toolbar compact">' +
         '<div class="stats-row stats-row-modes">' +
@@ -3514,7 +3513,7 @@
       var maxV = 1;
       trows.forEach(function (r) { maxV = Math.max(maxV, r.income, r.expense, r.transfer); });
       h += '<div class="card" id="statsTrendCard">' +
-        '<div class="between mb8"><h3>📈 최근 6개월 추이 <span class="muted small">월별 수입 · 지출 · 이체</span></h3></div>' +
+        '<div class="between mb8"><h3>📈 최근 6개월 추이</h3></div>' +
         '<div class="trend" id="statsTrendChart">' +
           trows.map(function (r) {
             return '<div class="trend-col" data-month="' + r.mk + '"><div class="trend-bars">' +
@@ -3546,9 +3545,7 @@
             '</div>';
           }).join('') +
         '</div>' +
-        '<p class="note mt8">추이는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') 기준입니다. 변화율은 선택한 탭(' + esc(statsKindLabel(kind)) + ') 기준 전월 대비입니다.</p>' +
       '</div>';
-      h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다.</p>';
       return h;
     }
 
@@ -3599,13 +3596,13 @@
         '<div class="donut-chart" data-chart-w="340" data-chart-h="220">' +
           calloutsHtml +
           '<div class="donut-box" data-hole-diameter="84" data-ring-r="54"><svg viewBox="0 0 168 168" aria-hidden="true">' + segs + '</svg>' +
-            '<div class="donut-center"><div class="l">' + centerLabel + '</div><div class="v num" style="font-size:' + centerFs + 'px">' + esc(centerTxt) + '</div><div class="l">' + esc(bookName(ui.bookId)) + '</div></div></div>' +
+            '<div class="donut-center"><div class="l">' + centerLabel + '</div><div class="v num" style="font-size:' + centerFs + 'px">' + esc(centerTxt) + '</div></div></div>' +
         '</div>' +
       '</div>' +
     '</div>';
 
     // 분류그룹별/분류별 지출 — 유일한 목록 카드 (2줄: 색상 점 + 아이콘 + 이름 전체 / 금액·%·N건 · 아래 100% 막대바)
-    h += '<div class="card" id="statsListCard"><div class="between mb8"><h3>' + (level === 'group' ? '분류그룹' : '분류') + '별 ' + esc(statsKindLabel(kind)) + '</h3><span class="note">항목을 탭하면 거래 내역을 보여줍니다</span></div>';
+    h += '<div class="card" id="statsListCard"><div class="between mb8"><h3>' + (level === 'group' ? '분류그룹' : '분류') + '별 ' + esc(statsKindLabel(kind)) + '</h3></div>';
     if (!groups.length) h += '<div class="empty">' + statsKindLabel(kind) + ' 내역이 없어요.</div>';
     else {
       var maxAmt = groups[0].amount || 1;
@@ -3625,8 +3622,6 @@
       h += '</div>';
     }
     h += '</div>';
-
-    h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다.</p>';
     return h;
   }
 
@@ -4330,7 +4325,6 @@
           return '<button type="button" class="' + (tab === t[0] ? 'active' : '') + '" role="tab" aria-selected="' + (tab === t[0] ? 'true' : 'false') + '" data-action="tag-report-tab" data-tab="' + t[0] + '">' + t[1] + '</button>';
         }).join('') +
       '</div></div>' +
-      '<p class="note">유형 탭에서 선택한 보고서만 봅니다. “순서 편집”으로 카드 순서를 바꾸고, 그룹 안에 리포트(항목 · 추이 · 카드별 · 분류별 · 분류별 추이)를 추가·편집·삭제합니다. 설정은 ledger_settings.extra에 저장되며, extra 컬럼이 없는 v1 DB에서는 브라우저(localStorage)에 보관됩니다.</p>' +
     '</div>';
     if (!groups.length) h += '<div class="card"><div class="empty">보고서 그룹이 없어요. “＋ 그룹 추가”로 만들어 보세요.</div></div>';
     groups.forEach(function (g) {
@@ -5021,10 +5015,6 @@
     if (ui.screen !== 'app') return;
     renderSidebar();
     renderTopbar();
-    try {
-      var tbEl = byId('topbar');
-      if (tbEl) document.documentElement.style.setProperty('--topbar-h', Math.round(tbEl.getBoundingClientRect().height) + 'px');
-    } catch (e) { /* ignore */ }
     renderBottomNav();
     renderSummary();
     renderView();
@@ -9553,10 +9543,6 @@
     // ---- 보고서 캐러셀 폭 변경(회전·리사이즈) 시 현재 카드 재안착 + 높이 재동기화 ----
     var rcResizeTimer = null;
     window.addEventListener('resize', function () {
-      try {
-        var tbR = document.querySelector('#topbar');
-        if (tbR) document.documentElement.style.setProperty('--topbar-h', Math.round(tbR.getBoundingClientRect().height) + 'px');
-      } catch (e) { /* ignore */ }
       if (ui.view !== 'tags') return;
       clearTimeout(rcResizeTimer);
       rcResizeTimer = setTimeout(reflowReportCarousels, 120);

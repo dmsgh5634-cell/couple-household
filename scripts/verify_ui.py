@@ -217,6 +217,46 @@ def go_home(page, width):
     page.wait_for_timeout(220)
 
 
+def topbar_overlap_metrics(page, scroll_ys=(0, 120, 300)):
+    """현재 화면에서 상단 바(.topbar)와 콘텐츠 카드의 겹침 여부를 scrollY 0/120/300 에서 측정한다."""
+    out = []
+    for sy in scroll_ys:
+        page.evaluate("window.scrollTo(0, %d)" % sy)
+        page.wait_for_timeout(150)
+        out.append(page.evaluate("""() => {
+          const tb = document.querySelector('#topbar'), v = document.querySelector('#viewRoot');
+          if (!tb || !v) return null;
+          const tr = tb.getBoundingClientRect(), cs = getComputedStyle(tb);
+          const m = cs.backgroundColor.match(/rgba?\\(([^)]+)\\)/);
+          const alpha = m ? (m[1].split(',').length >= 4 ? parseFloat(m[1].split(',')[3]) : 1) : 0;
+          const kids = Array.from(v.children).filter(e => getComputedStyle(e).display !== 'none');
+          const first = kids[0] || null; const fr = first ? first.getBoundingClientRect() : null;
+          const cards = Array.from(v.querySelectorAll('.card'));
+          const maxZ = Math.max(0, ...cards.map(c => { const z = parseInt(getComputedStyle(c).zIndex, 10); return isNaN(z) ? 0 : z; }));
+          const xs = [tr.left + Math.min(40, tr.width / 4), tr.left + tr.width / 2, tr.right - Math.min(40, tr.width / 4)];
+          const yb = Math.min(innerHeight - 1, tr.bottom - 2);
+          const hits = xs.map(x => { const e = document.elementFromPoint(x, yb); return !!(e && e.closest && e.closest('#topbar')); });
+          const stickyUnder = Array.from(v.querySelectorAll('*')).filter(e => {
+            const p = getComputedStyle(e).position; if (p !== 'sticky' && p !== 'fixed') return false;
+            const r = e.getBoundingClientRect(); return r.top < tr.bottom - 0.5 && r.bottom > tr.top + 0.5;
+          }).map(e => (e.className || '').toString().slice(0, 30));
+          return {sy: Math.round(window.scrollY), tbTop: tr.top, tbBottom: tr.bottom, tbPos: cs.position, tbZ: parseInt(cs.zIndex, 10) || 0, alpha,
+            maxCardZ: maxZ, firstTop: fr ? fr.top : null, firstPos: first ? getComputedStyle(first).position : null,
+            hits, stickyUnder, overflow: document.documentElement.scrollWidth - innerWidth};
+        }"""))
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(120)
+    return out
+
+
+def topbar_overlap_ok(metrics):
+    return bool(metrics) and all(
+        m and abs(m["tbTop"]) <= 1 and m["tbPos"] == "sticky" and m["alpha"] == 1 and m["tbZ"] > m["maxCardZ"]
+        and all(m["hits"]) and m["stickyUnder"] == [] and m["overflow"] <= 0 for m in metrics) \
+        and metrics[0]["firstTop"] is not None and metrics[0]["firstTop"] >= metrics[0]["tbBottom"] + 6 \
+        and metrics[0]["firstPos"] != "sticky"
+
+
 def open_settings_tab(page, tab):
     """더보기 폴더형 메뉴: 현재 상세 화면이면 ‹ 더보기로 돌아간 뒤 해당 하위 메뉴로 진입."""
     if page.locator('#viewRoot .settings-folder-item').count() == 0:
@@ -1144,20 +1184,31 @@ def run_demo_viewport(browser, name, width, height):
     r.check("통계 상단 카드 — 상단 바와 겹치지 않고 10px 여유(스크롤 전) · 첫 도넛 카드도 월 헤더 아래로 겹침 없음",
             bool(st_ctrl) and st_ctrl["top"]["t"] >= st_ctrl["topbarBottom"] + 1 and st_ctrl["donut"]["t"] >= st_ctrl["top"]["b"] + 1 and st_ctrl["top"]["h"] <= 130,
             str({k: st_ctrl[k] for k in ("topbarBottom", "top", "donut")} if st_ctrl else None))
-    # 스크롤 후에도 '2026년 12월 통계' 월 헤더 카드는 상단 바 바로 아래에 고정(겹침 없음) · 상단 바가 불투명 배경으로 내용을 가림
-    page.evaluate("window.scrollTo(0, 220)"); page.wait_for_timeout(180)
-    st_scrolled = page.evaluate("""() => {
-      const c = document.querySelector('#statsTopCard'), tb = document.querySelector('#topbar');
-      if (!c || !tb) return null;
-      const cr = c.getBoundingClientRect(), tr = tb.getBoundingClientRect(), cs = getComputedStyle(tb), cc = getComputedStyle(c);
-      return {sy: Math.round(window.scrollY), syFloat: window.scrollY, cardTop: cr.top, cardBottom: cr.bottom, tbTop: tr.top, tbBottom: tr.bottom,
-        tbZ: cs.zIndex, cardZ: cc.zIndex, tbBg: cs.backgroundColor, cardBg: cc.backgroundColor, cardPos: cc.position};
-    }""")
-    r.check("통계 스크롤 후 — 월 헤더 카드가 상단 바 아래에 고정(겹침 0) · 상단 바 불투명 배경으로 내용 가림",
-            bool(st_scrolled) and st_scrolled["sy"] > 100 and st_scrolled["cardTop"] >= st_scrolled["tbBottom"] + 1
-            and abs(st_scrolled["tbTop"]) <= 1 and int(st_scrolled["tbZ"]) > int(st_scrolled["cardZ"])
-            and st_scrolled["tbBg"] == "rgb(255, 255, 255)" and st_scrolled["cardBg"] == "rgb(255, 255, 255)" and st_scrolled["cardPos"] == "sticky",
-            str(st_scrolled))
+    # 스크롤 전·중·후(scrollY 0/120/300) 모두: 상단 바는 불투명 흰 배경(alpha=1)·최상위 z-index 로 고정되고 어떤 카드도 위로 올라오지 않는다(시각적/좌표적 겹침 0)
+    #  · 통계 월 헤더 카드는 이중 sticky 를 없애 상단 바와 절대 겹치지 않고(첫 카드 상단 여백 10px) 스크롤 시 상단 바 뒤로 자연스럽게 지나간다
+    st_scrolls = []
+    for sy in (0, 120, 300):
+        page.evaluate("window.scrollTo(0, %d)" % sy); page.wait_for_timeout(160)
+        st_scrolls.append(page.evaluate("""() => {
+          const tb = document.querySelector('#topbar'); if (!tb) return null;
+          const tr = tb.getBoundingClientRect(), cs = getComputedStyle(tb);
+          const v = document.querySelector('#viewRoot'); const first = v.querySelector('.card');
+          const cards = Array.from(v.querySelectorAll('.card'));
+          const maxZ = Math.max.apply(null, cards.map(c => { const z = parseInt(getComputedStyle(c).zIndex, 10); return isNaN(z) ? 0 : z; }));
+          const xs = [tr.left + Math.min(40, tr.width / 4), tr.left + tr.width / 2, tr.right - Math.min(40, tr.width / 4)];
+          const yb = Math.min(innerHeight - 1, tr.bottom - 2);
+          const hits = xs.map(x => { const e = document.elementFromPoint(x, yb); return !!(e && e.closest && e.closest('#topbar')); });
+          const m = cs.backgroundColor.match(/rgba?\\(([^)]+)\\)/); const alpha = m ? (m[1].split(',').length >= 4 ? parseFloat(m[1].split(',')[3]) : 1) : 0;
+          return {sy: Math.round(window.scrollY), tbTop: tr.top, tbBottom: tr.bottom, tbPos: cs.position, tbZ: parseInt(cs.zIndex, 10) || 0, alpha,
+            maxCardZ: maxZ, hits, overflow: document.documentElement.scrollWidth - innerWidth,
+            firstTop: first ? first.getBoundingClientRect().top : null, firstPos: first ? getComputedStyle(first).position : null};
+        }"""))
+    ok_scrolls = all(
+        s and abs(s["tbTop"]) <= 1 and s["tbPos"] == "sticky" and s["tbZ"] > s["maxCardZ"] and s["alpha"] == 1 and all(s["hits"]) and s["overflow"] <= 0
+        for s in st_scrolls)
+    r.check("통계 스크롤 0/120/300 — 상단 바 불투명(alpha=1)·최상위 z-index 고정 · 어떤 카드도 상단 바 위로 올라오지 않음(겹침 0) · 월 헤더 카드 이중 sticky 없음",
+            ok_scrolls and st_scrolls[0]["firstTop"] >= st_scrolls[0]["tbBottom"] + 6 and st_scrolls[0]["firstPos"] != "sticky",
+            str(st_scrolls))
     page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(150)
     # 저축·종신보험 분류도 자동 제외 없이 통계 지출 합계에 포함(고정지출 가계부에 적금·청약·종신보험 내역 존재)
     select_book(page, BOOK_FIXED); page.wait_for_timeout(180)
@@ -1186,6 +1237,18 @@ def run_demo_viewport(browser, name, width, height):
     r.check("통계 — 사용자별 비중 카드 완전 삭제", page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot") and page.locator('#viewRoot [data-action="stats-user"]').count() == 0)
     top_stats = page.evaluate("""() => { const c = document.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); return {h: Math.round(r.height), rows: rows.length}; }""")
     r.check("통계 상단 필터 컴팩트 2~3줄", bool(top_stats) and top_stats["rows"] <= 3 and top_stats["h"] <= 130, str(top_stats))
+    # 남아 있던 부가 안내/설명 문구 제거 — 하단 기준 문구 · 항목 탭 안내 · 월별 수입/지출/이체 부제 · 도넛 가운데 가계부명 · 상단 가계부명 note
+    stats_clean = page.evaluate("""() => {
+      const v = document.querySelector('#viewRoot'); const txt = v.innerText;
+      return {txt,
+        donutL: Array.from(document.querySelectorAll('.donut-center .l')).map(e => e.textContent.trim()),
+        notes: Array.from(v.querySelectorAll('p.note, .stats-book-note')).map(e => e.textContent.trim()),
+        hasListHint: txt.includes('항목을 탭하면'), hasBasis: txt.includes('기준입니다'), hasTrendSub: txt.includes('월별 수입 · 지출 · 이체')};
+    }""")
+    r.check("통계 — 남은 안내/설명 문구 제거(하단 기준 문구 · 항목 탭 안내 · 도넛 가계부명 · 상단 가계부명 note · note 0)",
+            not stats_clean["hasListHint"] and not stats_clean["hasBasis"] and not stats_clean["hasTrendSub"]
+            and stats_clean["notes"] == [] and stats_clean["donutL"] == ["총 지출"],
+            str({k: stats_clean[k] for k in ("donutL", "notes", "hasListHint", "hasBasis", "hasTrendSub")}))
     # 도넛 — 기존 범례(.legend) 없음 · 조각 바깥 지시선(꺾은선) + 외부 2줄 라벨(분류명 / %) · 가운데 금액 구멍 맞춤 · 하단 목록 카드 1개
     stats_top = page.evaluate("""() => {
       const root = document.querySelector('#viewRoot');
@@ -1411,12 +1474,25 @@ def run_demo_viewport(browser, name, width, height):
             page.locator("#statsTrendChart .trend-bar").count() == 18 and page.locator("#statsTrendChart .trend-bar.trf").count() == 6
             and page.locator("#statsTrendList .trend-month-row").count() == 6
             and "수입" in trend_card and "지출" in trend_card and "이체" in trend_card)
+    r.check("추이 보기 — 부가 설명 문구 제거(상단 부제·하단 기준/변화율 문구 없음 · 핵심 라벨/금액만)",
+            "기준입니다" not in trend_card and "월별 수입 · 지출 · 이체" not in trend_card
+            and page.locator("#statsTrendCard p.note").count() == 0
+            and page.locator("#viewRoot > p.note").count() == 0,
+            trend_card.replace("\n", " ")[:140])
     r.check("추이 보기 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
     page.click('#viewRoot [data-action="stats-mode"][data-val="breakdown"]'); page.wait_for_timeout(150)
     page.click('#viewRoot [data-action="stats-level"][data-val="group"]'); page.wait_for_timeout(150)
 
     # ===== 후속 보강 2: 보고서(태그 리포트) 상단 유형 탭 · 커스텀 그룹/리포트 =====
     go_view(page, "tags", width)
+    # 보고서 화면 — 긴 유형 안내 문단 제거 + 첫 카드가 상단 바와 겹치지 않고 10px 여유(스크롤 전)
+    tags_txt0 = page.inner_text("#viewRoot")
+    r.check("보고서 — 상단 유형 안내 문단 제거(‘유형 탭에서 선택한 보고서만…’ 설명 문구 없음)",
+            "유형 탭에서 선택한" not in tags_txt0 and "ledger_settings.extra에 저장되며" not in tags_txt0 and "순서 편집”으로 카드 순서를" not in tags_txt0,
+            tags_txt0.replace("\n", " ")[:140])
+    tags_top = page.evaluate("""() => { const tb = document.querySelector('#topbar').getBoundingClientRect(); const c = document.querySelector('#viewRoot > .card'); if (!c) return null; const r = c.getBoundingClientRect(); return {tbBottom: tb.bottom, cardTop: r.top, cardPos: getComputedStyle(c).position}; }""")
+    r.check("보고서 — 첫 카드가 상단 바와 겹치지 않고 10px 여유(스크롤 전)",
+            bool(tags_top) and tags_top["cardTop"] >= tags_top["tbBottom"] + 6 and tags_top["cardPos"] != "sticky", str(tags_top))
     tabs0 = page.eval_on_selector_all('.report-tabbar [data-action="tag-report-tab"]', "els => els.map(e => [e.dataset.tab, e.textContent.trim(), e.classList.contains('active')])")
     r.check("보고서 — 상단 분류별 | 카드별 | 태그별 세그먼트 탭(기본 분류별)", tabs0 == [["category", "분류별", True], ["card", "카드별", False], ["tag", "태그별", False]], str(tabs0))
     r.check("보고서 — 분류별 탭: 분류별 리포트만 표시",
@@ -1927,6 +2003,28 @@ def run_demo_viewport(browser, name, width, height):
             str(big_fit))
     page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); s.transactions = s.transactions.filter(t => t.id !== 'qa-huge-donut-1'); localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s)); }""")
     page.reload(wait_until="load"); page.wait_for_timeout(320)
+
+    # ===== 모든 메인 탭(홈·통계·보고서·더보기) + 홈 서브탭 + 더보기 하위 화면 — 상단 바와 카드 겹침 0 =====
+    for _label, _view in (("홈", "calendar"), ("통계", "stats"), ("보고서", "tags"), ("더보기", "settings")):
+        go_home(page, width)
+        if _view != "calendar":
+            go_view(page, _view, width)
+        _ms = topbar_overlap_metrics(page)
+        r.check(f"상단 겹침 0 — {_label} 탭(스크롤 0/120/300) · 상단 바 불투명(alpha=1)·최상위 z-index · 첫 카드 10px 여유 · 이중 sticky 없음",
+                topbar_overlap_ok(_ms), str(_ms))
+    for _sub in ("daily", "assets", "cards", "budgets"):
+        go_home(page, width); go_view(page, _sub, width)
+        _ms = topbar_overlap_metrics(page)
+        r.check(f"상단 겹침 0 — 홈 › {_sub} 서브탭(스크롤 0/120/300)", topbar_overlap_ok(_ms), str(_ms))
+    page.click("#headerSearchBtn"); page.wait_for_timeout(220)
+    _ms = topbar_overlap_metrics(page)
+    r.check("상단 겹침 0 — 검색 화면(스크롤 0/120/300)", topbar_overlap_ok(_ms), str(_ms))
+    go_view(page, "settings", width)
+    for _tab in ("general", "master", "recurring", "sms", "excel", "data"):
+        open_settings_tab(page, _tab); page.wait_for_timeout(120)
+        _ms = topbar_overlap_metrics(page)
+        r.check(f"상단 겹침 0 — 더보기 › {_tab} 하위 화면(스크롤 0/120/300)", topbar_overlap_ok(_ms), str(_ms))
+    go_view(page, "settings", width)
 
     # 스크린샷
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -2939,8 +3037,8 @@ def run_ui7(browser, name, width, height):
     exp_lr = "12px" if width < 1024 else "26px"
     r.check("2) iOS safe-area 패딩 — .topbar padding-top: calc(10px + env(safe-area-inset-top, 0px)) (기본 10px) + 좌우 여백 유지",
             hd["cssTop"] and hd["pt"] == "10px" and hd["pl"] == exp_lr and hd["pr"] == exp_lr, str({k: hd[k] for k in ("cssTop", "pt", "pl", "pr")}))
-    r.check("2) 상단 줄 고정 — .topbar position:sticky top:0 z-index 30 + 흰 배경 + 하단 구분선(모바일 포함)",
-            hd["cssSticky"] and hd["pos"] == "sticky" and hd["z"] == "30" and hd["bg"] == "rgb(255, 255, 255)" and hd["borderBottom"] == "1px"
+    r.check("2) 상단 줄 고정 — .topbar position:sticky top:0 z-index 50 + 흰 배경 + 하단 구분선(모바일 포함)",
+            hd["cssSticky"] and hd["pos"] == "sticky" and hd["z"] == "50" and hd["bg"] == "rgb(255, 255, 255)" and hd["borderBottom"] == "1px"
             and hd["htmlBg"] == "rgb(255, 255, 255)" and hd["bodyBg"] == "rgb(255, 255, 255)" and hd["bodyOverflowX"] in ("clip", "visible"), str({k: hd[k] for k in ("cssSticky", "pos", "z", "bg", "borderBottom", "htmlBg", "bodyBg", "bodyOverflowX")}))
     r.check("2) safe-area 배경 — .topbar 흰 배경이 화면 최상단(0)부터 덮고 첫 줄(가계부 칩)이 10px 아래에서 시작",
             hd["top"] == 0 and hd["hdrTop"] >= 10 and hd["bg"] == "rgb(255, 255, 255)", str({k: hd[k] for k in ("top", "hdrTop", "bg")}))
@@ -3660,7 +3758,7 @@ def run_feedback8(browser, name, width, height):
 
     # ---------- 5) 상단 줄 고정 (sticky) ----------
     sticky = page.evaluate("""() => { const t = document.querySelector('.topbar'); const cs = getComputedStyle(t); const anc = ['.main-col', '.app-shell'].map(sel => { const e = document.querySelector(sel); const c = getComputedStyle(e); return {sel, ox: c.overflowX, oy: c.overflowY}; }); return {pos: cs.position, top: cs.top, z: cs.zIndex, bg: cs.backgroundColor, bb: cs.borderBottomWidth, pt: cs.paddingTop, pb: cs.paddingBottom, htmlBg: getComputedStyle(document.documentElement).backgroundColor, bodyBg: getComputedStyle(document.body).backgroundColor, bodyOx: getComputedStyle(document.body).overflowX, bodyOy: getComputedStyle(document.body).overflowY, anc}; }""")
-    r.check("5) .topbar sticky top:0 z-index 30 · 흰 배경 · 하단 구분선 · padding-top calc(10px + safe-area)", sticky["pos"] == "sticky" and sticky["top"] == "0px" and sticky["z"] == "30" and sticky["bg"] == "rgb(255, 255, 255)" and sticky["bb"] == "1px" and sticky["pt"] == "10px" and sticky["pb"] == "8px", str(sticky))
+    r.check("5) .topbar sticky top:0 z-index 50 · 흰 배경 · 하단 구분선 · padding-top calc(10px + safe-area)", sticky["pos"] == "sticky" and sticky["top"] == "0px" and sticky["z"] == "50" and sticky["bg"] == "rgb(255, 255, 255)" and sticky["bb"] == "1px" and sticky["pt"] == "10px" and sticky["pb"] == "8px", str(sticky))
     r.check("5) html/body 배경 #ffffff · 상위 래퍼 overflow hidden 없음(sticky 차단 없음)", sticky["htmlBg"] == "rgb(255, 255, 255)" and sticky["bodyBg"] == "rgb(255, 255, 255)" and sticky["bodyOx"] in ("clip", "visible") and sticky["bodyOy"] == "visible" and all(a["ox"] in ("visible", "clip") and a["oy"] == "visible" for a in sticky["anc"]), str({k: sticky[k] for k in ("htmlBg", "bodyBg", "bodyOx", "bodyOy", "anc")}))
     go_home(page, width)
     go_view(page, "daily", width)
@@ -3719,7 +3817,7 @@ def run_feedback8(browser, name, width, height):
     r.check("8) 통계 — '사용자별 비중' 카드·버튼 완전 삭제", bool(st) and not st["hasUserCard"] and not st["hasUserText"] and st["userBtns"] == 0, str(st))
     r.check("8) 통계 — 분류/추이 · 분류그룹/분류 · 지출/수입/이체 컨트롤 유지 + 저축·종신보험 제외 토글 제거", bool(st) and st["mode"] == 2 and st["kind"] and st["level"] == 2 and st["toggle"] == 0 and not st["toggleText"], str(st))
     r.check("8) 통계 — 분류그룹/분류 세그먼트가 분류/추이 오른쪽(같은 줄)에 배치", bool(st) and st["modeR"] and st["levelR"] and st["kindR"] and abs(st["levelR"]["t"] - st["modeR"]["t"]) <= 1 and st["levelR"]["l"] >= st["modeR"]["r"] - 0.5 and st["kindR"]["l"] >= st["levelR"]["r"] - 0.5, str({k: st[k] for k in ("modeR", "levelR", "kindR")} if st else None))
-    r.check("8) 통계 — 상단 바/월 헤더와 첫 카드 겹침 0 (스크롤 전 · 월 헤더 고정 카드)", bool(st) and st["cardTop"] >= st["topbarBottom"] + 1 and st["donutTop"] >= st["cardBottom"] + 1 and st["cardPos"] == "sticky", str({k: st[k] for k in ("topbarBottom", "cardTop", "cardBottom", "donutTop", "cardPos")} if st else None))
+    r.check("8) 통계 — 상단 바/월 헤더와 첫 카드 겹침 0 (스크롤 전 · 카드 상단 여백 10px · 이중 sticky 없음)", bool(st) and st["cardTop"] >= st["topbarBottom"] + 6 and st["donutTop"] >= st["cardBottom"] + 1 and st["cardPos"] != "sticky", str({k: st[k] for k in ("topbarBottom", "cardTop", "cardBottom", "donutTop", "cardPos")} if st else None))
     donut0 = page.inner_text(".donut-center")
     page.click('#statsTopCard [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
     donut_income = page.inner_text(".donut-center")
@@ -7598,7 +7696,7 @@ def run_tabbar_icons(browser):
     css_text = page.evaluate("() => Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\\n')")
     r.check("1) CSS — 하단 탭바 bottom: calc(12px + env(safe-area-inset-bottom, 0px)) · 본문 padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px))",
             re.search(r"\.bottom-nav\{[^}]*bottom:calc\(12px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None
-            and re.search(r"\.view-root\{[^}]*padding:0 12px calc\(112px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None,
+            and re.search(r"\.view-root\{[^}]*padding:10px 12px calc\(112px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None,
             "css patterns")
 
     m = page.evaluate("""() => {
