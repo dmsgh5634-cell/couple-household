@@ -2298,18 +2298,41 @@
   // ===========================================================================
   // 6. 앱 셸 (사이드바 · 상단 · 하단 내비 · 요약)
   // ===========================================================================
+  // 미니멀 선형(stroke) SVG 아이콘 — 사이드바·하단 탭 공용 (currentColor 상속)
+  var UI_ICONS = {
+    home: '<path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-5.5h5V20"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.8"/><path d="M3.5 9.5h17M8 3.2v3.4M16 3.2v3.4"/>',
+    daily: '<path d="M8.5 6h11.5M8.5 12h11.5M8.5 18h11.5"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+    stats: '<path d="M4 20h16"/><path d="M7.5 20v-6.5M12 20V6M16.5 20v-9.5"/>',
+    report: '<path d="M6.5 3.5h7.5l4 4v13H6.5z"/><path d="M14 3.5v4h4M9.5 12h5.5M9.5 16h5.5"/>',
+    assets: '<path d="M3.5 9.5 12 4l8.5 5.5"/><path d="M5.5 10v8M10 10v8M14 10v8M18.5 10v8"/><path d="M3.5 20.5h17"/>',
+    cards: '<rect x="3" y="6" width="18" height="12.5" rx="2.8"/><path d="M3 10.5h18M6.5 15h3"/>',
+    budgets: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4V2.2M12 21.8V20M4 12H2.2M21.8 12H20"/>',
+    todo: '<rect x="4" y="4" width="16" height="16" rx="3.2"/><path d="m8.5 12.2 2.4 2.4 4.8-5"/>',
+    categories: '<path d="M3.5 7.8a2.2 2.2 0 0 1 2.2-2.2h3.8l2 2h7a2.2 2.2 0 0 1 2.2 2.2v7a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2z"/>',
+    tags: '<path d="M3.5 12.3V5.8a2.3 2.3 0 0 1 2.3-2.3h6.5l8 8-8 8z"/><circle cx="8.2" cy="8.2" r="1.4"/>',
+    recurring: '<path d="M17 2.8 20.2 6 17 9.2"/><path d="M3.5 11V9a3 3 0 0 1 3-3h13.7"/><path d="M7 21.2 3.8 18 7 14.8"/><path d="M20.5 13v2a3 3 0 0 1-3 3H3.8"/>',
+    sms: '<path d="M5.5 4.5h13a2.2 2.2 0 0 1 2.2 2.2v7.6a2.2 2.2 0 0 1-2.2 2.2h-7.8L6.2 19.6v-3.1h-.7a2.2 2.2 0 0 1-2.2-2.2V6.7a2.2 2.2 0 0 1 2.2-2.2z"/>',
+    settings: '<path d="M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20"/><circle cx="15" cy="7" r="2.4"/><circle cx="9" cy="17" r="2.4"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>',
+    more: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    book: '<path d="M5 3.8h9.5a3 3 0 0 1 3 3V20a3 3 0 0 0-3-3H5z"/><path d="M5 3.8a2 2 0 0 0-2 2V17a2 2 0 0 1 2-2h11.5"/>'
+  };
+  function svgIcon(name) {
+    return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' + (UI_ICONS[name] || '') + '</svg>';
+  }
   var NAV_GROUPS = [
-    { title: '메인', items: [['calendar', '📅', '달력'], ['daily', '📋', '일일 내역'], ['stats', '📊', '통계'], ['tags', '🏷️', '보고서']] },
-    { title: '자산과 계획', items: [['assets', '🏦', '자산'], ['cards', '💳', '카드'], ['budgets', '🎯', '예산']] }
+    { title: '메인', items: [['calendar', 'calendar', '달력'], ['daily', 'daily', '일일 내역'], ['stats', 'stats', '통계'], ['tags', 'report', '보고서']] },
+    { title: '자산과 계획', items: [['assets', 'assets', '자산'], ['cards', 'cards', '카드'], ['budgets', 'budgets', '예산']] }
   ];
   // PC 좌측 사이드바 — 자주 찾는 설정·관리 화면 바로가기
   var SIDE_SETTINGS = [
-    ['categories', '🗂️', '분류 관리', { tab: 'master', master: 'categories' }],
-    ['tags', '🏷️', '태그 관리', { tab: 'master', master: 'tags' }],
-    ['assets_cards', '💳', '자산·카드 관리', { tab: 'master', master: 'assets' }],
-    ['recurring', '📆', '고정 금액 관리', { tab: 'recurring' }],
-    ['sms', '💬', '문자 자동화/테스터', { tab: 'sms' }],
-    ['general', '⚙️', '기준정보·데이터 상태', { tab: 'general' }]
+    ['categories', 'categories', '분류 관리', { tab: 'master', master: 'categories' }],
+    ['tags', 'tags', '태그 관리', { tab: 'master', master: 'tags' }],
+    ['assets_cards', 'cards', '자산·카드 관리', { tab: 'master', master: 'assets' }],
+    ['recurring', 'recurring', '고정 금액 관리', { tab: 'recurring' }],
+    ['sms', 'sms', '문자 자동화/테스터', { tab: 'sms' }],
+    ['general', 'settings', '기준정보·데이터 상태', { tab: 'general' }]
   ];
   function sideSettingActive(opt) {
     if (!opt || ui.view !== 'settings') return false;
@@ -2324,7 +2347,7 @@
 
   function renderSidebar() {
     var h = '';
-    h += '<div class="side-brand"><div class="logo">📒</div><div class="side-brand-txt"><div class="name">' + esc(store.settings.householdName || '우리 가계부') + '</div><div class="sub">부부 전용 가계부</div></div></div>';
+    h += '<div class="side-brand"><div class="logo">' + svgIcon('book') + '</div><div class="side-brand-txt"><div class="name">' + esc(store.settings.householdName || '우리 가계부') + '</div><div class="sub">부부 전용 가계부</div></div></div>';
     // 데스크탑 사이드 가계부 전환 탭
     h += '<div class="side-books" role="tablist" aria-label="가계부 전환">';
     store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (b) {
@@ -2335,9 +2358,9 @@
     NAV_GROUPS.forEach(function (g) {
       h += '<div class="side-group"><div class="side-title">' + esc(g.title) + '</div>';
       g.items.forEach(function (it) {
-        h += '<button type="button" class="side-item' + (ui.view === it[0] ? ' active' : '') + '" data-action="nav" data-view="' + it[0] + '"><span class="ic">' + it[1] + '</span><span>' + esc(it[2]) + '</span></button>';
+        h += '<button type="button" class="side-item' + (ui.view === it[0] ? ' active' : '') + '" data-action="nav" data-view="' + it[0] + '"><span class="ic">' + svgIcon(it[1]) + '</span><span>' + esc(it[2]) + '</span></button>';
         if (it[0] === 'tags') {
-          h += '<button type="button" class="side-item" data-action="side-todo-memo"><span class="ic">✅</span><span>TODO·메모</span></button>';
+          h += '<button type="button" class="side-item" data-action="side-todo-memo"><span class="ic">' + svgIcon('todo') + '</span><span>TODO·메모</span></button>';
         }
       });
       h += '</div>';
@@ -2345,12 +2368,12 @@
     h += '<div class="side-group side-settings-group"><div class="side-title">설정 · 관리</div>';
     SIDE_SETTINGS.forEach(function (s) {
       var o = s[3] || {};
-      h += '<button type="button" class="side-item side-setting-item' + (sideSettingActive(o) ? ' active' : '') + '" data-action="side-settings" data-tab="' + esc(o.tab || '') + '"' + (o.master ? ' data-master="' + esc(o.master) + '"' : '') + '><span class="ic">' + s[1] + '</span><span>' + esc(s[2]) + '</span></button>';
+      h += '<button type="button" class="side-item side-setting-item' + (sideSettingActive(o) ? ' active' : '') + '" data-action="side-settings" data-tab="' + esc(o.tab || '') + '"' + (o.master ? ' data-master="' + esc(o.master) + '"' : '') + '><span class="ic">' + svgIcon(s[1]) + '</span><span>' + esc(s[2]) + '</span></button>';
     });
-    h += '<button type="button" class="side-item' + (ui.view === 'search' ? ' active' : '') + '" data-action="nav" data-view="search"><span class="ic">🔎</span><span>검색</span></button>';
+    h += '<button type="button" class="side-item' + (ui.view === 'search' ? ' active' : '') + '" data-action="nav" data-view="search"><span class="ic">' + svgIcon('search') + '</span><span>검색</span></button>';
     h += '</div>';
     h += '<div class="side-group"><div class="side-title">더보기</div>' +
-      '<button type="button" class="side-item' + (ui.view === 'settings' && !(ui.settingsTab || '') ? ' active' : '') + '" data-action="nav" data-view="settings"><span class="ic">⚙️</span><span>설정 · 더보기</span></button>' +
+      '<button type="button" class="side-item' + (ui.view === 'settings' && !(ui.settingsTab || '') ? ' active' : '') + '" data-action="nav" data-view="settings"><span class="ic">' + svgIcon('settings') + '</span><span>설정 · 더보기</span></button>' +
     '</div>';
     h += '<div class="side-foot">' +
       '<div class="side-mode">' + (isSupabaseSession() ? '🔐 Supabase 연동 중: ' + esc(session.email || '') + '<br>실시간 동기화 · ' + syncStatusLabel() : '🧪 데모 모드 · localStorage') + '</div>' +
@@ -2414,11 +2437,11 @@
     var v = ui.view;
     var homeActive = HOME_ACTIVE_VIEWS.indexOf(v) >= 0;
     var h = '';
-    h += '<button type="button" class="bn-item' + (homeActive ? ' active' : '') + '" data-action="nav" data-view="calendar"><span class="ic">🏠</span><span class="bn-lbl">홈</span></button>';
-    h += '<button type="button" class="bn-item' + (v === 'stats' ? ' active' : '') + '" data-action="nav" data-view="stats"><span class="ic">📊</span><span class="bn-lbl">통계</span></button>';
+    h += '<button type="button" class="bn-item' + (homeActive ? ' active' : '') + '" data-action="nav" data-view="calendar"><span class="ic">' + svgIcon('home') + '</span><span class="bn-lbl">홈</span></button>';
+    h += '<button type="button" class="bn-item' + (v === 'stats' ? ' active' : '') + '" data-action="nav" data-view="stats"><span class="ic">' + svgIcon('stats') + '</span><span class="bn-lbl">통계</span></button>';
     h += '<div class="bn-center"><button type="button" class="bn-plus" id="navQuickAdd" data-action="quick-tx" aria-label="신규 내역 추가" title="신규 내역">＋</button></div>';
-    h += '<button type="button" class="bn-item' + (v === 'tags' ? ' active' : '') + '" data-action="nav" data-view="tags"><span class="ic">🏷️</span><span class="bn-lbl">보고서</span></button>';
-    h += '<button type="button" class="bn-item' + (v === 'settings' ? ' active' : '') + '" data-action="nav" data-view="settings"><span class="ic">☰</span><span class="bn-lbl">더보기</span></button>';
+    h += '<button type="button" class="bn-item' + (v === 'tags' ? ' active' : '') + '" data-action="nav" data-view="tags"><span class="ic">' + svgIcon('report') + '</span><span class="bn-lbl">보고서</span></button>';
+    h += '<button type="button" class="bn-item' + (v === 'settings' ? ' active' : '') + '" data-action="nav" data-view="settings"><span class="ic">' + svgIcon('more') + '</span><span class="bn-lbl">더보기</span></button>';
     byId('bottomNav').innerHTML = h;
   }
 

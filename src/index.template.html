@@ -365,7 +365,7 @@ ul{margin:0;padding:0}
 .ptr-indicator.loading .ptr-spin{animation:ptrspin .8s linear infinite}
 @keyframes ptrspin{to{transform:rotate(360deg)}}
 
-.toast-root{position:fixed;left:0;right:0;bottom:74px;z-index:200;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 14px}
+.toast-root{position:fixed;left:0;right:0;bottom:calc(88px + env(safe-area-inset-bottom, 0px));z-index:200;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;padding:0 14px}
 @media (min-width:1024px){ .toast-root{bottom:26px} }
 .toast{background:#1e2421;color:#fff;padding:9px 14px;border-radius:12px;font-size:12.5px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.25);max-width:100%}
 .toast.ok{background:#14532d}
@@ -387,7 +387,7 @@ ul{margin:0;padding:0}
 :root{--expense-warm:#d9482b}
 .topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 12px 0;display:flex;flex-direction:column;gap:5px;min-width:0}
 @media (min-width:1024px){ .topbar{padding:max(12px, calc(env(safe-area-inset-top) + 8px)) 26px 0;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:5px;position:sticky;top:0;z-index:30;background:#ffffff;background-image:none;-webkit-backdrop-filter:none;backdrop-filter:none} }
-.view-root{min-width:0;padding:0 12px calc(92px + env(safe-area-inset-bottom));flex:1}
+.view-root{min-width:0;padding:0 12px calc(112px + env(safe-area-inset-bottom, 0px));flex:1}
 @media (min-width:1024px){ .view-root{padding:0 26px 44px} }
 
 /* 상단 슬림 헤더 (1줄) */
@@ -496,16 +496,23 @@ ul{margin:0;padding:0}
 .tx-compact .tx-amount.inc{color:var(--income)}
 .tx-registrant{font-size:9.5px;color:var(--muted);font-weight:600;white-space:nowrap}
 
-/* 하단 고정 5칸 내비게이션 (중앙 돌출 +) */
-.bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;grid-template-columns:1fr 1fr 66px 1fr 1fr;align-items:end;height:60px;padding:3px 4px calc(3px + env(safe-area-inset-bottom));background:rgba(255,255,255,.97);backdrop-filter:blur(8px);border-top:1px solid var(--line);overflow:visible}
-.bottom-nav .bn-item{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:52px;font-size:10px;font-weight:700;color:var(--ink-2);min-width:0;padding:0 2px}
-.bottom-nav .bn-item .ic{font-size:17px;line-height:1}
-.bottom-nav .bn-item .bn-lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-size:10px;line-height:1.2}
+/* 하단 플로팅 5칸 내비게이션 (중앙 돌출 + · 홈 인디케이터 위로 띄움 · 미니멀 선형 SVG 아이콘) */
+.bottom-nav{position:fixed;left:10px;right:10px;bottom:calc(12px + env(safe-area-inset-bottom, 0px));z-index:40;display:grid;grid-template-columns:1fr 1fr 62px 1fr 1fr;align-items:end;height:62px;padding:5px 6px;background:rgba(255,255,255,.98);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 28px -14px rgba(30,36,33,.32),0 2px 8px rgba(30,36,33,.07);overflow:visible}
+.bottom-nav .bn-item{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;height:50px;font-size:10px;font-weight:700;color:var(--muted);min-width:0;padding:0 2px;border-radius:14px}
+.bottom-nav .bn-item .ic{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;line-height:0;font-size:0}
+.bottom-nav .bn-item .ic svg{width:22px;height:22px;display:block}
+.bottom-nav .bn-item .bn-lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-size:10px;line-height:1.2;letter-spacing:-.01em}
 .bottom-nav .bn-item.active{color:var(--accent)}
+.bottom-nav .bn-item.active .ic svg{stroke-width:2.1}
 .bottom-nav .bn-center{display:flex;align-items:flex-start;justify-content:center;height:100%;position:relative}
-.bottom-nav .bn-plus{position:absolute;top:-19px;width:54px;height:54px;border-radius:50%;background:var(--accent);color:#fff;font-size:28px;font-weight:600;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px -4px rgba(15,118,110,.55),0 2px 6px rgba(0,0,0,.15);border:3px solid var(--surface)}
+.bottom-nav .bn-plus{position:absolute;top:-20px;width:52px;height:52px;border-radius:50%;background:var(--accent);color:#fff;font-size:27px;font-weight:600;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px -4px rgba(15,118,110,.55),0 2px 6px rgba(0,0,0,.15);border:3px solid var(--surface)}
 .bottom-nav .bn-plus:active{transform:scale(.96)}
 @media (min-width:1024px){ .bottom-nav{display:none} }
+/* 사이드바·하단 탭 공용 미니멀 선형 아이콘 */
+.ic svg{display:block;flex:none}
+.side-item .ic{display:inline-flex;align-items:center;justify-content:center;line-height:0;font-size:0;flex:none}
+.side-item .ic svg{width:17px;height:17px}
+.side-brand .logo svg{width:20px;height:20px}
 
 /* 전체 화면 신규 내역 입력 (+ 버튼) */
 .entry-backdrop{align-items:stretch;padding:0}

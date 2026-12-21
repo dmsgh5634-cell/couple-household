@@ -720,11 +720,11 @@ def run_demo_viewport(browser, name, width, height):
     if mobile:
         # --- 6. 하단 5칸 내비게이션 ---
         bn_texts = page.eval_on_selector_all(".bottom-nav .bn-item", "els => els.map(e => e.textContent.trim())")
-        r.check("하단 5칸 내비 — 홈·통계·보고서·더보기 + 중앙 원형 +", bn_texts == ["🏠홈", "📊통계", "🏷️보고서", "☰더보기"] and page.is_visible(".bn-plus") and "＋" in page.inner_text(".bn-plus"), str(bn_texts))
+        r.check("하단 5칸 내비 — 홈·통계·보고서·더보기 + 중앙 원형 + · 선형 SVG 아이콘", bn_texts == ["홈", "통계", "보고서", "더보기"] and page.is_visible(".bn-plus") and "＋" in page.inner_text(".bn-plus") and page.locator(".bottom-nav .bn-item .ic svg").count() == 4, str(bn_texts))
         bn_fit = page.evaluate("""() => Array.from(document.querySelectorAll('.bottom-nav .bn-lbl')).map(b => b.scrollWidth <= b.clientWidth + 1)""")
         r.check("하단 탭 라벨 잘림 없음", all(bn_fit), str(bn_fit))
-        bn_style = page.evaluate("""() => { const n = document.querySelector('.bottom-nav'); const p = document.querySelector('.bn-plus'); const cs = getComputedStyle(n); const nr = n.getBoundingClientRect(), pr = p.getBoundingClientRect(); return {pos: cs.position, plusRadius: getComputedStyle(p).borderRadius, protrude: Math.round(nr.top - pr.top), w: Math.round(nr.width), bottom: Math.round(nr.bottom)}; }""")
-        r.check("하단 내비 고정 + 중앙 + 돌출 원형 버튼", bn_style["pos"] == "fixed" and bn_style["protrude"] > 5 and bn_style["w"] == 390 and bn_style["bottom"] == height and ("%" in bn_style["plusRadius"] or bn_style["plusRadius"] == "27px"), str(bn_style))
+        bn_style = page.evaluate("""() => { const n = document.querySelector('.bottom-nav'); const p = document.querySelector('.bn-plus'); const cs = getComputedStyle(n); const nr = n.getBoundingClientRect(), pr = p.getBoundingClientRect(); return {pos: cs.position, plusRadius: getComputedStyle(p).borderRadius, protrude: Math.round(nr.top - pr.top), w: Math.round(nr.width), bottom: Math.round(nr.bottom), gap: Math.round(window.innerHeight - nr.bottom), radius: parseFloat(cs.borderTopLeftRadius)}; }""")
+        r.check("하단 내비 고정 + 중앙 + 돌출 원형 버튼 (하단에서 띄운 플로팅 바)", bn_style["pos"] == "fixed" and bn_style["protrude"] > 5 and 350 <= bn_style["w"] <= 380 and bn_style["gap"] >= 10 and bn_style["radius"] >= 16 and ("%" in bn_style["plusRadius"] or bn_style["plusRadius"] == "26px"), str(bn_style))
         # --- 5. 달력 + 선택 날짜 내역 한 화면 ---
         lm = layout_metrics(page)
         ok_order = (lm["header"] and lm["month"] and lm["subtabs"] and lm["summary"] and lm["cal"] and lm["day"] and lm["bnav"])
@@ -3627,7 +3627,7 @@ def run_feedback8(browser, name, width, height):
     # ---------- 6) 하단 탭 이름 변경 · 상단 헤딩 보고서 ----------
     if mobile:
         bn6 = page.eval_on_selector_all(".bottom-nav .bn-item", "els => els.map(e => e.textContent.trim())")
-        r.check("6) 하단 탭 라벨 '태그보고서' → '보고서'", bn6 == ["🏠홈", "📊통계", "🏷️보고서", "☰더보기"], str(bn6))
+        r.check("6) 하단 탭 라벨 '태그보고서' → '보고서'", bn6 == ["홈", "통계", "보고서", "더보기"], str(bn6))
     else:
         sb6 = page.eval_on_selector_all('#sidebar .side-item[data-view="tags"]', "els => els.map(e => e.textContent.trim())")
         r.check("6) 사이드바 메뉴 라벨 '보고서'", bool(sb6) and "보고서" in sb6[0] and "태그" not in sb6[0], str(sb6))
@@ -7539,6 +7539,95 @@ def run_desktop_pc(browser):
     return r
 
 
+
+def run_tabbar_icons(browser):
+    """18차 — 하단 탭바 홈 인디케이터 회피(플로팅) + 미니멀 선형 SVG 아이콘."""
+    r = Runner("tabbar: ")
+    # ---------- 모바일 390 ----------
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    page = ctx.new_page()
+    r.attach(page, "tabbar")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page); page.wait_for_timeout(300)
+
+    css_text = page.evaluate("() => Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\\n')")
+    r.check("1) CSS — 하단 탭바 bottom: calc(12px + env(safe-area-inset-bottom, 0px)) · 본문 padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px))",
+            re.search(r"\.bottom-nav\{[^}]*bottom:calc\(12px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None
+            and re.search(r"\.view-root\{[^}]*padding:0 12px calc\(112px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None,
+            "css patterns")
+
+    m = page.evaluate("""() => {
+      const px = v => Math.round(v * 10) / 10;
+      const n = document.querySelector('.bottom-nav'); const ns = getComputedStyle(n); const nr = n.getBoundingClientRect();
+      const items = Array.from(n.querySelectorAll('.bn-item'));
+      const plus = document.querySelector('.bn-plus'); const pr = plus.getBoundingClientRect();
+      const icons = Array.from(n.querySelectorAll('.bn-item .ic svg')).map(sv => {
+        const cs = getComputedStyle(sv); const b = sv.getBoundingClientRect();
+        return {w: px(b.width), h: px(b.height), fill: cs.fill, stroke: cs.stroke, sw: parseFloat(cs.strokeWidth), kids: sv.children.length,
+                ariaHidden: sv.getAttribute('aria-hidden'), parentColor: getComputedStyle(sv.parentElement).color, cur: getComputedStyle(sv).color};
+      });
+      const itemInfo = items.map(it => { const b = it.getBoundingClientRect(); const cs = getComputedStyle(it); return {view: it.dataset.view, label: it.textContent.trim(), color: cs.color, bottom: px(b.bottom), h: px(b.height), icTxt: (it.querySelector('.ic')||{ textContent: '' }).textContent.trim(), active: it.classList.contains('active')}; });
+      return {gap: px(window.innerHeight - nr.bottom), w: px(nr.width), left: px(nr.left), h: px(nr.height), radius: parseFloat(ns.borderTopLeftRadius), bg: ns.backgroundColor,
+              itemBottomGap: px(nr.bottom - Math.min(...items.map(it => it.getBoundingClientRect().bottom))),
+              shadow: ns.boxShadow, icons, itemInfo, plusTop: px(pr.top), plusBottom: px(pr.bottom), navTop: px(nr.top), iconsCount: icons.length};
+    }""")
+    r.check("2) 모바일 390 — 탭바가 화면 하단에서 12px 이상 띄워진 플로팅 바(좌우 여백 10px·둥근 모서리) + 탭 내용물이 바닥에 붙지 않음",
+            m["gap"] >= 10 and m["left"] >= 8 and m["w"] <= 374 and m["radius"] >= 16 and m["shadow"] != "none" and m["itemBottomGap"] >= 4,
+            f"gap={m['gap']} left={m['left']} w={m['w']} radius={m['radius']} itemBottomGap={m['itemBottomGap']}")
+    r.check("3) 라벨(탭 아이템) 하단이 화면 바닥에서 ≥ 16px 위 — 홈 인디케이터에 가리지 않음",
+            (m["gap"] + m["itemBottomGap"]) >= 16,
+            f"gap+itemBottomGap={m['gap'] + m['itemBottomGap']}")
+    r.check("4) 하단 탭 아이콘 4개 모두 미니멀 선형 SVG (fill:none · currentColor stroke · 1.6~2.2px · 18~26px · 단순 도형 ≤4개 · 이모지 0)",
+            m["iconsCount"] == 4 and all(i["fill"] == "none" and i["stroke"] != "none" and 1.6 <= i["sw"] <= 2.2 and 18 <= i["w"] <= 26 and 18 <= i["h"] <= 26 and 1 <= i["kids"] <= 4 and i["ariaHidden"] == "true" and i["cur"] == i["parentColor"] for i in m["icons"])
+            and all(not re.search(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2300-\u23FF]", it["icTxt"]) for it in m["itemInfo"]),
+            str(m["icons"]))
+    home_item = [it for it in m["itemInfo"] if it["view"] == "calendar"][0]
+    stats_item = [it for it in m["itemInfo"] if it["view"] == "stats"][0]
+    r.check("5) 활성 탭 = 포인트 컬러(accent) · 비활성 탭 = 차분한 회색 톤 (아이콘·라벨 동일 currentColor)",
+            home_item["active"] and home_item["color"] == "rgb(15, 118, 110)" and (not stats_item["active"]) and stats_item["color"] == "rgb(139, 145, 139)" and stats_item["color"] != home_item["color"],
+            f"home={home_item['color']} stats={stats_item['color']}")
+    r.check("6) 라벨 = 홈·통계·보고서·더보기 · 중앙 + 돌출 유지",
+            [it["label"] for it in m["itemInfo"]] == ["홈", "통계", "보고서", "더보기"] and m["plusTop"] < m["navTop"] - 5,
+            f"{[it['label'] for it in m['itemInfo']]} plusTop={m['plusTop']} navTop={m['navTop']}")
+
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)"); page.wait_for_timeout(220)
+    sc = page.evaluate("""() => { const n = document.querySelector('.bottom-nav').getBoundingClientRect(); const p = document.querySelector('.bn-plus').getBoundingClientRect(); const last = document.querySelector('#viewRoot').lastElementChild; const lr = last ? last.getBoundingClientRect() : null; const vr = document.querySelector('#viewRoot'); const pb = parseFloat(getComputedStyle(vr).paddingBottom); return {navTop: Math.round(n.top), plusTop: Math.round(p.top), lastBottom: lr ? Math.round(lr.bottom) : null, pb: Math.round(pb), overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+    r.check("7) 최하단 스크롤 — 본문 마지막 내용이 탭바·돌출 + 버튼 위에 여유롭게 표시(가림 0) · 가로 넘침 0",
+            sc["pb"] >= 100 and sc["lastBottom"] is not None and sc["lastBottom"] <= sc["plusTop"] and sc["overflow"] <= 0,
+            str(sc))
+    page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(150)
+
+    act = []
+    for v in ("stats", "tags", "settings", "calendar"):
+        page.click(f'.bn-item[data-view="{v}"]'); page.wait_for_timeout(200)
+        act.append(page.evaluate("""v => { const it = document.querySelector('.bn-item[data-view="' + v + '"]'); const sv = it.querySelector('.ic svg'); return {v, active: it.classList.contains('active'), color: getComputedStyle(it).color, sw: parseFloat(getComputedStyle(sv).strokeWidth)}; }""", v))
+    r.check("8) 탭 전환 시 active 아이콘 강조(선 굵기 2.1 · accent) · 비활성 1.8", all(a["active"] and a["color"] == "rgb(15, 118, 110)" and abs(a["sw"] - 2.1) < 0.05 for a in act), str(act))
+
+    r.check("9) 모바일 콘솔/JS 오류 0", len([e for e in r.errors if "favicon" not in e]) == 0, str(r.errors[:3]))
+    ctx.close()
+
+    # ---------- 데스크탑 1280 ----------
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = ctx.new_page()
+    r.attach(page, "tabbar-pc")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page); page.wait_for_timeout(300)
+    side = page.evaluate("""() => {
+      const ics = Array.from(document.querySelectorAll('#sidebar .side-item .ic'));
+      const svgInfo = Array.from(document.querySelectorAll('#sidebar .side-item .ic svg')).map(sv => { const cs = getComputedStyle(sv); const b = sv.getBoundingClientRect(); return {fill: cs.fill, stroke: cs.stroke, sw: parseFloat(cs.strokeWidth), w: Math.round(b.width), h: Math.round(b.height), kids: sv.children.length}; });
+      const emoji = ics.filter(e => /[\\u{1F000}-\\u{1FAFF}\\u2600-\\u27BF\\u2300-\\u23FF]/u.test(e.textContent)).length;
+      const brandLogo = document.querySelector('#sidebar .side-brand .logo svg');
+      return {ics: ics.length, svgN: svgInfo.length, emoji, brandSvg: !!brandLogo, navHidden: getComputedStyle(document.querySelector('.bottom-nav')).display === 'none', overflow: document.documentElement.scrollWidth - window.innerWidth, svgs: svgInfo};
+    }""")
+    r.check("10) PC 1280 — 사이드바 메뉴 아이콘도 동일 선형 SVG(currentColor·1.8px·17px)로 통일 · 이모지 0 · 로고 SVG · 하단 탭바 숨김 · 가로 넘침 0",
+            side["ics"] >= 16 and side["svgN"] == side["ics"] and side["emoji"] == 0 and side["brandSvg"] and side["navHidden"] and side["overflow"] <= 0
+            and all(s["fill"] == "none" and s["stroke"] != "none" and 1.6 <= s["sw"] <= 2.1 and 14 <= s["w"] <= 20 and 1 <= s["kids"] <= 4 for s in side["svgs"]),
+            str(side))
+    r.check("11) PC 콘솔/JS 오류 0", len([e for e in r.errors if "favicon" not in e]) == 0, str(r.errors[:3]))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -7616,6 +7705,8 @@ def main() -> int:
             runners.extend(run_ios_ptr(browser))
         if want("reset"):
             runners.append(run_reset_all_mock(browser))
+        if want("tabbar"):
+            runners.append(run_tabbar_icons(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]
