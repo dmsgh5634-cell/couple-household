@@ -46,6 +46,11 @@
      - 보고서 탭 다중 리포트 카드 가로 스와이프 캐러셀(scroll-snap x · 카드 폭=트랙 폭 · 칩/< >/점 · 추가 시 새 카드 포커스 · 드릴/편집/순서/삭제 유지)
      - PC(1280) 함쑤 스타일: 252px 좌측 사이드바(가계부 전환 · + 내역 추가 · 메인 메뉴 · 설정 바로가기) · 넓은 메인 달력(큰 셀 + 주요 내역 요약) · 날짜 선택 우측 상세 패널
 
+  9) 카드 탭 → 카드 클릭 → 카드별 사용 내역 팝업(`cardtab`, 데모 · 모바일390/데스크탑1280):
+     카드 실적 카드 행 클릭 가능 UI(cursor:pointer · 우측 › · role=button · tabindex=0) · 클릭 시 #catDrillModal 에 해당 카드 지출 목록(현재 표시 월 · 카드 실적 기간 · 전체 가계부 합산 · 수입/다른 달 제외) ·
+     건수·합계·목록이 카드 탭 행 금액과 일치 · 내역 클릭 시 내역 수정 모달 연결 · 수정/삭제 후 팝업과 카드 탭 행 즉시 갱신 ·
+     즉시결제 카드(은호네이버) · 키보드 Enter 활성화 · 상단 월 이동(이전 달) 기준 일치 · 가로 넘침 0
+
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
   LD_LIBRARY_PATH=/workspace/.pw-libs/extracted/usr/lib/x86_64-linux-gnu:/workspace/.pw-libs/extracted/lib/x86_64-linux-gnu \
@@ -3904,6 +3909,7 @@ def _catdrill_modal_info(page):
       return {
         title: q('.modal-head h2').trim(), countTxt: q('#catDrillCount').trim(), totalTxt: q('#catDrillTotal').trim(), metaTxt: q('#catDrillMeta').trim(),
         dataCount: m.dataset.drillCount, dataTotal: m.dataset.drillTotal, parent: m.dataset.parent, catKey: m.dataset.catKey || '', cardKey: m.dataset.cardKey || '', cardName: m.dataset.cardName || '',
+        cardTab: m.dataset.cardTab || '', cardId: m.dataset.cardId || '', month: m.dataset.month || '', periodFrom: m.dataset.periodFrom || '', periodTo: m.dataset.periodTo || '',
         items: Array.from(m.querySelectorAll('.tx-item')).map(e => ({id: e.dataset.id, hasDate: /\\d{4}-\\d{2}-\\d{2}/.test(e.innerText), text: e.innerText})),
         box: {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom)},
         vw: window.innerWidth, vh: window.innerHeight,
@@ -3989,6 +3995,252 @@ def _carddrill_expected(page, card_key=None, report_tags=None, period="month"):
         meta: pick.map(t => ({ id: t.id, date: t.date, time: t.time || '', amount: t.amount, merchant: t.merchant || '', tags: t.tags || [] }))
       };
     }""", {"cardKey": card_key, "reportTags": report_tags or [], "period": period})
+
+
+def _cardtab_expected(page, mk=None):
+    """카드 탭 카드 실적 집계 기대값 — 전체 가계부 · 지출 · 카드별 · 카드 실적 기간(perfStartDay) · 기준 월(mk)."""
+    return page.evaluate("""(opts) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const pad = n => String(n).padStart(2, '0');
+      const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+      const now = new Date();
+      const mk = opts.mk || (now.getFullYear() + '-' + pad(now.getMonth() + 1));
+      const p = mk.split('-').map(Number); const y = p[0], m = p[1];
+      const msd = Math.max(1, Math.min(28, Number(s.settings.monthStartDay) || 1));
+      const rangeFor = (sd) => {
+        sd = Math.max(1, Math.min(28, Number(sd) || 1));
+        if (sd === 1) return { from: mk + '-01', to: ymd(new Date(y, m, 0)) };
+        return { from: ymd(new Date(y, m - 1, sd)), to: ymd(new Date(y, m, sd - 1)) };
+      };
+      const monthRange = rangeFor(msd);
+      const cards = (s.cards || []).filter(c => c.active !== false);
+      const out = { mk, monthRange, cards: {} };
+      for (const c of cards) {
+        const sd = Number(c.perfStartDay) || 1;
+        const r = sd === msd ? monthRange : rangeFor(sd);
+        const rows = s.transactions.filter(t => t.kind === 'expense' && t.cardId === c.id && t.date >= r.from && t.date <= r.to);
+        rows.sort((a, b) => {
+          if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+          const ta = a.time || '', tb = b.time || '';
+          if (ta !== tb) { if (!ta) return 1; if (!tb) return -1; return ta < tb ? 1 : -1; }
+          const ca = a.createdAt || '', cb = b.createdAt || '';
+          if (ca !== cb) return ca < cb ? 1 : -1;
+          return 0;
+        });
+        out.cards[c.id] = {
+          id: c.id, name: c.name, from: r.from, to: r.to, perfStartDay: sd,
+          count: rows.length,
+          total: rows.reduce((x, t) => x + Number(t.amount || 0), 0),
+          ids: rows.map(t => t.id),
+          meta: rows.map(t => ({ id: t.id, date: t.date, time: t.time || '', amount: t.amount, merchant: t.merchant || '' }))
+        };
+      }
+      return out;
+    }""", {"mk": mk})
+
+
+def _cardtab_rows(page):
+    """카드 탭(카드 실적)의 카드 행 DOM 정보 — 클릭 가능 여부·커서·우측 ›·표시 금액."""
+    return page.evaluate("""() => Array.from(document.querySelectorAll('#viewRoot .card-perf')).map(e => {
+      const amtEl = e.querySelector('.right .bold.num');
+      const chev = e.querySelector('.cp-chev');
+      const cr = chev ? chev.getBoundingClientRect() : null;
+      const er = e.getBoundingClientRect();
+      const cs = getComputedStyle(e);
+      return {
+        cardId: e.dataset.cardId || '', action: e.dataset.action || '', name: e.dataset.cardName || '',
+        amount: Number((((amtEl || {}).textContent) || '').replace(/[^0-9]/g, '') || 0),
+        amountTxt: (((amtEl || {}).textContent) || '').trim(),
+        role: e.getAttribute('role') || '', tabindex: e.getAttribute('tabindex') || '',
+        cursor: cs.cursor, chevText: chev ? chev.textContent.trim() : '',
+        chevVisible: !!(chev && cr && cr.width > 0 && cr.height > 0 && cr.right <= er.right + 1),
+        aria: e.getAttribute('aria-label') || '', title: e.getAttribute('title') || '',
+        w: Math.round(er.width), h: Math.round(er.height)
+      };
+    })""")
+
+
+def run_cardtab(browser, name, width, height):
+    """카드 탭 → 카드 행 클릭 → 해당 카드 사용 내역 팝업(#catDrillModal) → 내역 수정/삭제 즉시 반영 · 월 이동 기준 일치 검증 (데모)."""
+    r = Runner(f"cardtab-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"cardtab-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+
+    # ---------- 0) QA 거래 시딩(로컬 데모 localStorage만 — 운영 DB 무관) ----------
+    page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const bookId = '11111111-1111-4111-8111-111111111101';
+      const c = s.categories.find(x => x.parent === '식비' && x.name === '외식') || s.categories[0];
+      const now = new Date(); const pad = n => String(n).padStart(2, '0');
+      const date = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const base = { bookId, date, time: '12:00', kind: 'expense', categoryId: c.id, assetId: null, toAssetId: null, cardId: null, memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString() };
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacardtab_a', amount: 11230, merchant: 'QA카드탭A', cardId: 'cd_1', time: '23:50', tags: ['QA'] }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacardtab_b', amount: 22340, merchant: 'QA카드탭B', cardId: 'cd_1', time: '23:40' }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacardtab_c', amount: 33450, merchant: 'QA카드탭C', cardId: 'cd_3', time: '23:30' }));
+      // 제외 대상: 수입(같은 카드) · 다른 달(지난달 15일) 같은 카드 지출
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacardtab_income', kind: 'income', amount: 999999, merchant: 'QA카드탭수입', cardId: 'cd_1' }));
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+      const prevDate = prev.getFullYear() + '-' + pad(prev.getMonth() + 1) + '-' + pad(prev.getDate());
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qacardtab_prev', date: prevDate, amount: 55555, merchant: 'QA카드탭지난달', cardId: 'cd_1' }));
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(450)
+    go_view(page, "cards", width)
+
+    # ---------- 1) 카드 탭 카드 행 — 클릭 가능 UI · 사용액 기대값 일치 ----------
+    exp = _cardtab_expected(page)
+    rows = _cardtab_rows(page)
+    r.check("1) 카드 탭 카드 실적 — 모든 활성 카드가 클릭 가능한 드릴다운 행(data-action=card-tab-drill · role=button · tabindex=0 · cursor:pointer · 우측 › 표시)",
+            len(rows) == len(exp["cards"]) and len(rows) >= 5 and all(
+                x["action"] == "card-tab-drill" and x["role"] == "button" and x["tabindex"] == "0" and x["cursor"] == "pointer"
+                and x["chevText"] == "›" and x["chevVisible"] and x["name"] == exp["cards"][x["cardId"]]["name"]
+                and x["aria"] and x["cardId"] in exp["cards"] for x in rows),
+            str([(x["cardId"], x["action"], x["cursor"], x["chevText"], x["chevVisible"]) for x in rows]))
+    r.check("1) 카드 행 사용액 = 카드 실적 집계(전체 가계부 · 해당 카드 지출 · 현재 표시 월) 기대값과 일치",
+            all(x["amount"] == exp["cards"][x["cardId"]]["total"] for x in rows),
+            str([(x["cardId"], x["amount"], exp["cards"][x["cardId"]]["total"]) for x in rows]))
+    e1 = exp["cards"]["cd_1"]
+    e3 = exp["cards"]["cd_3"]
+    r.check("1) 카드별 내역 기준 — QA 거래(소이신한 A·B · 은호네이버 C) 포함 · 같은 카드 수입·지난달 지출은 제외",
+            "tx_qacardtab_a" in e1["ids"] and "tx_qacardtab_b" in e1["ids"] and "tx_qacardtab_income" not in e1["ids"]
+            and "tx_qacardtab_prev" not in e1["ids"] and "tx_qacardtab_c" in e3["ids"] and "tx_qacardtab_c" not in e1["ids"],
+            f"cd1={e1['count']}/{e1['total']} cd3={e3['count']}/{e3['total']}")
+
+    # ---------- 2) 카드 행 클릭 → 해당 카드 내역 팝업 ----------
+    row1 = next(x for x in rows if x["cardId"] == "cd_1")
+    page.click('#viewRoot .card-perf[data-card-id="cd_1"]'); page.wait_for_timeout(260)
+    mi = _catdrill_modal_info(page)
+    r.check("2) 카드 행 클릭 → 해당 카드 내역 팝업(#catDrillModal) 열림 · 헤더 카드명(소이신한) · 건수/합계가 카드 탭 행 금액과 일치",
+            mi is not None and page.locator(".cat-drill-backdrop").count() == 1 and "소이신한" in mi["title"]
+            and mi["cardTab"] == "1" and mi["cardId"] == "cd_1" and mi["month"] == exp["mk"]
+            and mi["countTxt"] == f"{e1['count']}건" and mi["totalTxt"] == f"합계 {_won(e1['total'])}"
+            and mi["dataCount"] == str(e1["count"]) and mi["dataTotal"] == str(e1["total"])
+            and row1["amount"] == e1["total"],
+            f"modal={mi and (mi['title'], mi['countTxt'], mi['totalTxt'])} exp={e1['count']}/{e1['total']} row={row1['amount']}")
+    r.check("2) 팝업 목록 — 해당 카드 지출만(수입·다른 달 제외 · QA 거래 포함) · 최신순 정렬 · 날짜 표기",
+            mi is not None and [i["id"] for i in mi["items"]] == e1["ids"] and all(i["hasDate"] for i in mi["items"])
+            and _catdrill_order_ok(mi["items"], e1["meta"])
+            and "QA카드탭A" in page.inner_text("#catDrillModal") and "QA카드탭수입" not in page.inner_text("#catDrillModal")
+            and "QA카드탭지난달" not in page.inner_text("#catDrillModal"),
+            str(mi and [i["id"] for i in mi["items"]][:5]))
+    r.check("2) 팝업 기간 안내 — 현재 표시 월·카드 실적 기간(YYYY-MM-DD ~ YYYY-MM-DD)·전체 가계부 합산 · 레이아웃(화면 수용·세로 스크롤·가로 넘침 0)",
+            mi is not None and mi["periodFrom"] == e1["from"] and mi["periodTo"] == e1["to"]
+            and f"{e1['from']} ~ {e1['to']}" in mi["metaTxt"] and "전체 가계부 합산" in mi["metaTxt"] and "월" in mi["metaTxt"]
+            and mi["box"]["x"] >= 0 and mi["box"]["right"] <= mi["vw"] + 1 and mi["box"]["bottom"] <= mi["vh"] + 1
+            and mi["overflowY"] in ("auto", "scroll") and mi["modalOverflowX"] <= 0 and mi["docOverflow"] <= 0,
+            str(mi and {k: mi[k] for k in ("metaTxt", "box", "overflowY", "modalOverflowX", "docOverflow")}))
+    try:
+        SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(SHOT_DIR / f"cardtab_{name}.png"))
+    except Exception:
+        pass
+
+    # ---------- 3) 팝업 내역 클릭 → 내역 수정 모달 ----------
+    tid = e1["ids"][0]
+    old_amt = e1["meta"][0]["amount"]
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(240)
+    r.check("3) 팝업 내역 클릭 → '내역 수정'(#txEditModal) 모달 바로 열림 · 거래 id/금액 일치",
+            page.locator("#txEditModal").count() == 1 and "내역 수정" in page.inner_text("#txEditModal .modal-head")
+            and page.get_attribute("#txEditForm", "data-id") == tid
+            and _num(page.input_value('#txEditForm input[name="amount"]')) == old_amt,
+            f"tid={tid} amt={old_amt}")
+    page.click("#txEditModal .modal-close"); page.wait_for_timeout(220)
+    r.check("3) 내역 수정 모달 닫기(✕) → 카드 내역 팝업으로 복귀",
+            page.locator("#txEditModal").count() == 0 and page.locator("#catDrillModal").count() == 1
+            and page.locator("#catDrillModal .tx-item").count() == e1["count"])
+
+    # ---------- 4) 수정 저장 → 팝업·카드 탭 즉시 갱신 ----------
+    new_amt = 77770
+    delta = new_amt - old_amt
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(220)
+    page.fill('#txEditForm input[name="amount"]', str(new_amt)); page.wait_for_timeout(80)
+    page.click('#txEditForm button[type="submit"]'); page.wait_for_timeout(420)
+    mi_u = _catdrill_modal_info(page)
+    exp_u = _cardtab_expected(page)["cards"]["cd_1"]
+    stored_u = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); return t ? t.amount : null; }""", tid)
+    r.check("4) 수정 저장 → 카드 내역 팝업 합계 즉시 갱신(건수 유지 · 저장값 일치)",
+            page.locator("#txEditModal").count() == 0 and mi_u is not None
+            and mi_u["dataTotal"] == str(e1["total"] + delta) and mi_u["totalTxt"] == f"합계 {_won(e1['total'] + delta)}"
+            and mi_u["countTxt"] == f"{e1['count']}건" and mi_u["dataTotal"] == str(exp_u["total"]) and stored_u == new_amt,
+            f"modal={mi_u and mi_u['totalTxt']} exp={_won(e1['total'] + delta)} stored={stored_u}")
+    rows_u = _cardtab_rows(page)
+    row_u = next((x for x in rows_u if x["cardId"] == "cd_1"), None)
+    r.check("4) 수정 저장 후 카드 탭 카드 행 사용액 즉시 갱신",
+            row_u is not None and row_u["amount"] == e1["total"] + delta and row_u["amount"] == exp_u["total"]
+            and row_u["amountTxt"] == _won(e1["total"] + delta),
+            str(row_u and (row_u["amountTxt"], _won(e1["total"] + delta))))
+
+    # ---------- 5) 삭제 → 팝업·카드 탭 즉시 갱신 ----------
+    page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').click(); page.wait_for_timeout(220)
+    page.click('#txEditModal [data-action="tx-delete"]'); page.wait_for_timeout(220)
+    r.check("5) 내역 수정 모달 삭제 → 삭제 확인 대화상자 표시", page.locator('#modalRoot [data-action="confirm-ok"]').count() == 1)
+    page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(420)
+    mi_d = _catdrill_modal_info(page)
+    exp_d = _cardtab_expected(page)["cards"]["cd_1"]
+    rows_d = _cardtab_rows(page)
+    row_d = next((x for x in rows_d if x["cardId"] == "cd_1"), None)
+    still = page.evaluate("""(id) => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).transactions.some(x => x.id === id)""", tid)
+    r.check("5) 삭제 → 카드 내역 팝업이 남은 목록·합계·건수로 즉시 갱신(삭제 항목 제거)",
+            mi_d is not None and page.locator(f'#catDrillModal .tx-item[data-id="{tid}"]').count() == 0
+            and mi_d["countTxt"] == f"{exp_d['count']}건" and mi_d["totalTxt"] == f"합계 {_won(exp_d['total'])}"
+            and mi_d["dataCount"] == str(e1["count"] - 1) and mi_d["dataTotal"] == str(e1["total"] + delta - new_amt)
+            and still is False and "삭제했습니다" in page.inner_text("#toastRoot"),
+            str(mi_d and {k: mi_d[k] for k in ("countTxt", "totalTxt")}))
+    r.check("5) 삭제 후 카드 탭 카드 행 사용액 즉시 갱신",
+            row_d is not None and row_d["amount"] == exp_d["total"] and row_d["amount"] == e1["total"] + delta - new_amt,
+            str(row_d and (row_d["amount"], exp_d["total"])))
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+    r.check("5) 카드 내역 팝업 닫기 → 카드 탭 복귀", page.locator("#catDrillModal").count() == 0 and page.locator(".cat-drill-backdrop").count() == 0)
+
+    # ---------- 6) 즉시결제 카드(은호네이버) 행 클릭 ----------
+    page.click('#viewRoot .card-perf[data-card-id="cd_3"]'); page.wait_for_timeout(260)
+    mi3 = _catdrill_modal_info(page)
+    r.check("6) 즉시결제 카드(은호네이버) 행 클릭 → 해당 카드 내역 팝업 · 건수/합계/목록 일치",
+            mi3 is not None and "은호네이버" in mi3["title"] and mi3["cardId"] == "cd_3"
+            and mi3["countTxt"] == f"{e3['count']}건" and mi3["totalTxt"] == f"합계 {_won(e3['total'])}"
+            and [i["id"] for i in mi3["items"]] == e3["ids"] and "tx_qacardtab_c" in e3["ids"]
+            and mi3["modalOverflowX"] <= 0 and mi3["docOverflow"] <= 0,
+            str(mi3 and {k: mi3[k] for k in ("title", "countTxt", "totalTxt")}))
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+
+    # ---------- 7) 키보드(Enter)로 카드 행 활성화 ----------
+    page.locator('#viewRoot .card-perf[data-card-id="cd_2"]').focus()
+    page.keyboard.press("Enter"); page.wait_for_timeout(250)
+    mi_kb = _catdrill_modal_info(page)
+    e2 = exp["cards"]["cd_2"]
+    r.check("7) 키보드(Enter)로 카드 행 활성화 → 카드 내역 팝업 열림(role=button · tabindex=0)",
+            mi_kb is not None and mi_kb["cardId"] == "cd_2" and "은호현대" in mi_kb["title"]
+            and mi_kb["countTxt"] == f"{e2['count']}건" and mi_kb["totalTxt"] == f"합계 {_won(e2['total'])}",
+            str(mi_kb and {k: mi_kb[k] for k in ("title", "countTxt", "totalTxt")}))
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+
+    # ---------- 8) 상단 월 이동(이전 달) 후 카드 행 클릭 → 표시 중인 월 기준 일치 ----------
+    page.click('.month-bar [data-action="month-prev"]'); page.wait_for_timeout(260)
+    cur_mk = exp["mk"]
+    yy, mm = int(cur_mk[:4]), int(cur_mk[5:7])
+    prev_mk = f"{yy - 1}-12" if mm == 1 else f"{yy}-{mm - 1:02d}"
+    exp_prev = _cardtab_expected(page, prev_mk)
+    rows_prev = _cardtab_rows(page)
+    row_prev = next((x for x in rows_prev if x["cardId"] == "cd_1"), None)
+    page.click('#viewRoot .card-perf[data-card-id="cd_1"]'); page.wait_for_timeout(260)
+    mi_prev = _catdrill_modal_info(page)
+    e1_prev = exp_prev["cards"]["cd_1"]
+    r.check("8) 상단 월 이동(이전 달) 후 카드 행 클릭 → 표시 중인 이전 달 기준 건수·합계·기간·목록으로 팝업 표시",
+            row_prev is not None and row_prev["amount"] == e1_prev["total"]
+            and mi_prev is not None and mi_prev["month"] == prev_mk and mi_prev["cardId"] == "cd_1"
+            and mi_prev["countTxt"] == f"{e1_prev['count']}건" and mi_prev["totalTxt"] == f"합계 {_won(e1_prev['total'])}"
+            and mi_prev["periodFrom"] == e1_prev["from"] and mi_prev["periodTo"] == e1_prev["to"]
+            and "tx_qacardtab_prev" in e1_prev["ids"] and [i["id"] for i in mi_prev["items"]] == e1_prev["ids"],
+            f"month={mi_prev and mi_prev['month']} modal={mi_prev and (mi_prev['countTxt'], mi_prev['totalTxt'])} exp={e1_prev['count']}/{e1_prev['total']}")
+    page.click("#catDrillModal .modal-close"); page.wait_for_timeout(180)
+
+    r.check(f"cardtab {name} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
 
 
 def _card_report_rows(page):
@@ -7815,6 +8067,9 @@ def main() -> int:
         if want("carddrill"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_carddrill(browser, name, w, h))
+        if want("cardtab"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_cardtab(browser, name, w, h))
         if want("recurring"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_recurring_demo(browser, name, w, h))

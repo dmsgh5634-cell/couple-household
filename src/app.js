@@ -2015,11 +2015,12 @@
     });
     return b;
   }
-  function cardPerfRange(card) {
+  function cardPerfRangeForMonth(card, mk) {
     var sd = Number(card.perfStartDay) || 1;
-    if (sd === (Number(store.settings.monthStartDay) || 1)) return periodRange(ui.month);
-    return rangeForStartDay(ui.month, sd);
+    if (sd === (Number(store.settings.monthStartDay) || 1)) return periodRange(mk);
+    return rangeForStartDay(mk, sd);
   }
+  function cardPerfRange(card) { return cardPerfRangeForMonth(card, ui.month); }
   function cardUsage(cardId, from, to) {
     var sum = 0;
     store.transactions.forEach(function (t) {
@@ -3206,7 +3207,7 @@
       var cls = pct >= 100 ? '' : pct >= 70 ? 'warn' : '';
       if (pct >= 100) cls = '';
       var over = pct >= 100;
-      h += '<div class="card-perf">' +
+      h += '<div class="card-perf card-perf-tap" role="button" tabindex="0" data-action="card-tab-drill" data-card-id="' + esc(c.id) + '" data-card-name="' + esc(c.name) + '" title="카드 사용 내역 보기" aria-label="' + esc(c.name + ' ' + fmtWon(used) + ' 사용 내역 보기') + '">' +
         '<div class="between"><div class="row"><span class="dot" style="background:' + esc(c.color || '#334155') + ';width:10px;height:10px"></span><b>' + esc(c.name) + '</b>' +
         (c.instant && c.type === 'instant' ? '' : '<span class="badge">' + esc(CARD_TYPE_LABEL[c.type] || c.type) + '</span>') +
         (c.issuer ? '<span class="badge">' + esc(c.issuer) + '</span>' : '') +
@@ -3216,6 +3217,7 @@
           ? '<div class="progress mt8 ' + (over ? 'over' : cls) + '"><span style="width:' + Math.min(100, pct) + '%"></span></div>' +
             '<div class="small mt4 ' + (over ? 'okc' : 'muted') + '">' + (over ? '✓ 목표 달성! (+' + fmtWon(used - target) + ')' : '남은 실적 ' + fmtWon(target - used)) + ' · 기간 ' + esc(r.from) + ' ~ ' + esc(r.to) + '</div>'
           : '<div class="small muted mt4">기간 ' + esc(r.from) + ' ~ ' + esc(r.to) + ' · 이번 달 사용액</div>') +
+        '<span class="cp-chev" aria-hidden="true">›</span>' +
       '</div>';
     });
     h += '</div>';
@@ -4216,8 +4218,22 @@
     if (ca !== cb) return ca < cb ? 1 : -1;
     return 0;
   }
+  function cardTabDrillData(drill) {
+    // 카드 탭 → 카드 클릭: 카드 실적 집계와 동일한 기준(전체 가계부 합산 · 지출 · 해당 카드 · 카드 실적 기간 · 현재 표시 월)
+    var c = cardById(drill.cardId);
+    if (!c) return null;
+    var mk = drill.month || ui.month;
+    var r = cardPerfRangeForMonth(c, mk);
+    var txns = store.transactions.filter(function (t) {
+      return t.kind === 'expense' && t.cardId === c.id && t.date >= r.from && t.date <= r.to;
+    }).sort(catDrillSortDesc);
+    var total = txns.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    return { cardTab: true, card: c, rows: txns, total: total, count: txns.length, range: r, month: mk,
+      periodTxt: monthLabel(mk) + ' · ' + r.from + ' ~ ' + r.to + ' · 전체 가계부 합산' };
+  }
   function catDrillData(drill) {
     if (!drill) return null;
+    if (drill.cardTab) return cardTabDrillData(drill);
     var found = findTagReport(drill.groupId, drill.reportId);
     if (!found) return null;
     var report = found.report;
@@ -4242,15 +4258,21 @@
   function catDrillModalHtml(drill) {
     var d = catDrillData(drill);
     if (!d) return '';
-    var isCard = !!drill.cardKey;
-    var title = catDrillTitle(drill);
+    var isCardTab = !!drill.cardTab;
+    var isCard = isCardTab || !!drill.cardKey;
+    var title = isCardTab ? ((d.card && d.card.name) || drill.cardName || '카드') : catDrillTitle(drill);
     var emoji = isCard ? '💳' : (PARENT_EMOJI[drill.parent] || '📌');
-    var excludedNote = (!isCard && d.report.excludeCardTag) ? ' · 카드 태그 제외' : '';
-    var rf = (d.report.tags || []).filter(Boolean);
+    var excludedNote = (!isCard && d.report && d.report.excludeCardTag) ? ' · 카드 태그 제외' : '';
+    var rf = isCardTab ? [] : ((d.report && d.report.tags) || []).filter(Boolean);
     var tagNote = rf.length ? ' · 태그 #' + rf.join(' #') : '';
-    var attrs = ' data-group="' + esc(drill.groupId) + '" data-report="' + esc(drill.reportId) + '" data-parent="' + esc(drill.parent || '') + '"';
-    if (isCard) attrs += ' data-card-key="' + esc(drill.cardKey) + '" data-card-name="' + esc(drill.cardName || '') + '"';
-    else if (drill.catKey) attrs += ' data-cat-key="' + esc(drill.catKey) + '" data-cat="' + esc(drill.catName || '') + '"';
+    var attrs;
+    if (isCardTab) {
+      attrs = ' data-card-tab="1" data-card-id="' + esc(d.card.id) + '" data-card-name="' + esc(d.card.name || '') + '" data-month="' + esc(d.month) + '" data-period-from="' + esc(d.range.from) + '" data-period-to="' + esc(d.range.to) + '"';
+    } else {
+      attrs = ' data-group="' + esc(drill.groupId) + '" data-report="' + esc(drill.reportId) + '" data-parent="' + esc(drill.parent || '') + '"';
+      if (isCard) attrs += ' data-card-key="' + esc(drill.cardKey) + '" data-card-name="' + esc(drill.cardName || '') + '"';
+      else if (drill.catKey) attrs += ' data-cat-key="' + esc(drill.catKey) + '" data-cat="' + esc(drill.catName || '') + '"';
+    }
     var h = '<div class="modal-backdrop cat-drill-backdrop" data-action="modal-close">' +
       '<div class="modal cat-drill-modal" id="catDrillModal" role="dialog" aria-modal="true" aria-label="' + esc(title) + ' 내역"' + attrs + ' data-drill-count="' + d.count + '" data-drill-total="' + d.total + '">' +
         modalHead(emoji + ' ' + title) +
@@ -4268,10 +4290,12 @@
     return h;
   }
   function openCatDrill(drill) {
-    if (!drill || !drill.reportId || !(drill.parent || drill.cardKey)) return false;
-    var next = { groupId: drill.groupId || '', reportId: drill.reportId, parent: drill.parent || '', catKey: drill.catKey || null, catName: drill.catName || null, cardKey: drill.cardKey || null, cardName: drill.cardName || null };
+    if (!drill) return false;
+    if (drill.cardTab) { if (!drill.cardId) return false; }
+    else if (!drill.reportId || !(drill.parent || drill.cardKey)) return false;
+    var next = { groupId: drill.groupId || '', reportId: drill.reportId || '', parent: drill.parent || '', catKey: drill.catKey || null, catName: drill.catName || null, cardKey: drill.cardKey || null, cardName: drill.cardName || null, cardTab: !!drill.cardTab, cardId: drill.cardId || null, month: drill.month || null };
     var html = catDrillModalHtml(next);
-    if (!html) { toast('리포트를 찾을 수 없습니다', 'err'); return false; }
+    if (!html) { toast(drill.cardTab ? '카드를 찾을 수 없습니다' : '리포트를 찾을 수 없습니다', 'err'); return false; }
     ui.catDrill = next;
     openModal(html);
     return true;
@@ -8398,6 +8422,10 @@
         openCatDrill({ groupId: el.dataset.group, reportId: el.dataset.report, cardKey: el.dataset.cardKey || '', cardName: el.dataset.cardName || '' });
         break;
       }
+      case 'card-tab-drill': {
+        openCatDrill({ cardTab: true, cardId: el.dataset.cardId || '', cardName: el.dataset.cardName || '', month: ui.month });
+        break;
+      }
       case 'tag-report-edit-toggle': ui.tagReportEdit = !ui.tagReportEdit; renderApp(); break;
       case 'tag-report-up': if (moveTagReport(el.dataset.group, el.dataset.id, -1)) { renderApp(); toast('보고서 순서를 변경했습니다', 'ok'); } break;
       case 'tag-report-down': if (moveTagReport(el.dataset.group, el.dataset.id, 1)) { renderApp(); toast('보고서 순서를 변경했습니다', 'ok'); } break;
@@ -9421,7 +9449,7 @@
         if (applyBtn) applyBtn.click();
         return;
       }
-      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.matches && ev.target.matches('.tx-item[data-action], .pick-card[data-action]')) {
+      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.matches && ev.target.matches('.tx-item[data-action], .pick-card[data-action], .card-perf[data-action]')) {
         ev.preventDefault();
         ev.target.click();
       }
