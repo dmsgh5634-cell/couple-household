@@ -1012,7 +1012,7 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .tag-report-empty-note{font-size:11.5px;color:var(--muted);font-weight:600;padding:8px 2px 4px}
 
 /* 8) 통계 상단 필터 컴팩트 (2~3줄) */
-.stats-top-card{padding:10px 11px}
+.stats-top-card{padding:10px 11px;margin-top:10px;position:sticky;top:calc(var(--topbar-h, 55px) + 10px);z-index:25;background:#ffffff;box-shadow:0 1px 2px rgba(30,36,33,.05),0 10px 22px -18px rgba(30,36,33,.35)}
 .stats-top-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;flex-wrap:nowrap}
 .stats-head-row .month-nav{display:inline-flex;align-items:center;gap:2px;flex:none}
 .stats-head-row .stats-month-lbl{font-size:13.5px;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
@@ -1929,7 +1929,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     selectedDate: todayYMD(),
     dailyDate: todayYMD(),
     search: { from: '', to: '', q: '', category: '', tag: '', card: '', registrant: '', min: '', max: '', scope: 'book' },
-    statsIncludeSavings: true,
     statsKind: 'expense',
     statsLevel: 'group',
     statsMode: 'breakdown',
@@ -1946,7 +1945,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     dayEdit: false,
     summaryOpts: loadSummaryOpts()
   };
-  function defaultSummaryOpts() { return { income: true, expense: true, total: true, pure: false, excludeSavings: false }; }
+  function defaultSummaryOpts() { return { income: true, expense: true, total: true }; }
   function loadSummaryOpts() {
     var base = defaultSummaryOpts();
     try {
@@ -2947,7 +2946,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function bookColor(id) { var b = bookById(id); return b ? b.color : '#0f766e'; }
   function catLabel(id) { var c = catById(id); return c ? c.parent + ' · ' + c.name : '분류 없음'; }
   function catEmoji(id) { var c = catById(id); return c ? (PARENT_EMOJI[c.parent] || '📌') : '📌'; }
-  function isSavingsTxn(t) { var c = catById(t.categoryId); return !!(c && c.savings); }
   function txnTitle(t) { return t.merchant || (t.categoryId ? catLabel(t.categoryId) : (t.memo || KIND_LABEL[t.kind])); }
 
   // ===========================================================================
@@ -3174,12 +3172,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     });
   }
   function summarize(txns) {
-    var income = 0, expense = 0, savings = 0;
+    var income = 0, expense = 0;
     txns.forEach(function (t) {
       if (t.kind === 'income') income += t.amount;
-      else if (t.kind === 'expense') { expense += t.amount; if (isSavingsTxn(t)) savings += t.amount; }
+      else if (t.kind === 'expense') expense += t.amount;
     });
-    return { income: income, expense: expense, total: income - expense, savings: savings, pureExpense: expense - savings };
+    return { income: income, expense: expense, total: income - expense };
   }
   function assetBalance(a) {
     var b = a.initialBalance;
@@ -3300,7 +3298,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (tab === 'demo') {
       body =
         '<ul class="login-list">' +
-          '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계/순수 지출 요약</span></li>' +
+          '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계 요약</span></li>' +
           '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 보고서</span></li>' +
           '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
           '<li><span>📱</span><span>모바일 390px / 데스크탑 1280px 반응형 PWA (단일 HTML 파일)</span></li>' +
@@ -3635,15 +3633,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var txns = txnsFor(ui.bookId, range.from, range.to);
     var s = summarize(txns);
     var o = summaryOpts();
-    var exp = o.excludeSavings ? s.pureExpense : s.expense;
-    var total = s.income - exp;
+    var total = s.total;
     var parts = [];
     if (o.income) parts.push(summaryItemHtml('income', '수입', s.income, 'inc'));
-    if (o.expense) parts.push(summaryItemHtml('expense', o.excludeSavings ? '지출·순수' : '지출', exp, 'exp', true));
+    if (o.expense) parts.push(summaryItemHtml('expense', '지출', s.expense, 'exp', true));
     if (o.total) parts.push(summaryItemHtml('total', '합계', total, 'total', true));
-    if (o.pure) parts.push(summaryItemHtml('pure', '순수 지출', s.pureExpense, 'pure', true));
     var items = parts.length ? parts.join('<span class="sum-sep" aria-hidden="true">·</span>') : '<span class="muted small">표시 항목을 선택하세요</span>';
-    bar.innerHTML = '<div class="summary-line" data-savings="' + s.savings + '">' +
+    bar.innerHTML = '<div class="summary-line">' +
       '<div class="sum-items">' + items + '</div>' +
       '<button type="button" class="opt-btn" data-action="summary-opts" aria-label="표기옵션">표기옵션</button>' +
     '</div>' +
@@ -3775,10 +3771,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         sw('income', '수입', '이번 달 수입 합계') +
         sw('expense', '지출', '이번 달 지출 합계') +
         sw('total', '합계', '수입 − 지출') +
-        sw('pure', '순수 지출', '저축·종신보험을 뺀 지출') +
-        '<div class="sheet-group-title">지출 기준</div>' +
-        sw('excludeSavings', '저축/종신보험 제외', '켜면 지출·합계에서 저축성 지출을 빼고 계산') +
-        '<p class="note mt8">요약 바에 표시할 항목과 지출 기준을 선택합니다. 선택은 이 브라우저에 저장됩니다.</p>' +
+        '<p class="note mt8">요약 바에 표시할 항목을 선택합니다. 선택은 이 브라우저에 저장됩니다.</p>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="summary-opts-reset">기본값 복원</button><button type="button" class="btn primary" data-action="modal-close">완료</button></div>' +
       '</div></div>'
     );
@@ -4480,7 +4473,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var sum = 0;
       txns.forEach(function (t) {
         if (t.kind !== 'expense') return;
-        if (isSavingsTxn(t)) return; // 예산은 순수 지출(저축·종신보험 제외) 기준
         if (pred(t)) sum += t.amount;
       });
       return sum;
@@ -4495,7 +4487,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (totalBudget) {
       var spentAll = spentFor(function () { return true; });
       var pctAll = totalBudget.amount > 0 ? Math.round(spentAll / totalBudget.amount * 100) : 0;
-      h += '<div class="between"><div><div class="small muted">' + esc(bookName(ui.bookId)) + ' · 총 예산 (저축·종신보험 제외 지출 기준)</div>' +
+      h += '<div class="between"><div><div class="small muted">' + esc(bookName(ui.bookId)) + ' · 총 예산</div>' +
         '<div class="bold num" style="font-size:20px">' + fmtWon(spentAll) + ' <span class="muted small">/ ' + fmtWon(totalBudget.amount) + '</span></div></div>' +
         '<div class="right"><div class="bold ' + (pctAll >= 100 ? 'exp' : pctAll >= 70 ? 'warnc' : 'okc') + '">' + pctAll + '%</div>' +
         '<button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(totalBudget.id) + '">수정</button></div></div>' +
@@ -4645,13 +4637,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var kind = ui.statsKind || 'expense';
     var level = ui.statsLevel || 'group';
     var mode = ui.statsMode || 'breakdown';
-    var savingsOn = kind !== 'expense' || ui.statsIncludeSavings;
     var monthTxns = txnsFor(ui.bookId, range.from, range.to);
-    var base = monthTxns.filter(function (t) {
-      if (t.kind !== kind) return false;
-      if (kind === 'expense' && !savingsOn && isSavingsTxn(t)) return false;
-      return true;
-    });
+    var base = monthTxns.filter(function (t) { return t.kind === kind; });
     var filtered = base.filter(statsUserAllowed);
     var total = filtered.reduce(function (s, t) { return s + t.amount; }, 0);
 
@@ -4667,25 +4654,19 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '<span class="note stats-book-note">' + esc(bookName(ui.bookId)) + '</span>' +
       '</div>' +
       '<div class="stats-toolbar compact">' +
-        '<div class="stats-row stats-row-kinds">' +
-          '<div class="seg" role="tablist" aria-label="통계 보기">' +
+        '<div class="stats-row stats-row-modes">' +
+          '<div class="seg" role="tablist" aria-label="통계 보기" id="statsModeSeg">' +
             '<button type="button" class="' + (mode === 'breakdown' ? 'active' : '') + '" data-action="stats-mode" data-val="breakdown">분류</button>' +
             '<button type="button" class="' + (mode === 'trend' ? 'active' : '') + '" data-action="stats-mode" data-val="trend">추이</button>' +
+          '</div>' +
+          '<div class="seg" role="tablist" aria-label="분류 단위" id="statsLevelSeg">' +
+            '<button type="button" class="' + (level === 'group' ? 'active' : '') + '" data-action="stats-level" data-val="group">분류그룹</button>' +
+            '<button type="button" class="' + (level === 'cat' ? 'active' : '') + '" data-action="stats-level" data-val="cat">분류</button>' +
           '</div>' +
           '<div class="seg" role="tablist" aria-label="수입 지출 이체" id="statsKindSeg">' +
             ['expense', 'income', 'transfer'].map(function (k) {
               return '<button type="button" class="' + (kind === k ? 'active' : '') + '" data-action="stats-kind" data-val="' + k + '">' + statsKindLabel(k) + '</button>';
             }).join('') +
-          '</div>' +
-        '</div>' +
-        '<div class="stats-row stats-row-savings">' +
-          '<div class="seg" role="tablist" aria-label="분류 단위">' +
-            '<button type="button" class="' + (level === 'group' ? 'active' : '') + '" data-action="stats-level" data-val="group">분류그룹</button>' +
-            '<button type="button" class="' + (level === 'cat' ? 'active' : '') + '" data-action="stats-level" data-val="cat">분류</button>' +
-          '</div>' +
-          '<div class="seg" role="tablist" aria-label="저축·종신보험 포함 여부">' +
-            '<button type="button" class="' + (ui.statsIncludeSavings ? 'active' : '') + '" data-action="stats-toggle" data-val="include">저축·종신보험 포함</button>' +
-            '<button type="button" class="' + (!ui.statsIncludeSavings ? 'active' : '') + '" data-action="stats-toggle" data-val="exclude">제외</button>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -4701,7 +4682,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var inc = 0, exp = 0, trf = 0;
         list.forEach(function (t) {
           if (t.kind === 'income') inc += t.amount;
-          else if (t.kind === 'expense') { if (ui.statsIncludeSavings || !isSavingsTxn(t)) exp += t.amount; }
+          else if (t.kind === 'expense') exp += t.amount;
           else if (t.kind === 'transfer') trf += t.amount;
         });
         return { mk: mk, income: inc, expense: exp, transfer: trf };
@@ -4741,7 +4722,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
             '</div>';
           }).join('') +
         '</div>' +
-        '<p class="note mt8">추이는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') 기준입니다. 지출은 ' + (ui.statsIncludeSavings ? '저축·종신보험 포함' : '저축·종신보험 제외') + ' 합계이며, 변화율은 선택한 탭(' + esc(statsKindLabel(kind)) + ') 기준 전월 대비입니다.</p>' +
+        '<p class="note mt8">추이는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') 기준입니다. 변화율은 선택한 탭(' + esc(statsKindLabel(kind)) + ') 기준 전월 대비입니다.</p>' +
       '</div>';
       h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다.</p>';
       return h;
@@ -4784,7 +4765,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     });
     var calloutsHtml = donutCalloutsHtml(calloutItems);
     if (!segs) segs = '<circle cx="84" cy="84" r="' + r + '" fill="none" stroke="#e9e5db" stroke-width="24"></circle>';
-    var centerLabel = kind === 'expense' ? (ui.statsIncludeSavings ? '총 지출' : '순수 지출') : (kind === 'income' ? '총 수입' : '총 이체');
+    var centerLabel = kind === 'expense' ? '총 지출' : (kind === 'income' ? '총 수입' : '총 이체');
     var centerTxt = fmtWon(total);
     var centerFs = donutValueFontSize(centerTxt);
 
@@ -4821,7 +4802,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     }
     h += '</div>';
 
-    h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다. 저축·종신보험 제외 토글은 분류의 “저축·종신보험 여부” 플래그를 따릅니다.</p>';
+    h += '<p class="note mt12">통계는 선택한 가계부(' + esc(bookName(ui.bookId)) + ') · 기간(' + esc(range.from) + ' ~ ' + esc(range.to) + ') 기준입니다.</p>';
     return h;
   }
 
@@ -5965,7 +5946,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<button type="button" class="btn sm' + (catOrderEdit ? ' primary' : '') + '" data-action="cat-order-edit" aria-pressed="' + (catOrderEdit ? 'true' : 'false') + '">' + (catOrderEdit ? '편집 완료' : '편집') + '</button>' +
           '<button type="button" class="btn sm primary" data-action="cat-add">＋ 분류 추가</button>' +
         '</div></div>';
-      h += '<p class="note mb8">“저축·종신보험” 플래그가 켜진 분류는 지출 합계에는 포함되지만 <b>순수 지출</b> 집계에서 빠집니다.</p>';
       if (catOrderEdit) h += '<p class="note mb8 cat-order-hint">↑ / ↓ 버튼으로 대분류(그룹)와 소분류 순서를 바꿉니다. 바꾼 순서는 분류 선택 팝업 · 통계/보고서 분류 필터에도 바로 반영·저장됩니다.</p>';
       h += '<div class="master-list' + (catOrderEdit ? ' cat-order-editing' : '') + '">';
       var byParent = categoryGroupsMap(store.categories);
@@ -5981,7 +5961,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         h += '<button type="button" class="btn xs cat-sub-add-btn" data-action="cat-add-sub" data-parent="' + esc(p) + '" title="' + esc(p) + ' 대분류에 소분류 추가">＋ 소분류 추가</button></span></div>';
         items.forEach(function (c, ci) {
           h += '<div class="settings-row" data-cat-id="' + esc(c.id) + '" data-cat-parent="' + esc(c.parent) + '" data-cat-name="' + esc(c.name) + '">' +
-            '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(KIND_LABEL[c.kind] || c.kind) + '</span>' + (c.savings ? ' <span class="badge warn">저축·종신보험</span>' : '') + '</div>' +
+            '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(KIND_LABEL[c.kind] || c.kind) + '</span></div>' +
             '<div class="sr-sub">' + esc(c.bookId ? bookName(c.bookId) : '모든 가계부 공통') + '</div></div>' +
             '<div class="sr-actions">' +
               (catOrderEdit
@@ -5989,8 +5969,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
                     '<button type="button" class="icon-btn cat-order-btn" data-action="cat-item-up" data-id="' + esc(c.id) + '"' + (ci === 0 ? ' disabled' : '') + ' title="소분류 위로" aria-label="' + esc(c.name) + ' 소분류 위로 이동">↑</button>' +
                     '<button type="button" class="icon-btn cat-order-btn" data-action="cat-item-down" data-id="' + esc(c.id) + '"' + (ci >= items.length - 1 ? ' disabled' : '') + ' title="소분류 아래로" aria-label="' + esc(c.name) + ' 소분류 아래로 이동">↓</button>' +
                   '</span>'
-                : '<button type="button" class="btn xs" data-action="cat-toggle-savings" data-id="' + esc(c.id) + '" title="저축·종신보험 여부 토글">' + (c.savings ? '저축 해제' : '저축 표시') + '</button>' +
-                  '<button type="button" class="icon-btn" data-action="cat-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button>' +
+                : '<button type="button" class="icon-btn" data-action="cat-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button>' +
                   '<button type="button" class="icon-btn" data-action="cat-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button>') +
             '</div></div>';
         });
@@ -6218,6 +6197,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (ui.screen !== 'app') return;
     renderSidebar();
     renderTopbar();
+    try {
+      var tbEl = byId('topbar');
+      if (tbEl) document.documentElement.style.setProperty('--topbar-h', Math.round(tbEl.getBoundingClientRect().height) + 'px');
+    } catch (e) { /* ignore */ }
     renderBottomNav();
     renderSummary();
     renderView();
@@ -6291,7 +6274,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     parents.forEach(function (p) {
       h += '<optgroup label="' + esc(p) + '">';
       byParent[p].slice().sort(categorySortCmp).forEach(function (c) {
-        h += '<option value="' + esc(c.id) + '" data-kind="' + esc(c.kind) + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(PARENT_EMOJI[p] || '📌') + ' ' + esc(c.name) + (c.savings ? ' · 저축·보험' : '') + '</option>';
+        h += '<option value="' + esc(c.id) + '" data-kind="' + esc(c.kind) + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(PARENT_EMOJI[p] || '📌') + ' ' + esc(c.name) + '</option>';
       });
       h += '</optgroup>';
     });
@@ -7503,7 +7486,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<div class="field"><label>소분류</label><input class="input" name="name" maxlength="40" required value="' + esc(c ? c.name : '') + '" placeholder="예: 마트·장보기"></div>' +
           '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입'], ['both', '공용']], c ? c.kind : 'expense') + '</select></div>' +
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), c ? (c.bookId || '') : '', '모든 가계부 공통') + '</select></div>' +
-          '<label class="row small bold span2" style="cursor:pointer"><input type="checkbox" name="savings"' + (c && c.savings ? ' checked' : '') + '> 저축 · 종신보험 (순수 지출 집계에서 제외)</label>' +
         '</div>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
@@ -9536,7 +9518,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         break;
       }
 
-      case 'stats-toggle': ui.statsIncludeSavings = el.dataset.val === 'include'; renderApp(); break;
       case 'stats-kind': ui.statsKind = el.dataset.val; ui.statsDrill = null; renderApp(); break;
       case 'stats-level': ui.statsLevel = el.dataset.val; ui.statsDrill = null; renderApp(); break;
       case 'stats-mode': ui.statsMode = el.dataset.val; ui.statsDrill = null; renderApp(); break;
@@ -9816,11 +9797,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       case 'cat-add': openCategoryModal(); break;
       case 'cat-add-sub': openCategoryModal(null, el.dataset.parent || ''); break;
       case 'cat-edit': openCategoryModal(el.dataset.id); break;
-      case 'cat-toggle-savings': {
-        var c = catById(el.dataset.id);
-        if (c) { c.savings = !c.savings; persist(); renderApp(); toast(c.name + ': 저축·종신보험 ' + (c.savings ? '표시' : '해제'), 'ok'); }
-        break;
-      }
       case 'cat-delete': {
         var cid = el.dataset.id;
         var cc = catById(cid);
@@ -10169,7 +10145,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var dup = store.categories.filter(function (c) { return (!existing4 || c.id !== existing4.id) && c.parent === parent && c.name === cname && (c.bookId || null) === (String(f4.get('bookId') || '') || null); })[0];
       if (dup) { showFormError(form, '같은 이름의 분류가 이미 있습니다.'); return; }
       var obj4 = {
-        parent: parent, name: cname, kind: String(f4.get('kind') || 'expense'), savings: !!f4.get('savings'),
+        parent: parent, name: cname, kind: String(f4.get('kind') || 'expense'), savings: existing4 ? !!existing4.savings : false,
         bookId: String(f4.get('bookId') || '') || null
       };
       if (existing4) Object.assign(existing4, obj4);
@@ -10753,6 +10729,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     // ---- 보고서 캐러셀 폭 변경(회전·리사이즈) 시 현재 카드 재안착 + 높이 재동기화 ----
     var rcResizeTimer = null;
     window.addEventListener('resize', function () {
+      try {
+        var tbR = document.querySelector('#topbar');
+        if (tbR) document.documentElement.style.setProperty('--topbar-h', Math.round(tbR.getBoundingClientRect().height) + 'px');
+      } catch (e) { /* ignore */ }
       if (ui.view !== 'tags') return;
       clearTimeout(rcResizeTimer);
       rcResizeTimer = setTimeout(reflowReportCarousels, 120);

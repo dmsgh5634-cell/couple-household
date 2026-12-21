@@ -696,21 +696,17 @@ def run_demo_viewport(browser, name, width, height):
     select_book(page, BOOK_FIXED)
     sum_fixed_before = page.inner_text(".sum-items")
     r.check("고정지출 가계부 전환", page.input_value("#bookSelect") == BOOK_FIXED and "₩" in sum_fixed_before)
-    # 표기옵션: 순수 지출 표시 + 저축/종신보험 제외
+    # 표기옵션: 수입·지출·합계 (순수 지출·저축/종신보험 제외 옵션 제거)
     page.click(".opt-btn")
     page.wait_for_timeout(150)
     opt_keys = page.eval_on_selector_all('#modalRoot [data-action="summary-opt"]', "els => els.map(e => e.dataset.opt)")
-    r.check("표기옵션 시트 — 순수 지출·저축/종신보험 제외·수입/지출/합계 토글", set(opt_keys) == {"income", "expense", "total", "pure", "excludeSavings"}, str(opt_keys))
-    page.click('#modalRoot [data-action="summary-opt"][data-opt="pure"]')
+    opt_txt = page.inner_text("#modalRoot")
+    r.check("표기옵션 시트 — 수입·지출·합계 토글만 유지(순수 지출·저축/종신보험 제외 제거)", set(opt_keys) == {"income", "expense", "total"} and "순수 지출" not in opt_txt and "저축" not in opt_txt and "종신보험" not in opt_txt, f"{opt_keys} / {opt_txt.replace(chr(10), ' ')[:120]}")
+    page.click('#modalRoot [data-action="summary-opt"][data-opt="expense"]')
     page.wait_for_timeout(150)
-    r.check("표기옵션 — 순수 지출 항목 표시", page.locator('.sum-item[data-sum="pure"]').count() == 1 and "순수 지출" in page.inner_text(".sum-items").replace("\n", " "))
-    page.click('#modalRoot [data-action="summary-opt"][data-opt="excludeSavings"]')
-    page.wait_for_timeout(150)
-    sum_fixed_excl = page.inner_text(".sum-items")
-    r.check("저축/종신보험 제외 → 지출·합계가 순수 지출 기준으로 변경", sum_fixed_excl != sum_fixed_before and "지출·순수" in sum_fixed_excl.replace("\n", " "))
-    page.click('#modalRoot [data-action="summary-opt"][data-opt="excludeSavings"]')
-    page.wait_for_timeout(120)
-    page.click('#modalRoot [data-action="summary-opt"][data-opt="pure"]')
+    sum_fixed_noexp = page.inner_text(".sum-items")
+    r.check("표기옵션 — 지출 토글 끄면 요약 바에서 지출 항목 숨김", sum_fixed_noexp != sum_fixed_before and page.locator('.sum-item[data-sum="expense"]').count() == 0, sum_fixed_noexp.replace("\n", " "))
+    page.click('#modalRoot [data-action="summary-opt"][data-opt="expense"]')
     page.wait_for_timeout(120)
     page.click('#modalRoot .modal-head .modal-close')
     page.wait_for_timeout(150)
@@ -1124,14 +1120,63 @@ def run_demo_viewport(browser, name, width, height):
     page.wait_for_timeout(100)
     r.check("예산 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
-    # --- 통계 토글 ---
+    # --- 통계 ---
     go_view(page, "stats", width)
-    center0 = page.inner_text(".donut-center")
-    page.click('#viewRoot [data-action="stats-toggle"][data-val="exclude"]')
-    page.wait_for_timeout(180)
-    r.check("통계 저축·종신보험 포함/제외 토글 동작", center0 != page.inner_text(".donut-center"))
-    page.click('#viewRoot [data-action="stats-toggle"][data-val="include"]')
-    page.wait_for_timeout(150)
+    r.check("통계 — '저축·종신보험 포함/제외' 토글 완전 제거", page.locator('#viewRoot [data-action="stats-toggle"]').count() == 0 and "저축·종신보험" not in page.inner_text("#statsTopCard") and "제외" not in page.inner_text("#statsTopCard"), page.inner_text("#statsTopCard").replace("\n", " ")[:120])
+    st_ctrl = page.evaluate("""() => {
+      const c = document.querySelector('#statsTopCard'); if (!c) return null;
+      const R = e => { const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height}; };
+      const seg = sel => { const e = c.querySelector(sel); return e ? R(e) : null; };
+      const mode = seg('#statsModeSeg'), level = seg('#statsLevelSeg'), kind = seg('#statsKindSeg');
+      const tb = document.querySelector('#topbar').getBoundingClientRect();
+      const top = R(c), donut = R(document.querySelector('#statsDonutCard'));
+      const btns = Array.from(c.querySelectorAll('.seg button'));
+      return {mode, level, kind, topbarBottom: tb.bottom, top, donut,
+        sameRow: !!(mode && level && kind) && Math.abs(mode.t - level.t) <= 1 && Math.abs(level.t - kind.t) <= 1,
+        orderOk: !!(mode && level && kind) && level.l >= mode.r - 0.5 && kind.l >= level.r - 0.5,
+        fit: btns.every(b => b.scrollWidth <= b.clientWidth + 1),
+        segsFit: Array.from(c.querySelectorAll('.seg')).every(s => s.scrollWidth <= s.clientWidth + 1),
+        pos: getComputedStyle(c).position, overflow: document.documentElement.scrollWidth - window.innerWidth};
+    }""")
+    r.check("통계 상단 컨트롤 — 분류/추이 오른쪽에 분류그룹/분류 이동(같은 줄 · 줄바꿈/글자 잘림/넘침 없음)",
+            bool(st_ctrl) and st_ctrl["sameRow"] and st_ctrl["orderOk"] and st_ctrl["fit"] and st_ctrl["segsFit"] and st_ctrl["overflow"] <= 0,
+            str(st_ctrl))
+    r.check("통계 상단 카드 — 상단 바와 겹치지 않고 10px 여유(스크롤 전) · 첫 도넛 카드도 월 헤더 아래로 겹침 없음",
+            bool(st_ctrl) and st_ctrl["top"]["t"] >= st_ctrl["topbarBottom"] + 1 and st_ctrl["donut"]["t"] >= st_ctrl["top"]["b"] + 1 and st_ctrl["top"]["h"] <= 130,
+            str({k: st_ctrl[k] for k in ("topbarBottom", "top", "donut")} if st_ctrl else None))
+    # 스크롤 후에도 '2026년 12월 통계' 월 헤더 카드는 상단 바 바로 아래에 고정(겹침 없음) · 상단 바가 불투명 배경으로 내용을 가림
+    page.evaluate("window.scrollTo(0, 220)"); page.wait_for_timeout(180)
+    st_scrolled = page.evaluate("""() => {
+      const c = document.querySelector('#statsTopCard'), tb = document.querySelector('#topbar');
+      if (!c || !tb) return null;
+      const cr = c.getBoundingClientRect(), tr = tb.getBoundingClientRect(), cs = getComputedStyle(tb), cc = getComputedStyle(c);
+      return {sy: Math.round(window.scrollY), syFloat: window.scrollY, cardTop: cr.top, cardBottom: cr.bottom, tbTop: tr.top, tbBottom: tr.bottom,
+        tbZ: cs.zIndex, cardZ: cc.zIndex, tbBg: cs.backgroundColor, cardBg: cc.backgroundColor, cardPos: cc.position};
+    }""")
+    r.check("통계 스크롤 후 — 월 헤더 카드가 상단 바 아래에 고정(겹침 0) · 상단 바 불투명 배경으로 내용 가림",
+            bool(st_scrolled) and st_scrolled["sy"] > 100 and st_scrolled["cardTop"] >= st_scrolled["tbBottom"] + 1
+            and abs(st_scrolled["tbTop"]) <= 1 and int(st_scrolled["tbZ"]) > int(st_scrolled["cardZ"])
+            and st_scrolled["tbBg"] == "rgb(255, 255, 255)" and st_scrolled["cardBg"] == "rgb(255, 255, 255)" and st_scrolled["cardPos"] == "sticky",
+            str(st_scrolled))
+    page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(150)
+    # 저축·종신보험 분류도 자동 제외 없이 통계 지출 합계에 포함(고정지출 가계부에 적금·청약·종신보험 내역 존재)
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(180)
+    st_exp_fixed = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const sel = document.querySelector('#bookSelect').value;
+      const now = new Date(); const p = n => String(n).padStart(2, '0');
+      const mk = now.getFullYear() + '-' + p(now.getMonth() + 1);
+      const cat = {}; s.categories.forEach(c => { cat[c.id] = c; });
+      let all = 0, sav = 0;
+      s.transactions.forEach(t => {
+        if (t.bookId !== sel || t.kind !== 'expense' || !String(t.date).startsWith(mk)) return;
+        all += t.amount; if (cat[t.categoryId] && cat[t.categoryId].savings) sav += t.amount;
+      });
+      return {all, sav, txt: ((document.querySelector('.donut-center .v') || {}).textContent || '').trim(), label: ((document.querySelector('.donut-center .l') || {}).textContent || '').trim()};
+    }""")
+    r.check("통계 — 저축·종신보험 분류도 자동 제외 없이 지출 합계에 포함(고정지출 · 가운데 라벨 '총 지출')",
+            st_exp_fixed["sav"] > 0 and st_exp_fixed["all"] > 0 and f"{st_exp_fixed['all']:,}" in st_exp_fixed["txt"] and st_exp_fixed["label"] == "총 지출", str(st_exp_fixed))
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(150)
 
     # ===== 후속 보강 1: 통계 화면 강화 =====
     kind_labels = page.eval_on_selector_all("#statsKindSeg button", "els => els.map(e => e.textContent.trim())")
@@ -3667,20 +3712,20 @@ def run_feedback8(browser, name, width, height):
     page.click("#viewRoot .settings-back"); page.wait_for_timeout(180)
     r.check("7) '‹ 더보기' 버튼 뒤로가기 정상 유지", page.locator("#viewRoot .settings-folder-list .settings-folder-item").count() == 6)
 
-    # ---------- 8) 통계 상단 필터 컴팩트 + 사용자별 비중 카드 제거 ----------
+    # ---------- 8) 통계 상단 필터 컴팩트 + 사용자별 비중 카드 제거 + 상단 겹침/토글 정리 ----------
     go_view(page, "stats", width)
-    st = page.evaluate("""() => { const v = document.querySelector('#viewRoot'); const c = v.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); const rowTops = [...new Set(rows.map(x => Math.round(x.getBoundingClientRect().top)))].sort((a,b)=>a-b); const segs = Array.from(c.querySelectorAll('.seg')); const segsFit = segs.every(s => Array.from(s.querySelectorAll('button')).every(b => b.scrollWidth <= b.clientWidth + 1)); return {h: Math.round(r.height), rows: rows.length, rowTops: rowTops.length, hasUserCard: !!v.querySelector('#statsUserCard'), hasUserText: v.innerText.includes('사용자별 비중'), userBtns: v.querySelectorAll('[data-action="stats-user"]').length, segsFit, kind: !!c.querySelector('#statsKindSeg'), toggle: c.querySelectorAll('[data-action="stats-toggle"]').length, level: c.querySelectorAll('[data-action="stats-level"]').length, mode: c.querySelectorAll('[data-action="stats-mode"]').length, overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
-    r.check("8) 통계 — 상단 필터 카드 2~3줄 컴팩트(높이 130px 이하) · 버튼 글자 잘림 없음", bool(st) and st["rows"] <= 3 and st["rowTops"] <= 3 and st["h"] <= 130 and st["segsFit"] and st["overflow"] <= 0, str(st))
+    st = page.evaluate("""() => { const v = document.querySelector('#viewRoot'); const c = v.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); const rowTops = [...new Set(rows.map(x => Math.round(x.getBoundingClientRect().top)))].sort((a,b)=>a-b); const segs = Array.from(c.querySelectorAll('.seg')); const segsFit = segs.every(s => Array.from(s.querySelectorAll('button')).every(b => b.scrollWidth <= b.clientWidth + 1)); const R = e => { const q = e.getBoundingClientRect(); return {l: q.left, r: q.right, t: q.top, b: q.bottom}; }; const mode = c.querySelector('#statsModeSeg'), level = c.querySelector('#statsLevelSeg'), kind = c.querySelector('#statsKindSeg'); const tb = document.querySelector('#topbar').getBoundingClientRect(); const donut = document.querySelector('#statsDonutCard'); return {h: Math.round(r.height), rows: rows.length, rowTops: rowTops.length, hasUserCard: !!v.querySelector('#statsUserCard'), hasUserText: v.innerText.includes('사용자별 비중'), userBtns: v.querySelectorAll('[data-action="stats-user"]').length, segsFit, kind: !!kind, toggle: c.querySelectorAll('[data-action="stats-toggle"]').length, toggleText: /저축|종신보험|제외/.test(c.innerText), level: c.querySelectorAll('[data-action="stats-level"]').length, mode: c.querySelectorAll('[data-action="stats-mode"]').length, overflow: document.documentElement.scrollWidth - window.innerWidth, modeR: mode ? R(mode) : null, levelR: level ? R(level) : null, kindR: kind ? R(kind) : null, topbarBottom: tb.bottom, cardTop: r.top, cardBottom: r.bottom, donutTop: donut ? donut.getBoundingClientRect().top : null, cardPos: getComputedStyle(c).position}; }""")
+    r.check("8) 통계 — 상단 필터 카드 컴팩트(높이 130px 이하 · 2줄) · 버튼 글자 잘림 없음", bool(st) and st["rows"] <= 3 and st["rowTops"] <= 2 and st["h"] <= 130 and st["segsFit"] and st["overflow"] <= 0, str(st))
     r.check("8) 통계 — '사용자별 비중' 카드·버튼 완전 삭제", bool(st) and not st["hasUserCard"] and not st["hasUserText"] and st["userBtns"] == 0, str(st))
-    r.check("8) 통계 — 분류/추이 · 지출/수입/이체 · 분류그룹/분류 · 저축 포함/제외 컨트롤 유지", bool(st) and st["mode"] == 2 and st["kind"] and st["level"] == 2 and st["toggle"] == 2, str(st))
+    r.check("8) 통계 — 분류/추이 · 분류그룹/분류 · 지출/수입/이체 컨트롤 유지 + 저축·종신보험 제외 토글 제거", bool(st) and st["mode"] == 2 and st["kind"] and st["level"] == 2 and st["toggle"] == 0 and not st["toggleText"], str(st))
+    r.check("8) 통계 — 분류그룹/분류 세그먼트가 분류/추이 오른쪽(같은 줄)에 배치", bool(st) and st["modeR"] and st["levelR"] and st["kindR"] and abs(st["levelR"]["t"] - st["modeR"]["t"]) <= 1 and st["levelR"]["l"] >= st["modeR"]["r"] - 0.5 and st["kindR"]["l"] >= st["levelR"]["r"] - 0.5, str({k: st[k] for k in ("modeR", "levelR", "kindR")} if st else None))
+    r.check("8) 통계 — 상단 바/월 헤더와 첫 카드 겹침 0 (스크롤 전 · 월 헤더 고정 카드)", bool(st) and st["cardTop"] >= st["topbarBottom"] + 1 and st["donutTop"] >= st["cardBottom"] + 1 and st["cardPos"] == "sticky", str({k: st[k] for k in ("topbarBottom", "cardTop", "cardBottom", "donutTop", "cardPos")} if st else None))
     donut0 = page.inner_text(".donut-center")
     page.click('#statsTopCard [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
     donut_income = page.inner_text(".donut-center")
+    r.check("8) 통계 컴팩트 필터 동작 — 수입 탭 시 도넛 금액 변경", "총 수입" in donut_income and donut_income != donut0, f"{donut0!r} / {donut_income!r}")
     page.click('#statsTopCard [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(160)
-    page.click('#statsTopCard [data-action="stats-toggle"][data-val="exclude"]'); page.wait_for_timeout(160)
-    donut_excl = page.inner_text(".donut-center")
-    page.click('#statsTopCard [data-action="stats-toggle"][data-val="include"]'); page.wait_for_timeout(150)
-    r.check("8) 통계 컴팩트 필터 동작 — 수입 탭·저축 제외 토글 시 도넛 금액 변경", "총 수입" in donut_income and donut_excl != donut0 and page.inner_text(".donut-center") == donut0, f"{donut0!r} / {donut_income!r} / {donut_excl!r}")
+    r.check("8) 통계 컴팩트 필터 동작 — 지출 탭 복귀 시 도넛 금액 원복", page.inner_text(".donut-center") == donut0)
 
     r.check(f"fb8 {name} 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
     ctx.close()
