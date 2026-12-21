@@ -256,11 +256,32 @@ function detectSubCard(text: string, aliases: string): string | null {
   return null;
 }
 
+// '네이버페이'는 카드사명이자 가맹점명(예: '11/26 23:32 네이버페이')으로도 쓰인다.
+// 카드 헤더 위치(문장 시작 또는 대괄호 [네이버페이])에 있을 때만 카드사 신호로 강하게 본다.
+const NAVER_PAY_HEADER_RE = /(?:^\s*\[?\s*(?:네이버\s*페이|N\s*pay)|\[\s*(?:네이버\s*페이|N\s*pay)\s*\])/i;
+
+function issuerHeaderRe(x: CardIssuerRule): RegExp {
+  return x.name === "네이버페이" ? NAVER_PAY_HEADER_RE : x.re;
+}
+
+/**
+ * 카드사 감지 — 카드 헤더/승인 문맥(강한 신호)을 가맹점 본문의 단순 브랜드 언급보다 우선한다.
+ * 예: '삼성4050승인 이*호 ... 11/26 23:32 네이버페이' → 가맹점 '네이버페이'가 아니라 카드사 '삼성'.
+ * 같은 강도면 문자에서 더 앞에 나온 카드사를 우선한다.
+ */
 function detectCardBrand(text: string): { issuer: string | null; subCard: string | null } {
+  let best: { rule: CardIssuerRule; index: number; strong: boolean } | null = null;
   for (const x of CARD_ISSUERS) {
-    if (x.re.test(text)) return { issuer: x.name, subCard: detectSubCard(text, x.aliases) };
+    const wide = x.re.exec(text);
+    if (!wide) continue;
+    const header = issuerHeaderRe(x).exec(text);
+    const strong = !!header;
+    const index = header ? header.index : wide.index;
+    const better = !best || (strong && !best.strong) || (strong === best.strong && index < best.index);
+    if (better) best = { rule: x, index, strong };
   }
-  return { issuer: null, subCard: null };
+  if (!best) return { issuer: null, subCard: null };
+  return { issuer: best.rule.name, subCard: detectSubCard(text, best.rule.aliases) };
 }
 
 function detectCardIssuer(text: string): string | null {
@@ -363,6 +384,8 @@ export function extractLast4(text: string): string | null {
   if (m) return m[1];
   m = text.match(/(?:^|[^\d])(\d{4})-\*{2,4}/); // 1234-****
   if (m) return m[1];
+  m = text.match(/(?:^|[^\d])(\d{4})\s*(?:승인|결제|취소)/); // 삼성4050승인 / 삼성 4050 승인
+  if (m) return m[1];
   return null;
 }
 
@@ -458,8 +481,12 @@ export function extractMerchant(text: string): string | null {
     if (end > lastEnd) lastEnd = end;
   }
   if (lastEnd > 0) {
-    const tail = cleanMerchantText(source.slice(lastEnd));
+    const rawTail = source.slice(lastEnd);
+    const tail = cleanMerchantText(rawTail);
     if (tail) return tail;
+    // '11/26 23:32 네이버페이'처럼 구조 토큰 뒤 꼬리가 결제 브랜드명(가맹점)뿐이면
+    // 카드사 단어 제거 규칙에 지워지지 않도록 가맹점으로 살린다.
+    if (/(?:^|[^가-힣a-zA-Z0-9])(?:네이버\s*페이|N\s*pay)(?=\s|$)/i.test(rawTail)) return "네이버페이";
   }
   const whole = cleanMerchantText(source);
   return whole || null;
@@ -652,21 +679,72 @@ export function normalizeOwnerHint(input: unknown): string | null {
   return s;
 }
 
+/** 소유자 이름 목록 — 마스킹된 이름(이*호 / 이○호 / 이O호 등) 판별에 사용 */
+const OWNER_IDENTITIES: Array<{ key: string; names: string[] }> = [
+  { key: "은호", names: ["이은호", "은호"] },
+  { key: "소이", names: ["이소이", "소이"] },
+];
+const OWNER_MASK_CHARS = "*○Ooㅇ●";
+const OWNER_MASK_RE = new RegExp(`[${OWNER_MASK_CHARS.replace(/[\]\\]/g, "\\$&")}]`);
+
+/**
+ * 마스킹된 이름 토큰이 소유자 한 명에게만 유일하게 매칭되면 그 소유자 키를 반환한다.
+ * 예: '이*호' → '은호', '이*이' → '소이', '이○호' → '은호'.
+ * 글자 수가 같은 이름(풀네임/약칭)과 마스킹 자리를 제외한 글자가 모두 일치하고 1글자 이상 일치해야 하며,
+ * 두 명 이상에게 매칭되면(예: '이**') 판별을 보류(null)한다.
+ */
+function maskedOwnerFromToken(token: string): string | null {
+  if (!OWNER_MASK_RE.test(token)) return null;
+  let matchedKey: string | null = null;
+  for (const owner of OWNER_IDENTITIES) {
+    let hit = false;
+    for (const name of owner.names) {
+      if (name.length !== token.length) continue;
+      let ok = true;
+      let realMatches = 0;
+      for (let i = 0; i < name.length; i++) {
+        const tc = token[i];
+        if (OWNER_MASK_CHARS.includes(tc)) continue;
+        if (tc !== name[i]) { ok = false; break; }
+        realMatches += 1;
+      }
+      if (ok && realMatches >= 1) { hit = true; break; }
+    }
+    if (hit) {
+      if (matchedKey && matchedKey !== owner.key) return null;
+      matchedKey = owner.key;
+    }
+  }
+  return matchedKey;
+}
+
 /**
  * 문자 원문에서 소유자 이름 자동 감지: '이은호'/'은호' → '은호', '이소이'/'소이' → '소이'.
+ * 마스킹된 이름('이*호' → '은호', '이*이' → '소이', '이○호'/'이O호' → '은호')도 인식한다.
  * 한글 단어 내부(예: '소이마트', '은호네이버')는 경계 규칙(앞: 시작 또는 한글 이외,
  * 뒤: 끝·한글 이외·'님')으로 제외해 가맹점명 오탐을 막는다.
  */
 export function detectOwnerFromText(text: string): string | null {
   const src = typeof text === "string" ? text : "";
+  let plain: { key: string; index: number } | null = null;
   const re = /(?:^|[^가-힣])(이은호|은호|이소이|소이)(?=\s*님|[^가-힣]|$)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(src)) !== null) {
     const token = m[1];
-    if (token === "이은호" || token === "은호") return "은호";
-    if (token === "이소이" || token === "소이") return "소이";
+    plain = { key: token === "이은호" || token === "은호" ? "은호" : "소이", index: m.index };
+    break;
   }
-  return null;
+  let masked: { key: string; index: number } | null = null;
+  const maskRe = /(?:^|[^가-힣])([가-힣][가-힣*○Ooㅇ●]{1,3})(?=\s*님|[^가-힣]|$)/g;
+  while ((m = maskRe.exec(src)) !== null) {
+    let token = m[1];
+    if (token.length > 2 && token.slice(-1) === "님") token = token.slice(0, -1);
+    const key = maskedOwnerFromToken(token);
+    if (key) { masked = { key, index: m.index }; break; }
+  }
+  if (plain && masked) return masked.index < plain.index ? masked.key : plain.key;
+  if (plain) return plain.key;
+  return masked ? masked.key : null;
 }
 
 /** 소유자 힌트 결정: 요청 본문 owner(최우선) → 없으면 문자 원문 자동 감지. */
@@ -732,9 +810,22 @@ export function matchCard(
   }
   if (pool.length === 0) pool = active.filter(issuerMatches);
   if (pool.length === 0) return { card: null, confidence: "none" };
+  const ownerKeyForLast4 = normalizeOwnerHint(parsed.owner);
   if (parsed.card_last4) {
-    const hit = pool.find((c) => (c.last4 ?? "") === parsed.card_last4);
-    if (hit) return { card: hit, confidence: "high" };
+    const hits = pool.filter((c) => (c.last4 ?? "") === parsed.card_last4);
+    if (hits.length === 1) return { card: hits[0], confidence: "high" };
+    if (hits.length > 1) {
+      // 끝4자리가 같은 카드가 여러 장이면 소유자까지 일치하는 카드를 우선한다.
+      if (ownerKeyForLast4) {
+        const ownHits = hits.filter((c) => cardMatchesOwner(c, ownerKeyForLast4));
+        if (ownHits.length === 1) return { card: ownHits[0], confidence: "high" };
+        if (ownHits.length > 1) {
+          const ownSorted = ownHits.slice().sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+          return { card: ownSorted[0], confidence: "high" };
+        }
+      }
+      return { card: hits[0], confidence: "high" };
+    }
   }
   if (pool.length === 1) return { card: pool[0], confidence: "medium" };
   // 소유자 힌트(요청 owner 또는 문자 원문 자동 감지)가 있으면 localeCompare 정렬 전에

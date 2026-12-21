@@ -1768,6 +1768,54 @@ def run_demo_viewport(browser, name, width, height):
     r.check("문자 테스터 — 요청 owner '은호' 가 문자 원문 '소이' 보다 우선", "은호" in override_owner_kv and "소이" not in override_owner_kv, override_owner_kv)
     page.fill('#smsTestOwner', '')
 
+    # ===== 2026-12-21: 마스킹 이름(이*호) 소유자 인식 + 삼성4050승인·네이버페이 가맹점 카드 매칭 =====
+    card_count_before = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).cards.length")
+    open_settings_tab(page, "master"); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="cards"]'); page.wait_for_timeout(160)
+    for cname, cissuer, clast4 in (("은호삼성", "삼성", "4050"), ("소이삼성", "삼성", ""), ("소이네이버", "네이버페이", "")):
+        page.click('#viewRoot [data-action="card-add"]'); page.wait_for_timeout(150)
+        page.fill('form[data-form="card"] input[name="name"]', cname)
+        page.select_option('form[data-form="card"] select[name="issuer"]', value=cissuer)
+        page.fill('form[data-form="card"] input[name="last4"]', clast4)
+        page.click('form[data-form="card"] button[type="submit"]'); page.wait_for_timeout(220)
+    added_card_names = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).cards.map(c => c.name)")
+    r.check("문자 파서 QA — 데모에 임시 카드 3장(은호삼성 4050·소이삼성·소이네이버) 추가",
+            all(n in added_card_names for n in ("은호삼성", "소이삼성", "소이네이버")) and len(added_card_names) == card_count_before + 3, str(added_card_names))
+    open_settings_tab(page, "sms"); page.wait_for_timeout(180)
+    page.fill('#smsTestInput', '삼성4050승인 이*호\n129,800원 일시불\n11/26 23:32 네이버페이')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
+    rep_txt = page.inner_text('#smsTestResult')
+    rep_owner_kv = page.locator('#smsTestResult .kv', has_text='소유자 힌트').first.inner_text()
+    rep_merchant_kv = page.locator('#smsTestResult .kv', has_text='가맹점').first.inner_text()
+    rep_last4_kv = page.locator('#smsTestResult .kv', has_text='카드 끝4자리').first.inner_text()
+    rep_card_kv = page.locator('#smsTestResult .kv', has_text='매칭 카드').first.inner_text()
+    r.check("문자 테스터 — 마스킹 이름 '이*호' → 소유자 힌트 '은호' 자동 감지",
+            "은호" in rep_owner_kv and "소이" not in rep_owner_kv, rep_owner_kv)
+    r.check("문자 테스터 — '삼성4050승인 이*호 ... 네이버페이' → 카드사 삼성·끝4자리 4050·가맹점 네이버페이",
+            "인식 성공 — 삼성" in rep_txt and "4050" in rep_last4_kv and "네이버페이" in rep_merchant_kv, rep_txt.replace("\n", " ")[:220])
+    r.check("문자 테스터 — 끝4자리 4050 카드(은호삼성) 최우선(high) · 소이네이버 오매칭 없음",
+            "은호삼성" in rep_card_kv and "high" in rep_card_kv and "소이네이버" not in rep_txt, rep_card_kv)
+    page.fill('#smsTestInput', '삼성승인 이*호\n129,800원 일시불\n11/26 23:32 네이버페이')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
+    no4_card_kv = page.locator('#smsTestResult .kv', has_text='매칭 카드').first.inner_text()
+    r.check("문자 테스터 — 끝4자리 없음: 카드사 삼성 + 소유자 은호 → 은호삼성(high), 소이삼성·소이네이버 아님",
+            "은호삼성" in no4_card_kv and "high" in no4_card_kv and "소이" not in no4_card_kv, no4_card_kv)
+    page.fill('#smsTestInput', '삼성승인 이*이\n129,800원 일시불\n11/26 23:32 네이버페이')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
+    soi_owner_kv = page.locator('#smsTestResult .kv', has_text='소유자 힌트').first.inner_text()
+    soi_card_kv = page.locator('#smsTestResult .kv', has_text='매칭 카드').first.inner_text()
+    r.check("문자 테스터 — 마스킹 이름 '이*이' → 소유자 힌트 '소이' · 소이삼성(high)",
+            "소이" in soi_owner_kv and "은호" not in soi_owner_kv and "소이삼성" in soi_card_kv and "high" in soi_card_kv, soi_owner_kv + " / " + soi_card_kv)
+    open_settings_tab(page, "master"); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="cards"]'); page.wait_for_timeout(160)
+    for cname in ("은호삼성", "소이삼성", "소이네이버"):
+        row_del = page.locator('#viewRoot .settings-row', has_text=cname).first
+        row_del.locator('[data-action="card-delete"]').click(); page.wait_for_timeout(160)
+        page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    card_count_after = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).cards.length")
+    r.check("문자 파서 QA — 임시 카드 3장 삭제 → 원래 카드 목록 복원", card_count_after == card_count_before, f"after={card_count_after} before={card_count_before}")
+
     # ===== 후속 보강 9: 키워드 → 가계부 자동 이동 규칙 UI (등록·수정·삭제·우선순위 ↑↓) + 문자 테스터 미리보기 =====
     open_settings_tab(page, "sms"); page.wait_for_timeout(160)
     r.check("문자 인식 규칙 — 키워드→가계부 자동 이동 카드·추가 버튼 표시",

@@ -322,6 +322,80 @@ export function runTests(): TestResult[] {
     }
   }
 
+  // --- 마스킹된 소유자 이름(이*호 / 이○호 / 이O호) + 삼성4050승인·네이버페이 가맹점 매칭 ---
+  {
+    const SAMSUNG_NAVER = "삼성4050승인 이*호\n129,800원 일시불\n11/26 23:32 네이버페이";
+    const CARDS_MASKED: CardRecord[] = CARDS.concat([
+      { id: "c-soi-naver", name: "소이네이버", issuer: "네이버페이", last4: "5555", is_instant_settlement: true, default_book_id: "b-soeun", is_active: true },
+      { id: "c-eunho-samsung", name: "은호삼성", issuer: "삼성", last4: "4050", is_instant_settlement: false, default_book_id: "b-eunho", is_active: true },
+      { id: "c-soi-samsung", name: "소이삼성", issuer: "삼성", last4: "1111", is_instant_settlement: false, default_book_id: "b-soeun", is_active: true },
+    ]);
+
+    // 1) 제보된 문자 전체 파싱 — 카드사 삼성, 끝4자리 4050, 소유자 은호(이*호), 가맹점 네이버페이
+    {
+      const r = processSms({ text: SAMSUNG_NAVER, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_MASKED });
+      check(
+        "masked: '삼성4050승인 이*호 ... 네이버페이' — 카드사 삼성·끝4자리 4050·소유자 은호·가맹점 네이버페이",
+        r.status === "ok" && r.parsed?.issuer === "삼성" && r.parsed?.card_last4 === "4050" &&
+          r.parsed?.owner === "은호" && r.parsed?.merchant === "네이버페이" && r.parsed?.amount === 129800 &&
+          r.parsed?.date === "2026-11-26" && r.parsed?.time === "23:32" && r.parsed?.installment === "일시불",
+        { issuer: r.parsed?.issuer, last4: r.parsed?.card_last4, owner: r.parsed?.owner, merchant: r.parsed?.merchant, amount: r.parsed?.amount, date: r.parsed?.date, time: r.parsed?.time },
+      );
+      check(
+        "masked: 끝4자리 4050 카드(은호삼성)가 최우선 선택(high) — 소이네이버로 오매칭되지 않음",
+        r.card?.id === "c-eunho-samsung" && r.card_confidence === "high",
+        { card: r.card?.name, conf: r.card_confidence },
+      );
+    }
+
+    // 2) 끝4자리 일치 카드가 없을 때: 카드사(삼성) + 소유자(은호) 일치 카드 우선 — 가맹점 '네이버페이'의 '네이버'에 오염되지 않음
+    {
+      const cardsNo4050: CardRecord[] = CARDS_MASKED.map((c) => c.id === "c-eunho-samsung" ? { ...c, last4: null } : c);
+      const r = processSms({ text: SAMSUNG_NAVER, receivedAt: RECEIVED }, { rules: RULES, cards: cardsNo4050 });
+      check(
+        "masked: 4050 일치 카드 없음 → 삼성 카드 중 소유자 은호(은호삼성) 우선(high), 소이네이버/소이삼성 아님",
+        r.card?.id === "c-eunho-samsung" && r.card_confidence === "high",
+        { card: r.card?.name, conf: r.card_confidence },
+      );
+      // 소유자까지 일치하는 삼성 카드가 없으면 다른 사람 삼성 카드 medium (네이버페이 카드로 건너뛰지 않음)
+      const rOnlySoi = processSms({ text: SAMSUNG_NAVER, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_MASKED.filter((c) => c.id !== "c-eunho-samsung") });
+      check(
+        "masked: 은호삼성 없음 → 같은 카드사 소이삼성 선택(가맹점 '네이버'로 소이네이버 오매칭 금지)",
+        rOnlySoi.card?.id === "c-soi-samsung" && rOnlySoi.card_confidence === "medium",
+        { card: rOnlySoi.card?.name, conf: rOnlySoi.card_confidence },
+      );
+      // 삼성 카드가 전혀 없으면 네이버페이 카드로 잘못 매칭하지 않고 카드 없음
+      const rNoSamsung = processSms({ text: SAMSUNG_NAVER, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_MASKED.filter((c) => c.issuer !== "삼성") });
+      check(
+        "masked: 삼성 카드 미등록 → card=null (가맹점 네이버페이 키워드로 소이네이버/은호네이버 매칭 안 함)",
+        rNoSamsung.card === null && rNoSamsung.card_confidence === "none",
+        { card: rNoSamsung.card, conf: rNoSamsung.card_confidence },
+      );
+    }
+
+    // 3) 마스킹 이름 변형 — 이*호/이○호/이O호/이ㅇ호 → 은호, 이*이 → 소이, 모호한 이** → null
+    {
+      const variants: Array<{ label: string; name: string; want: string | null }> = [
+        { label: "이*호", name: "이*호", want: "은호" },
+        { label: "이○호", name: "이○호", want: "은호" },
+        { label: "이O호", name: "이O호", want: "은호" },
+        { label: "이ㅇ호", name: "이ㅇ호", want: "은호" },
+        { label: "이*이", name: "이*이", want: "소이" },
+        { label: "이○이", name: "이○이", want: "소이" },
+        { label: "이** (모호)", name: "이**", want: null },
+      ];
+      for (const v of variants) {
+        const txt = `삼성4050승인 ${v.name}\n129,800원 일시불\n11/26 23:32 네이버페이`;
+        const r = processSms({ text: txt, receivedAt: RECEIVED }, { rules: RULES, cards: CARDS_MASKED });
+        check(
+          `masked owner: '${v.label}' → ${v.want === null ? "판별 보류(null)" : v.want}`,
+          r.parsed?.owner === v.want,
+          { owner: r.parsed?.owner },
+        );
+      }
+    }
+  }
+
   // --- 다른 카드사의 '카드' 생략형 & 오탐 방지 ---
   {
     const omittedCases: Array<{ name: string; text: string; issuer: string; card: string | null }> = [

@@ -6615,6 +6615,7 @@
       m = text.match(/(?:^|[^\d])(\d{4})\s*\*/); if (m) return m[1];
       m = text.match(/\*\s*(\d{4})(?!\d)/); if (m) return m[1];
       m = text.match(/(?:^|[^\d])(\d{4})-\*{2,4}/); if (m) return m[1];
+      m = text.match(/(?:^|[^\d])(\d{4})\s*(?:승인|결제|취소)/); if (m) return m[1]; // 삼성4050승인
       return null;
     }
     function extractInstallment(text) {
@@ -6673,8 +6674,12 @@
         if (end > lastEnd) lastEnd = end;
       }
       if (lastEnd > 0) {
-        var tail = cleanMerchant(source.slice(lastEnd));
+        var rawTail = source.slice(lastEnd);
+        var tail = cleanMerchant(rawTail);
         if (tail) return tail;
+        // '11/26 23:32 네이버페이'처럼 구조 토큰 뒤 꼬리가 결제 브랜드명(가맹점)뿐이면
+        // 카드사 단어 제거 규칙에 지워지지 않도록 가맹점으로 살린다.
+        if (/(?:^|[^가-힣a-zA-Z0-9])(?:네이버\s*페이|N\s*pay)(?=\s|$)/i.test(rawTail)) return '네이버페이';
       }
       var whole = cleanMerchant(source);
       return whole || null;
@@ -6726,15 +6731,56 @@
       if (s === '이소이') return '소이';
       return s;
     }
+    // parser.ts 와 동일: 마스킹된 이름(이*호 / 이○호 / 이O호 등) 소유자 판별
+    var OWNER_IDENTITIES = [
+      { key: '은호', names: ['이은호', '은호'] },
+      { key: '소이', names: ['이소이', '소이'] }
+    ];
+    var OWNER_MASK_CHARS = '*○Ooㅇ●';
+    var OWNER_MASK_RE = new RegExp('[' + OWNER_MASK_CHARS.replace(/[\]\\]/g, '\\$&') + ']');
+    function maskedOwnerFromToken(token) {
+      if (!OWNER_MASK_RE.test(token)) return null;
+      var matchedKey = null;
+      for (var oi = 0; oi < OWNER_IDENTITIES.length; oi++) {
+        var owner = OWNER_IDENTITIES[oi];
+        var hit = false;
+        for (var ni = 0; ni < owner.names.length; ni++) {
+          var name = owner.names[ni];
+          if (name.length !== token.length) continue;
+          var ok = true, realMatches = 0;
+          for (var i = 0; i < name.length; i++) {
+            var tc = token.charAt(i);
+            if (OWNER_MASK_CHARS.indexOf(tc) >= 0) continue;
+            if (tc !== name.charAt(i)) { ok = false; break; }
+            realMatches += 1;
+          }
+          if (ok && realMatches >= 1) { hit = true; break; }
+        }
+        if (hit) {
+          if (matchedKey && matchedKey !== owner.key) return null;
+          matchedKey = owner.key;
+        }
+      }
+      return matchedKey;
+    }
     function detectOwnerFromText(text) {
       var src = typeof text === 'string' ? text : '';
+      var plain = null, masked = null, m;
       var re = /(?:^|[^가-힣])(이은호|은호|이소이|소이)(?=\s*님|[^가-힣]|$)/g;
-      var m;
       while ((m = re.exec(src)) !== null) {
-        if (m[1] === '이은호' || m[1] === '은호') return '은호';
-        if (m[1] === '이소이' || m[1] === '소이') return '소이';
+        plain = { key: (m[1] === '이은호' || m[1] === '은호') ? '은호' : '소이', index: m.index };
+        break;
       }
-      return null;
+      var maskRe = /(?:^|[^가-힣])([가-힣][가-힣*○Ooㅇ●]{1,3})(?=\s*님|[^가-힣]|$)/g;
+      while ((m = maskRe.exec(src)) !== null) {
+        var token = m[1];
+        if (token.length > 2 && token.charAt(token.length - 1) === '님') token = token.slice(0, -1);
+        var key = maskedOwnerFromToken(token);
+        if (key) { masked = { key: key, index: m.index }; break; }
+      }
+      if (plain && masked) return masked.index < plain.index ? masked.key : plain.key;
+      if (plain) return plain.key;
+      return masked ? masked.key : null;
     }
     function resolveOwnerHint(text, explicit) {
       var fromRequest = normalizeOwnerHint(explicit);
@@ -6781,8 +6827,21 @@
       }
       if (!pool.length) pool = active.filter(issuerMatches);
       if (!pool.length) return { card: null, confidence: 'none' };
+      var ownerKeyForLast4 = normalizeOwnerHint(parsed.owner);
       if (parsed.cardLast4) {
-        for (var i = 0; i < pool.length; i++) { if ((pool[i].last4 || '') === parsed.cardLast4) return { card: pool[i], confidence: 'high' }; }
+        var last4Hits = pool.filter(function (c) { return (c.last4 || '') === parsed.cardLast4; });
+        if (last4Hits.length === 1) return { card: last4Hits[0], confidence: 'high' };
+        if (last4Hits.length > 1) {
+          if (ownerKeyForLast4) {
+            var ownHits = last4Hits.filter(function (c) { return cardMatchesOwner(c, ownerKeyForLast4); });
+            if (ownHits.length === 1) return { card: ownHits[0], confidence: 'high' };
+            if (ownHits.length > 1) {
+              ownHits.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+              return { card: ownHits[0], confidence: 'high' };
+            }
+          }
+          return { card: last4Hits[0], confidence: 'high' };
+        }
       }
       if (pool.length === 1) return { card: pool[0], confidence: 'medium' };
       // 소유자 힌트(요청 owner 또는 문자 원문 자동 감지)가 있으면 localeCompare 정렬 전에
@@ -6798,10 +6857,29 @@
       var sorted = pool.slice().sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
       return { card: sorted[0], confidence: 'medium' };
     }
+    // parser.ts 와 동일: '네이버페이'는 카드 헤더(문장 시작/대괄호)일 때만 강한 카드사 신호로 본다.
+    var NAVER_PAY_HEADER_RE = /(?:^\s*\[?\s*(?:네이버\s*페이|N\s*pay)|\[\s*(?:네이버\s*페이|N\s*pay)\s*\])/i;
+    function issuerHeaderRe(x) { return x[0] === '네이버페이' ? NAVER_PAY_HEADER_RE : x[1]; }
+    function detectCardBrand(text) {
+      var best = null;
+      for (var i = 0; i < CARD_ISSUERS.length; i++) {
+        var x = CARD_ISSUERS[i];
+        var wide = x[1].exec(text);
+        if (!wide) continue;
+        var header = issuerHeaderRe(x).exec(text);
+        var strong = !!header;
+        var index = header ? header.index : wide.index;
+        var better = !best || (strong && !best.strong) || (strong === best.strong && index < best.index);
+        if (better) best = { rule: x, index: index, strong: strong };
+      }
+      if (!best) return { issuer: null, subCard: null };
+      return { issuer: best.rule[0], subCard: detectSubCard(text, best.rule[2]) };
+    }
     function parse(text, receivedAt, rawText, ownerHint) {
       var normalized = normText(text);
-      var cardIssuer = null, subCard = null, bank = null, i;
-      for (i = 0; i < CARD_ISSUERS.length; i++) { if (CARD_ISSUERS[i][1].test(normalized)) { cardIssuer = CARD_ISSUERS[i][0]; subCard = detectSubCard(normalized, CARD_ISSUERS[i][2]); break; } }
+      var bank = null, i;
+      var brand = detectCardBrand(normalized);
+      var cardIssuer = brand.issuer, subCard = brand.subCard;
       if (!cardIssuer) { for (i = 0; i < BANK_ISSUERS.length; i++) { if (BANK_ISSUERS[i][1].test(normalized)) { bank = BANK_ISSUERS[i][0]; break; } } }
       var channel = cardIssuer ? 'card' : (bank ? 'bank' : 'card');
       var issuer = cardIssuer || bank || null;
