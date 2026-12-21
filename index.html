@@ -5327,11 +5327,15 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var byParent = {};
       store.categories.forEach(function (c) { (byParent[c.parent] = byParent[c.parent] || []).push(c); });
       Object.keys(byParent).sort(function (a, b) {
-        return (byParent[a][0].sortOrder || 0) - (byParent[b][0].sortOrder || 0);
+        var minA = Math.min.apply(null, byParent[a].map(function (c) { return Number(c.sortOrder) || 0; }));
+        var minB = Math.min.apply(null, byParent[b].map(function (c) { return Number(c.sortOrder) || 0; }));
+        return minA - minB || a.localeCompare(b);
       }).forEach(function (p) {
-        h += '<div class="date-group-title" style="padding-top:8px"><span>' + esc((PARENT_EMOJI[p] || '📌') + ' ' + p) + '</span></div>';
-        byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (c) {
-          h += '<div class="settings-row">' +
+        h += '<div class="cat-group" data-parent="' + esc(p) + '">';
+        h += '<div class="date-group-title cat-group-head" style="padding-top:8px"><span>' + esc((PARENT_EMOJI[p] || '📌') + ' ' + p) + '</span>' +
+          '<button type="button" class="btn xs cat-sub-add-btn" data-action="cat-add-sub" data-parent="' + esc(p) + '" title="' + esc(p) + ' 대분류에 소분류 추가">＋ 소분류 추가</button></div>';
+        byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || String(a.name).localeCompare(String(b.name)); }).forEach(function (c) {
+          h += '<div class="settings-row" data-cat-id="' + esc(c.id) + '" data-cat-parent="' + esc(c.parent) + '" data-cat-name="' + esc(c.name) + '">' +
             '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(KIND_LABEL[c.kind] || c.kind) + '</span>' + (c.savings ? ' <span class="badge warn">저축·종신보험</span>' : '') + '</div>' +
             '<div class="sr-sub">' + esc(c.bookId ? bookName(c.bookId) : '모든 가계부 공통') + '</div></div>' +
             '<div class="sr-actions">' +
@@ -5340,6 +5344,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
               '<button type="button" class="icon-btn" data-action="cat-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button>' +
             '</div></div>';
         });
+        h += '</div>';
       });
       h += '</div></div>';
     } else if (mt === 'tags') {
@@ -5778,9 +5783,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (minSort[c.parent] == null || so < minSort[c.parent]) minSort[c.parent] = so;
     });
     parents.sort(function (a, b) { return (minSort[a] || 0) - (minSort[b] || 0) || a.localeCompare(b); });
+    var curGroup = txPicker && txPicker.group && txPicker.group !== 'fav' && parents.indexOf(txPicker.group) >= 0 ? txPicker.group : '';
     return '<div class="picker-cat-add-form" id="pickerCatAddForm">' +
       '<div class="field"><label>그룹 선택</label><select class="select" id="pickerCatAddGroup">' +
-        parents.map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + '</option>'; }).join('') +
+        parents.map(function (p) { return '<option value="' + esc(p) + '"' + (p === curGroup ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') +
       '</select></div>' +
       '<div class="field"><label>또는 새 그룹 이름</label><input type="text" class="input" id="pickerCatAddNewGroup" maxlength="40" placeholder="예: 반려동물" autocomplete="off"></div>' +
       '<div class="field"><label>분류 이름</label><input type="text" class="input" id="pickerCatAddName" maxlength="40" placeholder="예: 사료·용품" autocomplete="off"></div>' +
@@ -5813,6 +5819,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function renderTxPicker() {
     var el = byId('txPickerModal');
     if (!el || !txPicker) return;
+    // 스크롤 위치 보존 — innerHTML 재렌더링 시 좌측 그룹/우측 항목 목록이 맨 위로 튀지 않도록 복원
+    var prevGroupsEl = el.querySelector('.picker-groups');
+    var prevItemsEl = el.querySelector('.picker-items-wrap');
+    var prevGroupsScroll = prevGroupsEl ? prevGroupsEl.scrollTop : 0;
+    var prevItemsScroll = prevItemsEl ? prevItemsEl.scrollTop : 0;
     var groups = pickerAllGroups();
     var allItems = [];
     groups.forEach(function (g) { g.items.forEach(function (it) { allItems.push(it); }); });
@@ -5882,6 +5893,11 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     h += '</div>';
     el.innerHTML = h;
     el.classList.toggle('edit-mode', !!txPicker.edit);
+    var nextGroupsEl = el.querySelector('.picker-groups');
+    var nextItemsEl = el.querySelector('.picker-items-wrap');
+    if (nextGroupsEl) nextGroupsEl.scrollTop = prevGroupsScroll;
+    if (nextItemsEl) nextItemsEl.scrollTop = (txPicker.renderedGroup !== cur.key) ? 0 : prevItemsScroll;
+    txPicker.renderedGroup = cur.key;
   }
   function syncTxFieldLabels(form) {
     if (!form) return;
@@ -6848,16 +6864,19 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     );
   }
 
-  function openCategoryModal(id) {
+  function openCategoryModal(id, presetParent) {
     var c = id ? catById(id) : null;
+    var lockedParent = (!c && presetParent) ? String(presetParent) : '';
     var parents = [];
     store.categories.forEach(function (x) { if (parents.indexOf(x.parent) < 0) parents.push(x.parent); });
+    if (lockedParent && parents.indexOf(lockedParent) < 0) parents.push(lockedParent);
     var parentOpts = parents.map(function (p) { return [p, p]; });
-    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
-      modalHead(c ? '분류 수정' : '분류 추가') +
-      '<form data-form="category" data-id="' + (c ? esc(c.id) : '') + '">' +
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true"' + (lockedParent ? ' data-cat-preset-parent="' + esc(lockedParent) + '"' : '') + '>' +
+      modalHead(c ? '분류 수정' : (lockedParent ? '소분류 추가 · ' + lockedParent : '분류 추가')) +
+      '<form data-form="category" data-id="' + (c ? esc(c.id) : '') + '"' + (lockedParent ? ' data-preset-parent="' + esc(lockedParent) + '"' : '') + '>' +
+        (lockedParent ? '<p class="note mb8">“' + esc(lockedParent) + '” 대분류에 소분류를 추가합니다.</p>' : '') +
         '<div class="form-grid two">' +
-          '<div class="field"><label>대분류</label><input class="input" name="parent" list="parentList" maxlength="40" required value="' + esc(c ? c.parent : '') + '" placeholder="예: 식비"><datalist id="parentList">' + parentOpts.map(function (p) { return '<option value="' + esc(p[0]) + '"></option>'; }).join('') + '</datalist></div>' +
+          '<div class="field"><label>대분류</label><input class="input" name="parent" list="parentList" maxlength="40" required value="' + esc(c ? c.parent : lockedParent) + '" placeholder="예: 식비"' + (lockedParent ? ' readonly aria-readonly="true"' : '') + '><datalist id="parentList">' + parentOpts.map(function (p) { return '<option value="' + esc(p[0]) + '"></option>'; }).join('') + '</datalist></div>' +
           '<div class="field"><label>소분류</label><input class="input" name="name" maxlength="40" required value="' + esc(c ? c.name : '') + '" placeholder="예: 마트·장보기"></div>' +
           '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입'], ['both', '공용']], c ? c.kind : 'expense') + '</select></div>' +
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), c ? (c.bookId || '') : '', '모든 가계부 공통') + '</select></div>' +
@@ -9103,6 +9122,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
 
       case 'cat-add': openCategoryModal(); break;
+      case 'cat-add-sub': openCategoryModal(null, el.dataset.parent || ''); break;
       case 'cat-edit': openCategoryModal(el.dataset.id); break;
       case 'cat-toggle-savings': {
         var c = catById(el.dataset.id);
@@ -9461,8 +9481,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         bookId: String(f4.get('bookId') || '') || null
       };
       if (existing4) Object.assign(existing4, obj4);
-      else { obj4.id = uid('cat'); obj4.sortOrder = 500 + store.categories.length; obj4.active = true; store.categories.push(obj4); }
-      persist(); closeModal(); renderApp(); toast(existing4 ? '분류를 수정했습니다' : '분류를 추가했습니다', 'ok');
+      else {
+        obj4.id = uid('cat');
+        var sibMax = store.categories.filter(function (c) { return c.parent === parent; }).reduce(function (m, c) { return Math.max(m, Number(c.sortOrder) || 0); }, 0);
+        obj4.sortOrder = sibMax + 1; obj4.active = true; store.categories.push(obj4);
+      }
+      persist(); closeModal(); renderApp(); toast(existing4 ? '분류를 수정했습니다' : (form.getAttribute('data-preset-parent') ? '‘' + parent + '’에 소분류 “' + cname + '”를 추가했습니다' : '분류를 추가했습니다'), 'ok');
       return;
     }
     if (kind === 'card') {

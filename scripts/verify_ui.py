@@ -6282,6 +6282,168 @@ def run_cattrend_supabase_mock(browser):
     return r
 
 
+# =============================================================================
+# 분류 선택 2단 팝업 스크롤 유지 · 설정 분류 관리 대분류별 소분류 추가
+# =============================================================================
+def run_catfix_demo(browser, name, width, height):
+    """분류 선택 팝업 좌측 스크롤 유지 + 더보기→분류 관리 특정 대분류(식비) 소분류 추가·삭제 원복(데모)."""
+    r = Runner(f"catfix-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"catfix-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    enter_demo(page)
+
+    # 1) 분류 선택 2단 팝업 — 좌측 그룹 목록 스크롤 후 그룹/소분류/편집 클릭에도 scrollTop 유지
+    open_entry(page, desktop=(width >= 1024))
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]')
+    page.wait_for_timeout(220)
+    sc_info = page.evaluate("""() => { const g = document.querySelector('#txPickerModal .picker-groups'); return g ? {sh: g.scrollHeight, ch: g.clientHeight} : null; }""")
+    r.check("1) 분류 선택 팝업 좌측 그룹 목록이 세로 스크롤 가능", bool(sc_info) and sc_info["sh"] > sc_info["ch"] and sc_info["ch"] > 100, str(sc_info))
+    page.locator('#txPickerModal .picker-group-btn[data-group="기타"]').first.scroll_into_view_if_needed()
+    page.wait_for_timeout(90)
+    before = page.evaluate("() => document.querySelector('#txPickerModal .picker-groups').scrollTop")
+    page.locator('#txPickerModal .picker-group-btn[data-group="기타"]').first.click()
+    page.wait_for_timeout(170)
+    after_group = page.evaluate("() => document.querySelector('#txPickerModal .picker-groups').scrollTop")
+    r.check("1) 좌측 그룹을 아래로 스크롤한 뒤 그룹 클릭 → 좌측 스크롤 위치 유지(0으로 튀지 않음)", before > 20 and after_group > 0 and abs(after_group - before) <= 2, f"before={before} after={after_group}")
+    r.check("1) 그룹 클릭 후 우측 항목은 해당 그룹 항목(기타지출)으로 전환", "기타지출" in page.inner_text('#txPickerModal .picker-grid'))
+    page.locator('#txPickerModal .pick-card', has_text="기타지출").first.click()
+    page.wait_for_timeout(160)
+    after_item = page.evaluate("() => document.querySelector('#txPickerModal .picker-groups').scrollTop")
+    r.check("1) 소분류 클릭(선택) 후에도 좌측 스크롤 위치 유지 · 선택 표시", after_item > 0 and abs(after_item - before) <= 2 and page.locator('#txPickerModal .pick-card.sel', has_text="기타지출").count() == 1, f"before={before} after={after_item}")
+    page.click('#txPickerModal [data-action="picker-edit"]')
+    page.wait_for_timeout(170)
+    after_edit = page.evaluate("() => document.querySelector('#txPickerModal .picker-groups').scrollTop")
+    r.check("1) 편집 모드 전환 후에도 좌측 스크롤 위치 유지", after_edit > 0 and abs(after_edit - before) <= 2, f"before={before} after={after_edit}")
+    page.click('#txPickerModal [data-action="picker-close"]')
+    page.wait_for_timeout(150)
+    close_entry(page)
+
+    # 2) 더보기 → 분류·태그·자산·카드 → 분류 관리 — 대분류별 '＋ 소분류 추가'
+    go_home(page, width)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "master")
+    page.click('#viewRoot [data-action="master-tab"][data-tab="categories"]')
+    page.wait_for_timeout(170)
+    n_groups = page.locator('#viewRoot .cat-group').count()
+    n_add_btns = page.locator('#viewRoot .cat-group [data-action="cat-add-sub"]').count()
+    food_btn = page.locator('#viewRoot .cat-group[data-parent="식비"] [data-action="cat-add-sub"]')
+    r.check("2) 분류 관리 — 대분류별 섹션마다 '＋ 소분류 추가' 버튼 표시", n_groups >= 10 and n_add_btns == n_groups and food_btn.count() == 1 and "소분류 추가" in food_btn.inner_text(), f"groups={n_groups} btns={n_add_btns}")
+    r.check("2) 분류 관리 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    before_n = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).categories.length")
+    before_max = page.evaluate("() => Math.max(...JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).categories.filter(c => c.parent === '식비').map(c => Number(c.sortOrder) || 0))")
+    food_btn.click()
+    page.wait_for_timeout(180)
+    modal_txt = page.inner_text('#modalRoot')
+    modal_state = page.evaluate("""() => { const f = document.querySelector('#modalRoot form[data-form="category"]'); const p = f ? f.querySelector('input[name="parent"]') : null; return {form: !!f, parent: p ? p.value : '', readonly: p ? p.readOnly : false, preset: f ? f.getAttribute('data-preset-parent') : null}; }""")
+    r.check("2) 식비 섹션 '＋ 소분류 추가' → 모달 제목·대분류 식비 고정(readonly) + 안내", modal_state["form"] and modal_state["parent"] == "식비" and modal_state["readonly"] and modal_state["preset"] == "식비" and "소분류 추가 · 식비" in modal_txt, str(modal_state))
+    page.fill('#modalRoot form[data-form="category"] input[name="name"]', "QA소분류")
+    page.click('#modalRoot form[data-form="category"] button[type="submit"]')
+    page.wait_for_timeout(320)
+    added = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const c = s.categories.find(x => x.parent === '식비' && x.name === 'QA소분류'); return {c: c || null, n: s.categories.length}; }""")
+    row = page.locator('#viewRoot .cat-group[data-parent="식비"] .settings-row[data-cat-name="QA소분류"]')
+    r.check("2) 소분류 저장 → 데모 저장소에 식비·QA소분류 추가(지출·활성·식비 내 정렬순서 최댓값+1)", bool(added["c"]) and added["c"].get("kind") == "expense" and added["c"].get("active") is True and added["c"].get("sortOrder") == before_max + 1 and added["n"] == before_n + 1, str(added))
+    r.check("2) 저장 후 분류 관리 식비 섹션에 QA소분류 행 즉시 표시 + 추가 토스트", row.count() == 1 and "QA소분류" in row.inner_text() and "소분류" in page.inner_text('#toastRoot'), page.inner_text('#toastRoot')[:80])
+    r.check("2) 소분류 추가 후 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 새 소분류가 분류 선택 팝업 '식비' 그룹에도 표시되는지 확인
+    open_entry(page, desktop=(width >= 1024))
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]')
+    page.wait_for_timeout(200)
+    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click()
+    page.wait_for_timeout(150)
+    r.check("2) 분류 선택 팝업 식비 그룹에 새 소분류 QA소분류 표시", page.locator('#txPickerModal .pick-card', has_text="QA소분류").count() == 1)
+    page.click('#txPickerModal [data-action="picker-close"]')
+    page.wait_for_timeout(130)
+    close_entry(page)
+
+    # 삭제 원복
+    go_home(page, width)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "master")
+    page.click('#viewRoot [data-action="master-tab"][data-tab="categories"]')
+    page.wait_for_timeout(170)
+    page.locator('#viewRoot .cat-group[data-parent="식비"] .settings-row[data-cat-name="QA소분류"] [data-action="cat-delete"]').click()
+    page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]')
+    page.wait_for_timeout(300)
+    after_del = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return {found: s.categories.some(x => x.parent === '식비' && x.name === 'QA소분류'), n: s.categories.length}; }")
+    r.check("2) QA소분류 삭제 → 저장소·화면에서 제거되어 원래 분류 개수로 원복", (not after_del["found"]) and after_del["n"] == before_n and page.locator('#viewRoot .settings-row[data-cat-name="QA소분류"]').count() == 0, str(after_del))
+    r.check("2) 모든 검증 후 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_catfix_supabase_mock(browser):
+    """Supabase mock — 설정 분류 관리 식비 대분류에 소분류 추가(ledger_categories upsert) · 삭제(DELETE) 원복 · 운영 DB 쓰기 0회."""
+    r = Runner("catfix-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "catfix-mock")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(500)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "master"); page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="categories"]'); page.wait_for_timeout(180)
+    n_before = len(mock.rows["ledger_categories"])
+    req_base = len(mock.requests)
+    page.locator('#viewRoot .cat-group[data-parent="식비"] [data-action="cat-add-sub"]').click()
+    page.wait_for_timeout(180)
+    modal_state = page.evaluate("""() => { const f = document.querySelector('#modalRoot form[data-form="category"]'); const p = f ? f.querySelector('input[name="parent"]') : null; return {form: !!f, parent: p ? p.value : '', readonly: p ? p.readOnly : false}; }""")
+    r.check("mock 식비 '＋ 소분류 추가' 모달 — 대분류 식비 고정", modal_state["form"] and modal_state["parent"] == "식비" and modal_state["readonly"], str(modal_state))
+    page.fill('#modalRoot form[data-form="category"] input[name="name"]', "QA구독")
+    page.click('#modalRoot form[data-form="category"] button[type="submit"]')
+    page.wait_for_timeout(900)
+    new_rows = [x for x in mock.rows["ledger_categories"] if x.get("parent_name") == "식비" and x.get("name") == "QA구독"]
+    posts = mock.rest("ledger_categories", "POST")
+    post_items = []
+    for q in posts:
+        b = q["body"]
+        if isinstance(b, list):
+            post_items.extend([x for x in b if isinstance(x, dict)])
+        elif isinstance(b, dict):
+            post_items.append(b)
+    added_post = [x for x in post_items if x.get("parent_name") == "식비" and x.get("name") == "QA구독"]
+    r.check("mock 소분류 추가 → ledger_categories upsert(parent_name=식비·name=QA구독·kind=expense·is_active=true) · mock DB 1건 증가",
+            len(new_rows) == 1 and len(added_post) == 1 and added_post[0].get("kind") == "expense" and added_post[0].get("is_active") is True
+            and UUID_RE.match(str(new_rows[0].get("id"))) and len(mock.rows["ledger_categories"]) == n_before + 1, str(new_rows)[:200])
+    r.check("mock 소분류 추가 — 화면 식비 섹션에 QA구독 행 표시 · 가로 넘침 0",
+            page.locator('#viewRoot .cat-group[data-parent="식비"] .settings-row[data-cat-name="QA구독"]').count() == 1 and r.overflow(page) <= 0)
+    new_id = new_rows[0]["id"] if new_rows else ""
+    # 삭제 원복
+    page.locator('#viewRoot .cat-group[data-parent="식비"] .settings-row[data-cat-name="QA구독"] [data-action="cat-delete"]').click()
+    page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]')
+    page.wait_for_timeout(900)
+    dels = [q for q in mock.rest("ledger_categories", "DELETE") if new_id and new_id in (q["query"].get("id") or [""])[0]]
+    r.check("mock QA구독 삭제 → ledger_categories DELETE(id=in.(UUID)) · mock DB 원복 · 화면에서 제거",
+            len(dels) >= 1 and not any(x.get("name") == "QA구독" for x in mock.rows["ledger_categories"])
+            and len(mock.rows["ledger_categories"]) == n_before
+            and page.locator('#viewRoot .settings-row[data-cat-name="QA구독"]').count() == 0, f"del={len(dels)}")
+    writes = [q for q in mock.requests[req_base:] if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    cat_writes = [q for q in writes if q["path"].endswith("/ledger_categories")]
+    other_writes = [q for q in writes if not q["path"].endswith("/ledger_categories")]
+    other_only_boot_settings = all(
+        q["path"].endswith("/ledger_settings") and isinstance(q["body"], list) and q["body"]
+        and set((q["body"][0].get("extra") or {}).keys()) <= {"dayOrder", "tagMeta"}
+        for q in other_writes)
+    r.check("mock 소분류 추가·삭제 — ledger_categories POST·DELETE 외에는 초기 설정 정규화뿐 · 운영 DB 쓰기 0회(mock 응답)",
+            len(cat_writes) >= 2 and any(q["method"] == "POST" for q in cat_writes) and any(q["method"] == "DELETE" for q in cat_writes)
+            and other_only_boot_settings, str([(q["method"], q["path"]) for q in writes]))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -6341,6 +6503,10 @@ def main() -> int:
         if want("supa"):
             runners.append(run_recurring_supabase_mock(browser))
             runners.append(run_settle_summary_supabase_mock(browser))
+        if want("catfix"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_catfix_demo(browser, name, w, h))
+            runners.append(run_catfix_supabase_mock(browser))
         if want("ptr"):
             runners.extend(run_ios_ptr(browser))
         if want("reset"):
