@@ -747,6 +747,7 @@
     view: 'calendar',
     settingsTab: '',
     masterTab: 'categories',
+    catOrderEdit: false,
     bookId: BOOK_SOEUN,
     month: monthKeyOf(new Date()),
     selectedDate: todayYMD(),
@@ -1629,6 +1630,125 @@
   // ===========================================================================
   function bookById(id) { return store.books.filter(function (b) { return b.id === id; })[0] || null; }
   function catById(id) { return store.categories.filter(function (c) { return c.id === id; })[0] || null; }
+  // ---- 분류 정렬 헬퍼: 모든 화면(분류 관리·선택 팝업·각종 분류 선택/필터)이 같은 순서를 쓰도록 단일화 ----
+  //   대분류 순서 = 그룹 내 최소 sortOrder → 이름, 소분류 순서 = sortOrder → 이름.
+  //   sortOrder 가 0·900 처럼 서로 겹쳐도(같은 값) 순서 이동이 확실히 반영되도록 이동 시 전체를 10 간격 고유값으로 재정렬한다.
+  function categorySortVal(c) { return Number(c && c.sortOrder) || 0; }
+  function categorySortCmp(a, b) {
+    return categorySortVal(a) - categorySortVal(b) || String((a && a.name) || '').localeCompare(String((b && b.name) || ''));
+  }
+  function categoryGroupsMap(list) {
+    var byParent = {};
+    (list || []).forEach(function (c) {
+      if (!c || !c.parent) return;
+      (byParent[c.parent] = byParent[c.parent] || []).push(c);
+    });
+    return byParent;
+  }
+  function categoryParentOrder(list) {
+    var byParent = categoryGroupsMap(list);
+    return Object.keys(byParent).sort(function (a, b) {
+      var ma = Math.min.apply(null, byParent[a].map(categorySortVal));
+      var mb = Math.min.apply(null, byParent[b].map(categorySortVal));
+      return ma - mb || a.localeCompare(b);
+    });
+  }
+  function categoryListInDisplayOrder(list) {
+    var byParent = categoryGroupsMap(list);
+    var out = [];
+    categoryParentOrder(list).forEach(function (p) {
+      byParent[p].slice().sort(categorySortCmp).forEach(function (c) { out.push(c); });
+    });
+    return out;
+  }
+  // 대분류 순서(parentOrder)대로, 각 대분류 안은 현재 표시 순서대로 전체 분류에 고유한 sortOrder(10,20,30…)를 다시 매긴다.
+  function renumberCategoriesInOrder(parentOrder) {
+    var byParent = categoryGroupsMap(store.categories);
+    var ordered = [];
+    (parentOrder || []).forEach(function (p) { if (byParent[p] && ordered.indexOf(p) < 0) ordered.push(p); });
+    categoryParentOrder(store.categories).forEach(function (p) { if (ordered.indexOf(p) < 0) ordered.push(p); });
+    var seq = 0;
+    ordered.forEach(function (p) {
+      byParent[p].slice().sort(categorySortCmp).forEach(function (c) {
+        seq += 1;
+        c.sortOrder = seq * 10;
+      });
+    });
+  }
+  // 새 소분류가 들어갈 sortOrder — 같은 대분류의 끝(최댓값+1), 새 대분류면 전체 맨 뒤(최댓값+10).
+  function nextCategorySortOrder(parent) {
+    var maxAll = store.categories.reduce(function (m, c) { return Math.max(m, categorySortVal(c)); }, 0);
+    var sibs = store.categories.filter(function (c) { return c.parent === parent; });
+    if (!sibs.length) return maxAll + 10;
+    var sibMax = sibs.reduce(function (m, c) { return Math.max(m, categorySortVal(c)); }, 0);
+    var val = sibMax + 1;
+    var order = categoryParentOrder(store.categories);
+    var pi = order.indexOf(parent);
+    if (pi >= 0 && pi < order.length - 1) {
+      var nextParent = order[pi + 1];
+      var nextMin = Math.min.apply(null, store.categories.filter(function (c) { return c.parent === nextParent; }).map(categorySortVal));
+      if (val >= nextMin) {
+        renumberCategoriesInOrder(order);
+        sibMax = store.categories.filter(function (c) { return c.parent === parent; }).reduce(function (m, c) { return Math.max(m, categorySortVal(c)); }, 0);
+        val = sibMax + 1;
+      }
+    }
+    return val;
+  }
+  // 배열(fullOrder)에서 key 를 otherKey 기준으로 dir(-1 위 / 1 아래) 방향으로 옮긴 새 순서를 돌려준다.
+  function moveKeyInOrder(fullOrder, key, otherKey, dir) {
+    var rest = fullOrder.filter(function (k) { return k !== key; });
+    var oi = rest.indexOf(otherKey);
+    if (oi < 0) return null;
+    rest.splice(dir < 0 ? oi : oi + 1, 0, key);
+    return rest;
+  }
+  // 대분류(그룹) 순서 이동 — visibleKeys(픽커의 현재 구분 필터 목록)가 있으면 그 안에서 이웃과 자리를 바꾼다.
+  function moveCategoryGroup(parentKey, dir, visibleKeys) {
+    if (!parentKey || !dir) return false;
+    var order = categoryParentOrder(store.categories);
+    if (order.indexOf(parentKey) < 0) return false;
+    var vis = (visibleKeys || order).filter(function (k) { return order.indexOf(k) >= 0; });
+    var vi = vis.indexOf(parentKey);
+    var vj = vi + dir;
+    if (vi < 0 || vj < 0 || vj >= vis.length) return false;
+    var next = moveKeyInOrder(order, parentKey, vis[vj], dir);
+    if (!next) return false;
+    renumberCategoriesInOrder(next);
+    persist();
+    return true;
+  }
+  // 같은 대분류 안에서 소분류 순서 이동 — kindFilter 가 있으면 픽커에 보이는(활성·현재 구분) 항목끼리만 이웃을 판단한다.
+  function moveCategoryItem(catId, dir, kindFilter) {
+    if (!catId || !dir) return false;
+    var c = catById(catId);
+    if (!c) return false;
+    var allSibs = store.categories.filter(function (x) { return x.parent === c.parent; });
+    var fullIds = allSibs.slice().sort(categorySortCmp).map(function (x) { return x.id; });
+    var vis = allSibs.filter(function (x) {
+      if (kindFilter == null) return true;
+      if (x.active === false) return false;
+      if (x.kind === 'transfer') return false;
+      return !kindFilter || x.kind === kindFilter || x.kind === 'both';
+    }).sort(categorySortCmp).map(function (x) { return x.id; });
+    var vi = vis.indexOf(catId);
+    var vj = vi + dir;
+    if (vi < 0 || vj < 0 || vj >= vis.length) return false;
+    var next = moveKeyInOrder(fullIds, catId, vis[vj], dir);
+    if (!next) return false;
+    var rank = {};
+    next.forEach(function (id, i) { rank[id] = i; });
+    var parentOrder = categoryParentOrder(store.categories);
+    var seq = 0;
+    parentOrder.forEach(function (p) {
+      var items = store.categories.filter(function (x) { return x.parent === p; });
+      if (p === c.parent) items.sort(function (a, b) { return rank[a.id] - rank[b.id]; });
+      else items.sort(categorySortCmp);
+      items.forEach(function (x) { seq += 1; x.sortOrder = seq * 10; });
+    });
+    persist();
+    return true;
+  }
   function assetById(id) { return store.assets.filter(function (a) { return a.id === id; })[0] || null; }
   function cardById(id) { return store.cards.filter(function (c) { return c.id === id; })[0] || null; }
   function txnById(id) { return store.transactions.filter(function (t) { return t.id === id; })[0] || null; }
@@ -2853,11 +2973,10 @@
   function viewSearch() {
     var q = ui.search;
     var catOpts = '<option value="">전체 분류</option>';
-    var byParent = {};
-    store.categories.forEach(function (c) { (byParent[c.parent] = byParent[c.parent] || []).push(c); });
-    Object.keys(byParent).forEach(function (p) {
+    var byParent = categoryGroupsMap(store.categories);
+    categoryParentOrder(store.categories).forEach(function (p) {
       catOpts += '<optgroup label="' + esc(p) + '"><option value="parent:' + esc(p) + '"' + (q.category === 'parent:' + p ? ' selected' : '') + '>' + esc(p) + ' (대분류 전체)</option>';
-      byParent[p].forEach(function (c) {
+      byParent[p].slice().sort(categorySortCmp).forEach(function (c) {
         catOpts += '<option value="' + esc(c.id) + '"' + (q.category === c.id ? ' selected' : '') + '>' + esc(p) + ' · ' + esc(c.name) + '</option>';
       });
       catOpts += '</optgroup>';
@@ -3723,14 +3842,10 @@
   // 15-A. 보고서 → 분류별 추이(category_trend): 월별 합계·건수·전월 대비·가로 막대·월별 상세
   // ===========================================================================
   function catTrendFilterParents() {
-    var out = [], seen = {};
-    (store.categories || []).forEach(function (c) {
-      if (!c || c.active === false || c.kind === 'income' || !c.parent) return;
-      if (seen[c.parent]) return;
-      seen[c.parent] = true;
-      out.push(c.parent);
+    var list = (store.categories || []).filter(function (c) {
+      return c && c.active !== false && c.kind !== 'income' && c.parent;
     });
-    return out;
+    return categoryParentOrder(list);
   }
   function catTrendFilterOptions() {
     var out = [['', '전체 분류']];
@@ -3738,7 +3853,7 @@
       var em = PARENT_EMOJI[p] || '📌';
       out.push(['g:' + p, em + ' ' + p + ' 전체']);
       (store.categories || []).filter(function (c) { return c && c.active !== false && c.kind !== 'income' && c.parent === p; })
-        .sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); })
+        .sort(categorySortCmp)
         .forEach(function (c) { out.push(['c:' + c.id, em + ' ' + p + ' · ' + c.name]); });
     });
     return out;
@@ -4296,27 +4411,39 @@
       }).join('') + '</div>';
 
     if (mt === 'categories') {
-      h += '<div class="card"><div class="between mb8"><h3>분류 관리 <span class="muted small">' + store.categories.length + '개</span></h3><button type="button" class="btn sm primary" data-action="cat-add">＋ 분류 추가</button></div>';
+      var catOrderEdit = !!ui.catOrderEdit;
+      h += '<div class="card"><div class="between mb8"><h3>분류 관리 <span class="muted small">' + store.categories.length + '개</span></h3>' +
+        '<div class="row cat-master-head-actions">' +
+          '<button type="button" class="btn sm' + (catOrderEdit ? ' primary' : '') + '" data-action="cat-order-edit" aria-pressed="' + (catOrderEdit ? 'true' : 'false') + '">' + (catOrderEdit ? '편집 완료' : '편집') + '</button>' +
+          '<button type="button" class="btn sm primary" data-action="cat-add">＋ 분류 추가</button>' +
+        '</div></div>';
       h += '<p class="note mb8">“저축·종신보험” 플래그가 켜진 분류는 지출 합계에는 포함되지만 <b>순수 지출</b> 집계에서 빠집니다.</p>';
-      h += '<div class="master-list">';
-      var byParent = {};
-      store.categories.forEach(function (c) { (byParent[c.parent] = byParent[c.parent] || []).push(c); });
-      Object.keys(byParent).sort(function (a, b) {
-        var minA = Math.min.apply(null, byParent[a].map(function (c) { return Number(c.sortOrder) || 0; }));
-        var minB = Math.min.apply(null, byParent[b].map(function (c) { return Number(c.sortOrder) || 0; }));
-        return minA - minB || a.localeCompare(b);
-      }).forEach(function (p) {
+      if (catOrderEdit) h += '<p class="note mb8 cat-order-hint">↑ / ↓ 버튼으로 대분류(그룹)와 소분류 순서를 바꿉니다. 바꾼 순서는 분류 선택 팝업 · 통계/보고서 분류 필터에도 바로 반영·저장됩니다.</p>';
+      h += '<div class="master-list' + (catOrderEdit ? ' cat-order-editing' : '') + '">';
+      var byParent = categoryGroupsMap(store.categories);
+      var parentKeys = categoryParentOrder(store.categories);
+      parentKeys.forEach(function (p, gi) {
+        var items = byParent[p].slice().sort(categorySortCmp);
         h += '<div class="cat-group" data-parent="' + esc(p) + '">';
-        h += '<div class="date-group-title cat-group-head" style="padding-top:8px"><span>' + esc((PARENT_EMOJI[p] || '📌') + ' ' + p) + '</span>' +
-          '<button type="button" class="btn xs cat-sub-add-btn" data-action="cat-add-sub" data-parent="' + esc(p) + '" title="' + esc(p) + ' 대분류에 소분류 추가">＋ 소분류 추가</button></div>';
-        byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || String(a.name).localeCompare(String(b.name)); }).forEach(function (c) {
+        h += '<div class="date-group-title cat-group-head" style="padding-top:8px"><span class="cat-group-title">' + esc((PARENT_EMOJI[p] || '📌') + ' ' + p) + '</span><span class="cat-group-tools">';
+        if (catOrderEdit) {
+          h += '<button type="button" class="icon-btn cat-order-btn" data-action="cat-group-up" data-parent="' + esc(p) + '"' + (gi === 0 ? ' disabled' : '') + ' title="대분류 위로" aria-label="' + esc(p) + ' 대분류 위로 이동">↑</button>' +
+            '<button type="button" class="icon-btn cat-order-btn" data-action="cat-group-down" data-parent="' + esc(p) + '"' + (gi >= parentKeys.length - 1 ? ' disabled' : '') + ' title="대분류 아래로" aria-label="' + esc(p) + ' 대분류 아래로 이동">↓</button>';
+        }
+        h += '<button type="button" class="btn xs cat-sub-add-btn" data-action="cat-add-sub" data-parent="' + esc(p) + '" title="' + esc(p) + ' 대분류에 소분류 추가">＋ 소분류 추가</button></span></div>';
+        items.forEach(function (c, ci) {
           h += '<div class="settings-row" data-cat-id="' + esc(c.id) + '" data-cat-parent="' + esc(c.parent) + '" data-cat-name="' + esc(c.name) + '">' +
             '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(KIND_LABEL[c.kind] || c.kind) + '</span>' + (c.savings ? ' <span class="badge warn">저축·종신보험</span>' : '') + '</div>' +
             '<div class="sr-sub">' + esc(c.bookId ? bookName(c.bookId) : '모든 가계부 공통') + '</div></div>' +
             '<div class="sr-actions">' +
-              '<button type="button" class="btn xs" data-action="cat-toggle-savings" data-id="' + esc(c.id) + '" title="저축·종신보험 여부 토글">' + (c.savings ? '저축 해제' : '저축 표시') + '</button>' +
-              '<button type="button" class="icon-btn" data-action="cat-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button>' +
-              '<button type="button" class="icon-btn" data-action="cat-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button>' +
+              (catOrderEdit
+                ? '<span class="cat-order-tools">' +
+                    '<button type="button" class="icon-btn cat-order-btn" data-action="cat-item-up" data-id="' + esc(c.id) + '"' + (ci === 0 ? ' disabled' : '') + ' title="소분류 위로" aria-label="' + esc(c.name) + ' 소분류 위로 이동">↑</button>' +
+                    '<button type="button" class="icon-btn cat-order-btn" data-action="cat-item-down" data-id="' + esc(c.id) + '"' + (ci >= items.length - 1 ? ' disabled' : '') + ' title="소분류 아래로" aria-label="' + esc(c.name) + ' 소분류 아래로 이동">↓</button>' +
+                  '</span>'
+                : '<button type="button" class="btn xs" data-action="cat-toggle-savings" data-id="' + esc(c.id) + '" title="저축·종신보험 여부 토글">' + (c.savings ? '저축 해제' : '저축 표시') + '</button>' +
+                  '<button type="button" class="icon-btn" data-action="cat-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button>' +
+                  '<button type="button" class="icon-btn" data-action="cat-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button>') +
             '</div></div>';
         });
         h += '</div>';
@@ -4595,18 +4722,13 @@
   // 18. 모달 폼: 거래 / TODO / 메모
   // ===========================================================================
   function categoryOptionsHtml(selectedId) {
-    var byParent = {};
-    store.categories.forEach(function (c) {
-      if (c.kind === 'transfer') return;
-      (byParent[c.parent] = byParent[c.parent] || []).push(c);
-    });
-    var parents = Object.keys(byParent).sort(function (a, b) {
-      return (byParent[a][0].sortOrder || 0) - (byParent[b][0].sortOrder || 0);
-    });
+    var list = store.categories.filter(function (c) { return c.kind !== 'transfer'; });
+    var byParent = categoryGroupsMap(list);
+    var parents = categoryParentOrder(list);
     var h = '<option value="">분류 없음</option>';
     parents.forEach(function (p) {
       h += '<optgroup label="' + esc(p) + '">';
-      byParent[p].sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (c) {
+      byParent[p].slice().sort(categorySortCmp).forEach(function (c) {
         h += '<option value="' + esc(c.id) + '" data-kind="' + esc(c.kind) + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(PARENT_EMOJI[p] || '📌') + ' ' + esc(c.name) + (c.savings ? ' · 저축·보험' : '') + '</option>';
       });
       h += '</optgroup>';
@@ -4632,22 +4754,17 @@
     return store.cards.filter(function (c) { return c.active !== false && normKey(c.name) === nk; })[0] || null;
   }
   function pickerCategoryGroups(kind) {
-    var byParent = {};
-    store.categories.forEach(function (c) {
-      if (c.active === false) return;
-      if (kind && c.kind !== kind && c.kind !== 'both') return;
-      if (c.kind === 'transfer') return;
-      (byParent[c.parent] = byParent[c.parent] || []).push(c);
+    var list = store.categories.filter(function (c) {
+      if (c.active === false) return false;
+      if (kind && c.kind !== kind && c.kind !== 'both') return false;
+      if (c.kind === 'transfer') return false;
+      return true;
     });
-    var parents = Object.keys(byParent).sort(function (a, b) {
-      var ma = Math.min.apply(null, byParent[a].map(function (c) { return Number(c.sortOrder) || 0; }));
-      var mb = Math.min.apply(null, byParent[b].map(function (c) { return Number(c.sortOrder) || 0; }));
-      return ma - mb || a.localeCompare(b);
-    });
-    return parents.map(function (p) {
+    var byParent = categoryGroupsMap(list);
+    return categoryParentOrder(list).map(function (p) {
       return {
         key: p, label: p,
-        items: byParent[p].slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name); }).map(function (c) {
+        items: byParent[p].slice().sort(categorySortCmp).map(function (c) {
           return { key: c.id, value: c.id, name: c.name, group: p, kind: c.kind, emoji: PARENT_EMOJI[p] || '📌' };
         })
       };
@@ -4717,47 +4834,17 @@
     var groups = pickerCategoryGroups(pickerFormCategoryKind());
     var keys = groups.map(function (g) { return g.key; });
     var baseKey = groupKey || txPicker.group;
-    var idx = keys.indexOf(baseKey);
-    var swap = idx + dir;
-    if (idx < 0 || swap < 0 || swap >= keys.length) return false;
+    if (keys.indexOf(baseKey) < 0) return false;
     txPicker.group = baseKey;
-    var keyA = keys[idx], keyB = keys[swap];
-    var catsA = store.categories.filter(function (c) { return c.parent === keyA; }).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
-    var catsB = store.categories.filter(function (c) { return c.parent === keyB; }).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
-    var slots = catsA.concat(catsB).map(function (c) { return Number(c.sortOrder) || 0; }).sort(function (a, b) { return a - b; });
-    var first = dir === 1 ? catsB : catsA;
-    var second = dir === 1 ? catsA : catsB;
-    var ptr = 0;
-    first.forEach(function (c) { c.sortOrder = slots[ptr++]; });
-    second.forEach(function (c) { c.sortOrder = slots[ptr++]; });
-    persist();
-    return true;
+    return moveCategoryGroup(baseKey, dir, keys);
   }
   function movePickerCategoryItem(catId, dir) {
     if (!txPicker || txPicker.type !== 'category') return false;
-    var c = catById(catId);
-    if (!c) return false;
-    var sibs = store.categories.filter(function (x) { return x.parent === c.parent && x.active !== false; })
-      .sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0) || a.name.localeCompare(b.name); });
-    var i = -1;
-    for (var k = 0; k < sibs.length; k++) { if (sibs[k].id === catId) { i = k; break; } }
-    var j = i + dir;
-    if (i < 0 || j < 0 || j >= sibs.length) return false;
-    var tmp = sibs[i]; sibs[i] = sibs[j]; sibs[j] = tmp;
-    var base = Math.min.apply(null, sibs.map(function (x) { return Number(x.sortOrder) || 0; }));
-    sibs.forEach(function (x, idx) { x.sortOrder = base + idx; });
-    persist();
-    return true;
+    return moveCategoryItem(catId, dir, pickerFormCategoryKind());
   }
   function pickerCatAddFormHtml() {
-    var parents = [], minSort = {};
-    store.categories.forEach(function (c) {
-      if (c.active === false || c.kind === 'transfer') return;
-      if (parents.indexOf(c.parent) < 0) parents.push(c.parent);
-      var so = Number(c.sortOrder) || 0;
-      if (minSort[c.parent] == null || so < minSort[c.parent]) minSort[c.parent] = so;
-    });
-    parents.sort(function (a, b) { return (minSort[a] || 0) - (minSort[b] || 0) || a.localeCompare(b); });
+    var parentList = store.categories.filter(function (c) { return c.active !== false && c.kind !== 'transfer'; });
+    var parents = categoryParentOrder(parentList);
     var curGroup = txPicker && txPicker.group && txPicker.group !== 'fav' && parents.indexOf(txPicker.group) >= 0 ? txPicker.group : '';
     return '<div class="picker-cat-add-form" id="pickerCatAddForm">' +
       '<div class="field"><label>그룹 선택</label><select class="select" id="pickerCatAddGroup">' +
@@ -5842,8 +5929,7 @@
   function openCategoryModal(id, presetParent) {
     var c = id ? catById(id) : null;
     var lockedParent = (!c && presetParent) ? String(presetParent) : '';
-    var parents = [];
-    store.categories.forEach(function (x) { if (parents.indexOf(x.parent) < 0) parents.push(x.parent); });
+    var parents = categoryParentOrder(store.categories);
     if (lockedParent && parents.indexOf(lockedParent) < 0) parents.push(lockedParent);
     var parentOpts = parents.map(function (p) { return [p, p]; });
     var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true"' + (lockedParent ? ' data-cat-preset-parent="' + esc(lockedParent) + '"' : '') + '>' +
@@ -6048,7 +6134,7 @@
       '<form data-form="budget" data-id="' + (b ? esc(b.id) : '') + '">' +
         '<div class="stack">' +
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(b ? b.bookId : ui.bookId) + '</select></div>' +
-          '<div class="field"><label>대상</label><select class="select" name="categoryId"' + (isTotal ? ' disabled' : '') + '>' + optionsHtml(store.categories.filter(function (c) { return c.kind !== 'income'; }).map(function (c) { return [c.id, c.parent + ' · ' + c.name]; }), b && b.categoryId ? b.categoryId : '', '총 예산 (분류 전체)') + '</select><span class="hint">“총 예산”을 고르면 가계부 전체 예산이 됩니다.</span></div>' +
+          '<div class="field"><label>대상</label><select class="select" name="categoryId"' + (isTotal ? ' disabled' : '') + '>' + optionsHtml(categoryListInDisplayOrder(store.categories.filter(function (c) { return c.kind !== 'income'; })).map(function (c) { return [c.id, c.parent + ' · ' + c.name]; }), b && b.categoryId ? b.categoryId : '', '총 예산 (분류 전체)') + '</select><span class="hint">“총 예산”을 고르면 가계부 전체 예산이 됩니다.</span></div>' +
           '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" min="0" step="1000" required value="' + esc(b ? b.amount : '') + '"></div>' +
         '</div>' +
         '<p class="note mt8">반영 월: ' + esc(monthLabel(ui.month)) + ' (상단 월 이동으로 바꾼 뒤 추가하세요)</p>' +
@@ -7244,7 +7330,7 @@
           if (ex) categoryId = ex.id;
           else {
             var parentName = r.catParent || '미분류';
-            var nc = { id: uid('cat'), bookId: null, parent: parentName, name: r.catName, kind: r.kind === 'income' ? 'income' : 'expense', savings: inferSavings(parentName, r.catName), sortOrder: 900, active: true };
+            var nc = { id: uid('cat'), bookId: null, parent: parentName, name: r.catName, kind: r.kind === 'income' ? 'income' : 'expense', savings: inferSavings(parentName, r.catName), sortOrder: nextCategorySortOrder(parentName), active: true };
             store.categories.push(nc); categoryId = nc.id; created.categories += 1;
           }
           catCache[ck] = categoryId;
@@ -7679,7 +7765,7 @@
         if (!parentName || !catNameNew) { toast('그룹과 분류 이름을 입력해 주세요', 'err'); break; }
         if (store.categories.some(function (c) { return c.parent === parentName && c.name === catNameNew; })) { toast('같은 이름의 분류가 이미 있습니다', 'err'); break; }
         var maxSortC = store.categories.reduce(function (m, c) { return Math.max(m, Number(c.sortOrder) || 0); }, 0);
-        var newCat = { id: uid('cat'), bookId: null, parent: parentName, name: catNameNew, kind: catKindNew, savings: false, sortOrder: maxSortC + 10, active: true };
+        var newCat = { id: uid('cat'), bookId: null, parent: parentName, name: catNameNew, kind: catKindNew, savings: false, sortOrder: nextCategorySortOrder(parentName), active: true };
         store.categories.push(newCat);
         var txf = byId(txPicker.formId);
         if (txf) {
@@ -8096,6 +8182,24 @@
         break;
       }
 
+      case 'cat-order-edit': {
+        ui.catOrderEdit = !ui.catOrderEdit;
+        renderApp();
+        toast(ui.catOrderEdit ? '분류 순서 편집 모드 — ↑ / ↓ 버튼으로 순서를 바꿔 보세요' : '분류 순서 편집을 마쳤습니다', 'ok');
+        break;
+      }
+      case 'cat-group-up':
+      case 'cat-group-down': {
+        var gDir = el.dataset.action === 'cat-group-up' ? -1 : 1;
+        if (moveCategoryGroup(el.dataset.parent || '', gDir, null)) { renderApp(); toast('대분류 순서를 변경했습니다', 'ok'); }
+        break;
+      }
+      case 'cat-item-up':
+      case 'cat-item-down': {
+        var iDir = el.dataset.action === 'cat-item-up' ? -1 : 1;
+        if (moveCategoryItem(el.dataset.id || '', iDir, null)) { renderApp(); toast('소분류 순서를 변경했습니다', 'ok'); }
+        break;
+      }
       case 'cat-add': openCategoryModal(); break;
       case 'cat-add-sub': openCategoryModal(null, el.dataset.parent || ''); break;
       case 'cat-edit': openCategoryModal(el.dataset.id); break;
@@ -8458,8 +8562,7 @@
       if (existing4) Object.assign(existing4, obj4);
       else {
         obj4.id = uid('cat');
-        var sibMax = store.categories.filter(function (c) { return c.parent === parent; }).reduce(function (m, c) { return Math.max(m, Number(c.sortOrder) || 0); }, 0);
-        obj4.sortOrder = sibMax + 1; obj4.active = true; store.categories.push(obj4);
+        obj4.sortOrder = nextCategorySortOrder(parent); obj4.active = true; store.categories.push(obj4);
       }
       persist(); closeModal(); renderApp(); toast(existing4 ? '분류를 수정했습니다' : (form.getAttribute('data-preset-parent') ? '‘' + parent + '’에 소분류 “' + cname + '”를 추가했습니다' : '분류를 추가했습니다'), 'ok');
       return;

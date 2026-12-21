@@ -6444,6 +6444,376 @@ def run_catfix_supabase_mock(browser):
     return r
 
 
+# =============================================================================
+# 분류 순서 이동 버그 수정 · 설정 분류 관리 편집 모드(대분류/소분류 ↑↓)
+# =============================================================================
+def demo_cat_group_order(page, kind=None):
+    """데모 저장소 분류를 표시 순서(그룹 최소 sortOrder → 이름)대로 정렬한 대분류 목록."""
+    return page.evaluate("""(kind) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || 'null');
+      if (!s) return [];
+      const list = s.categories.filter(c => {
+        if (kind == null) return true;
+        if (c.active === false) return false;
+        if (c.kind === 'transfer') return false;
+        return kind === '' || c.kind === kind || c.kind === 'both';
+      });
+      const m = {};
+      list.forEach(c => { const so = Number(c.sortOrder) || 0; if (m[c.parent] == null || so < m[c.parent]) m[c.parent] = so; });
+      return Object.keys(m).sort((a, b) => m[a] - m[b] || a.localeCompare(b));
+    }""", kind)
+
+
+def demo_cat_item_order(page, parent):
+    return page.evaluate("""(p) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || 'null');
+      if (!s) return [];
+      return s.categories.filter(c => c.parent === p)
+        .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || String(a.name).localeCompare(String(b.name)))
+        .map(c => c.name);
+    }""", parent)
+
+
+def picker_group_keys(page):
+    return page.eval_on_selector_all('#txPickerModal .picker-group-btn', "els => els.map(e => e.dataset.group).filter(k => k && k !== 'fav')")
+
+
+def picker_item_names(page):
+    return page.eval_on_selector_all('#txPickerModal .pick-card-name', "els => els.map(e => { const t = e.textContent.trim(); const i = t.indexOf(' '); return i >= 0 ? t.slice(i + 1) : t; })")
+
+
+def settings_group_keys(page):
+    return page.eval_on_selector_all('#viewRoot .cat-group', "els => els.map(e => e.dataset.parent)")
+
+
+def settings_items(page, parent):
+    return page.evaluate("""(p) => {
+      const g = Array.from(document.querySelectorAll('#viewRoot .cat-group')).find(x => x.dataset.parent === p);
+      return g ? Array.from(g.querySelectorAll('.settings-row')).map(r => r.dataset.catName) : [];
+    }""", parent)
+
+
+def open_settings_categories(page, width):
+    go_view(page, "settings", width)
+    open_settings_tab(page, "master")
+    page.click('#viewRoot [data-action="master-tab"][data-tab="categories"]')
+    page.wait_for_timeout(170)
+
+
+def run_catorder_demo(browser, name, width, height):
+    """분류 순서 이동(동일 sortOrder 티 포함) · 새로고침 유지 · 설정 분류 관리 편집 모드 대분류/소분류 ↑↓ · 원복(데모)."""
+    r = Runner(f"catorder-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"catorder-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    enter_demo(page)
+    desktop = width >= 1024
+
+    # 0) 이용자 DB 처럼 sortOrder 가 모두 같은 값(0)인 상태를 재현한다.
+    page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); s.categories.forEach(c => { c.sortOrder = 0; }); localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s)); }""")
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=8000)
+    page.wait_for_timeout(350)
+
+    # 1) 분류 선택 2단 팝업 — 편집 모드 그룹 ↓ (예전: 슬롯이 모두 0이라 토스트만 뜨고 순서 그대로)
+    open_entry(page, desktop=desktop)
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]')
+    page.wait_for_timeout(220)
+    page.click('#txPickerModal [data-action="picker-edit"]')
+    page.wait_for_timeout(200)
+    g_before = picker_group_keys(page)
+    s_before = demo_cat_group_order(page, "expense")
+    r.check("0) 동일 sortOrder(전부 0) 재현 상태 — 픽커 그룹 순서 = 저장소 표시 순서", len(g_before) >= 5 and g_before == s_before, f"{g_before[:4]} / {s_before[:4]}")
+    page.locator('#txPickerModal .picker-group-item [data-action="picker-group-down"]').first.click()
+    page.wait_for_timeout(260)
+    g_after = picker_group_keys(page)
+    s_after = demo_cat_group_order(page, "expense")
+    so_unique = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const a = s.categories.map(c => Number(c.sortOrder) || 0); return new Set(a).size === a.length; }""")
+    r.check("1) 픽커 편집 그룹 ↓ 클릭 — 토스트만 뜨고 안 움직이던 버그 수정: DOM 순서 즉시 스왑 + 변경 토스트",
+            len(g_before) >= 2 and g_after[0] == g_before[1] and g_after[1] == g_before[0] and "분류 그룹 순서를 변경했습니다" in page.inner_text('#toastRoot'), f"{g_before[:3]} -> {g_after[:3]}")
+    r.check("1) 그룹 이동 후 저장소 sortOrder 표시 순서 일치 · 전체 고유값으로 정규화",
+            s_after == g_after and so_unique, f"{s_after[:3]} unique={so_unique}")
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(150)
+    close_entry(page)
+
+    # 새로고침 후 그룹 순서 유지
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=8000)
+    page.wait_for_timeout(350)
+    open_entry(page, desktop=desktop)
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]')
+    page.wait_for_timeout(220)
+    g_reloaded = picker_group_keys(page)
+    r.check("1) 그룹 이동 후 새로고침 → 분류 선택 팝업에 바뀐 그룹 순서 그대로 유지",
+            g_reloaded[:2] == g_after[:2], f"{g_after[:3]} -> {g_reloaded[:3]}")
+
+    # 소분류(항목) 이동 + 새로고침 유지
+    page.click('#txPickerModal [data-action="picker-edit"]')
+    page.wait_for_timeout(180)
+    food_btn = page.locator('#txPickerModal .picker-group-btn[data-group="식비"]').first
+    food_btn.scroll_into_view_if_needed(); food_btn.click()
+    page.wait_for_timeout(180)
+    i_before = picker_item_names(page)
+    page.locator('#txPickerModal .pick-order-btn[data-action="picker-item-down"]').first.click()
+    page.wait_for_timeout(240)
+    i_after = picker_item_names(page)
+    s_i_after = demo_cat_item_order(page, "식비")
+    r.check("1) 픽커 편집 소분류 ↓ 클릭 — DOM 순서 즉시 스왑 + 저장소 sortOrder 순서 일치",
+            len(i_before) >= 2 and i_after[0] == i_before[1] and i_after[1] == i_before[0] and s_i_after == i_after, f"{i_before[:3]} -> {i_after[:3]} / {s_i_after[:3]}")
+    r.check("1) 소분류 이동 후 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(150)
+    close_entry(page)
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=8000)
+    page.wait_for_timeout(350)
+    open_entry(page, desktop=desktop)
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]')
+    page.wait_for_timeout(220)
+    food_btn2 = page.locator('#txPickerModal .picker-group-btn[data-group="식비"]').first
+    food_btn2.scroll_into_view_if_needed(); food_btn2.click()
+    page.wait_for_timeout(180)
+    i_reloaded = picker_item_names(page)
+    r.check("1) 소분류 이동 후 새로고침 → 분류 선택 팝업 안 소분류 순서 유지",
+            i_reloaded[:2] == i_after[:2], f"{i_after[:3]} -> {i_reloaded[:3]}")
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(150)
+    close_entry(page)
+
+    # 2) 더보기 → 분류 관리 — 편집 토글 → 대분류/소분류 ↑↓ 이동 · 저장 · 원복
+    open_settings_categories(page, width)
+    r.check("2) 설정 분류 관리 — 기본(편집 OFF)에는 순서 이동 버튼 없음 · ＋ 소분류 추가/수정/삭제 버튼 유지",
+            page.locator('#viewRoot .cat-order-btn').count() == 0
+            and page.locator('#viewRoot .cat-group [data-action="cat-add-sub"]').count() == page.locator('#viewRoot .cat-group').count()
+            and page.locator('#viewRoot [data-action="cat-edit"]').count() >= 1
+            and page.locator('#viewRoot [data-action="cat-order-edit"]').count() == 1
+            and "편집" in page.inner_text('#viewRoot [data-action="cat-order-edit"]'))
+    r.check("2) 설정 분류 관리 기본 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    sg_before = settings_group_keys(page)
+    page.click('#viewRoot [data-action="cat-order-edit"]')
+    page.wait_for_timeout(200)
+    st_edit = page.evaluate("""() => {
+      const groups = Array.from(document.querySelectorAll('#viewRoot .cat-group'));
+      const rows = Array.from(document.querySelectorAll('#viewRoot .cat-group .settings-row'));
+      const btn = document.querySelector('#viewRoot [data-action="cat-order-edit"]');
+      const firstGroupUp = document.querySelector('#viewRoot .cat-group:first-child [data-action="cat-group-up"]');
+      const lastGroup = groups[groups.length - 1];
+      const lastGroupDown = lastGroup ? lastGroup.querySelector('[data-action="cat-group-down"]') : null;
+      const firstG = document.querySelector('#viewRoot .cat-group[data-parent="식비"]');
+      const foodRows = firstG ? Array.from(firstG.querySelectorAll('.settings-row')) : [];
+      const firstRowUp = foodRows[0] ? foodRows[0].querySelector('[data-action="cat-item-up"]') : null;
+      const lastRowDown = foodRows.length ? foodRows[foodRows.length - 1].querySelector('[data-action="cat-item-down"]') : null;
+      return {
+        groups: groups.length, rows: rows.length,
+        groupBtns: document.querySelectorAll('#viewRoot .cat-group [data-action="cat-group-up"], #viewRoot .cat-group [data-action="cat-group-down"]').length,
+        itemBtns: document.querySelectorAll('#viewRoot .cat-group .settings-row [data-action="cat-item-up"], #viewRoot .cat-group .settings-row [data-action="cat-item-down"]').length,
+        btnText: btn ? btn.textContent.trim() : '', pressed: btn ? btn.getAttribute('aria-pressed') : '',
+        hint: document.querySelectorAll('#viewRoot .cat-order-hint').length,
+        gUp0: firstGroupUp ? firstGroupUp.disabled : null, gDownLast: lastGroupDown ? lastGroupDown.disabled : null,
+        iUp0: firstRowUp ? firstRowUp.disabled : null, iDownLast: lastRowDown ? lastRowDown.disabled : null
+      };
+    }""")
+    r.check("2) 편집 토글 클릭 → '편집 완료' 활성 + 대분류별 ↑↓(그룹당 2개) · 소분류별 ↑↓(행당 2개) 버튼 표시 + 안내 문구",
+            st_edit["btnText"] == "편집 완료" and st_edit["pressed"] == "true" and st_edit["hint"] == 1
+            and st_edit["groups"] >= 5 and st_edit["groupBtns"] == st_edit["groups"] * 2
+            and st_edit["rows"] >= 20 and st_edit["itemBtns"] == st_edit["rows"] * 2, str(st_edit))
+    r.check("2) 편집 모드 경계 비활성화 — 첫 대분류 ↑ · 마지막 대분류 ↓ · 각 대분류 첫 소분류 ↑ / 마지막 소분류 ↓ disabled",
+            st_edit["gUp0"] is True and st_edit["gDownLast"] is True and st_edit["iUp0"] is True and st_edit["iDownLast"] is True, str(st_edit))
+    r.check("2) 편집 모드 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 대분류 ↓ 이동
+    page.locator('#viewRoot .cat-group [data-action="cat-group-down"]').first.click()
+    page.wait_for_timeout(240)
+    sg_after = settings_group_keys(page)
+    st_sg_after = demo_cat_group_order(page, None)
+    r.check("2) 설정 편집 모드 대분류 ↓ 클릭 — DOM 대분류 순서 즉시 스왑 + 토스트 + 저장소 sortOrder 순서 일치",
+            len(sg_before) >= 2 and sg_after[0] == sg_before[1] and sg_after[1] == sg_before[0]
+            and st_sg_after == sg_after and "대분류 순서를 변경했습니다" in page.inner_text('#toastRoot'), f"{sg_before[:3]} -> {sg_after[:3]}")
+
+    # 새로고침 후 대분류 순서 유지 + 편집 모드 다시 활성화
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=8000)
+    page.wait_for_timeout(350)
+    open_settings_categories(page, width)
+    r.check("2) 설정 대분류 이동 후 새로고침 → 분류 관리 대분류 순서 유지", settings_group_keys(page) == sg_after, f"{settings_group_keys(page)[:3]} vs {sg_after[:3]}")
+    page.click('#viewRoot [data-action="cat-order-edit"]')
+    page.wait_for_timeout(180)
+
+    # 소분류 ↓ 이동 (식비)
+    si_before = settings_items(page, "식비")
+    page.locator('#viewRoot .cat-group[data-parent="식비"] .settings-row [data-action="cat-item-down"]').first.click()
+    page.wait_for_timeout(240)
+    si_after = settings_items(page, "식비")
+    st_si_after = demo_cat_item_order(page, "식비")
+    r.check("2) 설정 편집 모드 소분류 ↓ 클릭 — 같은 대분류 안 DOM 순서 즉시 스왑 + 토스트 + 저장소 sortOrder 일치",
+            len(si_before) >= 2 and si_after[0] == si_before[1] and si_after[1] == si_before[0]
+            and st_si_after == si_after and "소분류 순서를 변경했습니다" in page.inner_text('#toastRoot'), f"{si_before[:3]} -> {si_after[:3]}")
+    r.check("2) 소분류 이동 후 대분류 순서는 그대로 · 가로 넘침 0", settings_group_keys(page) == sg_after and r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 이동한 순서가 분류 선택 팝업에도 반영
+    open_entry(page, desktop=desktop)
+    page.click('#txEntryForm [data-action="open-picker"][data-picker="category"]')
+    page.wait_for_timeout(220)
+    pk_groups = picker_group_keys(page)
+    pk_expected = demo_cat_group_order(page, "expense")
+    food_pk = page.locator('#txPickerModal .picker-group-btn[data-group="식비"]').first
+    food_pk.scroll_into_view_if_needed(); food_pk.click()
+    page.wait_for_timeout(180)
+    pk_items = picker_item_names(page)
+    r.check("2) 설정에서 바꾼 대분류·소분류 순서가 분류 선택 2단 팝업에도 즉시 반영",
+            pk_groups == pk_expected and pk_items == si_after, f"groups={pk_groups[:3]}/{pk_expected[:3]} items={pk_items[:3]}/{si_after[:3]}")
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(130)
+    close_entry(page)
+
+    # 보고서 분류 필터 드롭다운 순서에도 반영
+    go_view(page, "tags", width)
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').first.click()
+    page.wait_for_timeout(180)
+    rp_groups = page.eval_on_selector_all('form[data-form="tag-report"] select[name="categoryFilter"] option', "els => els.map(e => e.value).filter(v => v.indexOf('g:') === 0).map(v => v.slice(2))")
+    exp_rp = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const list = s.categories.filter(c => c && c.active !== false && c.kind !== 'income' && c.parent);
+      const m = {};
+      list.forEach(c => { const so = Number(c.sortOrder) || 0; if (m[c.parent] == null || so < m[c.parent]) m[c.parent] = so; });
+      return Object.keys(m).sort((a, b) => m[a] - m[b] || a.localeCompare(b));
+    }""")
+    r.check("2) 보고서 분류 필터 옵션도 바뀐 대분류 순서와 일치", len(rp_groups) >= 3 and rp_groups == exp_rp, f"{rp_groups[:4]} / {exp_rp[:4]}")
+    page.click('#modalRoot .modal-close')
+    page.wait_for_timeout(150)
+
+    # 원본 — 소분류 ↑(방금 내린 항목) · 대분류 ↑(방금 내린 그룹)
+    open_settings_categories(page, width)
+    moved_item = si_before[0]
+    page.locator(f'#viewRoot .cat-group[data-parent="식비"] .settings-row[data-cat-name="{moved_item}"] [data-action="cat-item-up"]').click()
+    page.wait_for_timeout(230)
+    r.check("2) 이동한 소분류 ↑ 클릭 → 원래 소분류 순서로 원복", settings_items(page, "식비") == si_before, f"{si_before[:3]} / {settings_items(page, '식비')[:3]}")
+    moved_group = sg_before[0]
+    page.locator(f'#viewRoot .cat-group[data-parent="{moved_group}"] [data-action="cat-group-up"]').click()
+    page.wait_for_timeout(230)
+    r.check("2) 이동한 대분류 ↑ 클릭 → 원래 대분류 순서로 원복", settings_group_keys(page) == sg_before, f"{sg_before[:3]} / {settings_group_keys(page)[:3]}")
+    page.click('#viewRoot [data-action="cat-order-edit"]')
+    page.wait_for_timeout(180)
+    r.check("2) 편집 완료 클릭 → 이동 버튼 사라지고 기본 편집 버튼 복귀 · 가로 넘침 0",
+            page.locator('#viewRoot .cat-order-btn').count() == 0 and page.locator('#viewRoot [data-action="cat-edit"]').count() >= 1
+            and "편집" in page.inner_text('#viewRoot [data-action="cat-order-edit"]') and r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_catorder_supabase_mock(browser):
+    """Supabase mock — 설정 분류 관리 편집 모드 대분류·소분류 이동 → ledger_categories upsert(sort_order) · 새로고침 유지 · 원복 · 운영 DB 쓰기 0회."""
+    r = Runner("catorder-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "catorder-mock")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(500)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "master"); page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="categories"]'); page.wait_for_timeout(180)
+
+    def mock_group_order():
+        cats = mock.rows["ledger_categories"]
+        m = {}
+        for c in cats:
+            so = int(c.get("sort_order") or 0)
+            p = c.get("parent_name")
+            if p not in m or so < m[p]:
+                m[p] = so
+        return sorted(m.keys(), key=lambda p: (m[p], p))
+
+    def mock_item_order(parent):
+        cats = [c for c in mock.rows["ledger_categories"] if c.get("parent_name") == parent]
+        return [c["name"] for c in sorted(cats, key=lambda c: (int(c.get("sort_order") or 0), c.get("name") or ""))]
+
+    sg_before = settings_group_keys(page)
+    si_before = settings_items(page, "식비")
+    r.check("mock 초기 설정 분류 관리 — 대분류 [수입, 식비] · 식비 소분류 [마트·장보기, 외식, 카페·간식]",
+            sg_before == mock_group_order() and si_before == mock_item_order("식비"), f"{sg_before} / {si_before}")
+    req_base = len(mock.requests)
+    page.click('#viewRoot [data-action="cat-order-edit"]')
+    page.wait_for_timeout(180)
+    mk_btns = page.evaluate("""() => ({ groups: document.querySelectorAll('#viewRoot .cat-group').length, rows: document.querySelectorAll('#viewRoot .cat-group .settings-row').length, groupBtns: document.querySelectorAll('#viewRoot .cat-group [data-action="cat-group-up"], #viewRoot .cat-group [data-action="cat-group-down"]').length, itemBtns: document.querySelectorAll('#viewRoot .cat-group .settings-row [data-action="cat-item-up"], #viewRoot .cat-group .settings-row [data-action="cat-item-down"]').length })""")
+    r.check("mock 편집 토글 — 대분류·소분류 ↑↓ 버튼 표시",
+            mk_btns["groups"] == 2 and mk_btns["rows"] == 4 and mk_btns["groupBtns"] == mk_btns["groups"] * 2 and mk_btns["itemBtns"] == mk_btns["rows"] * 2, str(mk_btns))
+
+    # 대분류 이동: 수입 ↓ (식비 아래로)
+    page.locator('#viewRoot .cat-group [data-action="cat-group-down"]').first.click()
+    page.wait_for_timeout(900)
+    sg_after = settings_group_keys(page)
+    r.check("mock 대분류 ↓ 이동 → DOM 순서 스왑 + mock DB sort_order 순서 반영",
+            sg_after == [sg_before[1], sg_before[0]] and mock_group_order() == sg_after, f"{sg_before} -> {sg_after} / db {mock_group_order()}")
+
+    # 소분류 이동: 식비 첫 항목(마트·장보기) ↓
+    page.locator('#viewRoot .cat-group[data-parent="식비"] .settings-row [data-action="cat-item-down"]').first.click()
+    page.wait_for_timeout(900)
+    si_after = settings_items(page, "식비")
+    r.check("mock 소분류 ↓ 이동 → DOM 순서 스왑 + mock DB sort_order 반영",
+            si_after == [si_before[1], si_before[0]] + si_before[2:] and mock_item_order("식비") == si_after, f"{si_before} -> {si_after} / db {mock_item_order('식비')}")
+
+    # ledger_categories upsert body 확인 (sort_order 포함)
+    posts = mock.rest("ledger_categories", "POST")
+    post_rows = []
+    for q in posts:
+        b = q["body"]
+        if isinstance(b, list):
+            post_rows.extend([x for x in b if isinstance(x, dict)])
+        elif isinstance(b, dict):
+            post_rows.append(b)
+    so_vals = [int(x.get("sort_order")) for x in post_rows if x.get("sort_order") is not None]
+    cur_sos = [int(c.get("sort_order")) for c in mock.rows["ledger_categories"]]
+    last_food_min = min(int(c.get("sort_order")) for c in mock.rows["ledger_categories"] if c.get("parent_name") == "식비")
+    r.check("mock 이동 시 ledger_categories upsert POST 에 바뀐 sort_order 포함 · mock DB 최종 정렬값 고유",
+            len(post_rows) >= 2 and len(so_vals) >= 2 and len(set(cur_sos)) == len(cur_sos)
+            and any(x.get("name") == si_after[0] and int(x.get("sort_order")) == last_food_min for x in post_rows), f"posts={len(post_rows)} so={so_vals[:8]} final={cur_sos}")
+
+    # 새로고침 → mock DB(서버)에서 순서 복원
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "master"); page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="categories"]'); page.wait_for_timeout(180)
+    r.check("mock 새로고침 후 DB에서 불러온 대분류·소분류 순서 유지",
+            settings_group_keys(page) == sg_after and settings_items(page, "식비") == si_after,
+            f"{settings_group_keys(page)} / {settings_items(page, '식비')}")
+
+    # 원복 — 대분류 ↑(식비 위로 → 수입 먼저), 소분류 ↑(마트·장보기 원위치)
+    page.click('#viewRoot [data-action="cat-order-edit"]')
+    page.wait_for_timeout(180)
+    page.locator(f'#viewRoot .cat-group[data-parent="{sg_before[0]}"] [data-action="cat-group-up"]').click()
+    page.wait_for_timeout(900)
+    page.locator(f'#viewRoot .cat-group[data-parent="식비"] .settings-row[data-cat-name="{si_before[0]}"] [data-action="cat-item-up"]').click()
+    page.wait_for_timeout(900)
+    r.check("mock 원복 — 대분류 [수입, 식비] · 식비 소분류 순서 원래대로 (mock DB 포함)",
+            settings_group_keys(page) == sg_before and settings_items(page, "식비") == si_before
+            and mock_group_order() == sg_before and mock_item_order("식비") == si_before,
+            f"{settings_group_keys(page)} / {settings_items(page, '식비')} / db {mock_group_order()} {mock_item_order('식비')}")
+    r.check("mock 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 쓰기 범위: ledger_categories POST(이동 저장) + 초기 설정 정규화 외 다른 테이블 쓰기 없음
+    writes = [q for q in mock.requests[req_base:] if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    cat_writes = [q for q in writes if q["path"].endswith("/ledger_categories")]
+    other_writes = [q for q in writes if not q["path"].endswith("/ledger_categories")]
+    other_only_boot_settings = all(
+        q["path"].endswith("/ledger_settings") and isinstance(q["body"], list) and q["body"]
+        and set((q["body"][0].get("extra") or {}).keys()) <= {"dayOrder", "tagMeta"}
+        for q in other_writes)
+    r.check("mock 순서 이동 저장은 ledger_categories POST 뿐 — 그 외 쓰기 없음(모두 브라우저 mock 응답, 운영 DB 쓰기 0회)",
+            len(cat_writes) >= 2 and all(q["method"] == "POST" for q in cat_writes) and other_only_boot_settings,
+            str([(q["method"], q["path"]) for q in writes]))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -6507,6 +6877,10 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_catfix_demo(browser, name, w, h))
             runners.append(run_catfix_supabase_mock(browser))
+        if want("catorder"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_catorder_demo(browser, name, w, h))
+            runners.append(run_catorder_supabase_mock(browser))
         if want("ptr"):
             runners.extend(run_ios_ptr(browser))
         if want("reset"):
