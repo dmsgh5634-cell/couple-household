@@ -1550,7 +1550,7 @@
   }
 
   // ---- iOS 전용 당겨서 새로고침(Pull-to-refresh) ---------------------------------
-  var PTR = { enabled: false, tracking: false, startY: 0, dist: 0, threshold: 72, loading: false };
+  var PTR = { enabled: false, tracking: false, dragging: false, startX: 0, startY: 0, dist: 0, threshold: 72, loading: false };
   function isIOSDevice() {
     var ua = navigator.userAgent || '';
     if (/iPhone|iPad|iPod/i.test(ua)) return true;
@@ -1585,23 +1585,37 @@
     if (!isIOSDevice()) return; // 안드로이드·PC 브라우저에서는 전혀 동작하지 않는다
     PTR.enabled = true;
     document.addEventListener('touchstart', function (ev) {
-      if (!PTR.enabled || ev.touches.length !== 1 || ptrBlocked()) { PTR.tracking = false; return; }
-      PTR.tracking = true; PTR.startY = ev.touches[0].clientY; PTR.dist = 0;
+      if (!PTR.enabled || ev.touches.length !== 1 || ptrBlocked()) { PTR.tracking = false; PTR.dragging = false; return; }
+      // 가로 스와이프·가로 스크롤 영역(보고서 캐러셀·그래프·탭·달력 등)에서 시작한 터치는 PTR 이 가로채지 않는다.
+      var tg = ev.target;
+      if (tg && tg.closest && tg.closest('.rc-track, .rc-bar, .rc-chips, .rc-dots, .ct-chart-scroll, .cal-grid, .table-wrap, .preview-scroll, .tx-swipe-content')) {
+        PTR.tracking = false; PTR.dragging = false; return;
+      }
+      PTR.tracking = true; PTR.dragging = false;
+      PTR.startX = ev.touches[0].clientX; PTR.startY = ev.touches[0].clientY; PTR.dist = 0;
     }, { passive: true });
     document.addEventListener('touchmove', function (ev) {
       if (!PTR.tracking) return;
-      if (ev.touches.length !== 1) { PTR.tracking = false; ptrReset(); return; }
-      if (ptrBlocked()) { PTR.tracking = false; ptrReset(); return; }
+      if (ev.touches.length !== 1) { PTR.tracking = false; PTR.dragging = false; ptrReset(); return; }
+      if (ptrBlocked()) { PTR.tracking = false; PTR.dragging = false; ptrReset(); return; }
+      var dx = ev.touches[0].clientX - PTR.startX;
       var dy = ev.touches[0].clientY - PTR.startY;
-      if (dy <= 0) { PTR.dist = 0; ptrReset(); return; }
+      if (dy <= 0) { PTR.dist = 0; if (PTR.dragging) { PTR.dragging = false; } ptrReset(); return; }
+      if (!PTR.dragging) {
+        // 세로 아래 방향이 확실할 때만 PTR 시작 — 가로 스와이프(캐러셀 등)에는 양보하고 방향 확정 전엔 preventDefault 하지 않는다.
+        if (Math.abs(dx) > Math.abs(dy)) { PTR.tracking = false; ptrReset(); return; }
+        if (dy < 8) return;
+        PTR.dragging = true;
+      }
       if (ev.cancelable) ev.preventDefault();
       PTR.dist = Math.min(140, dy * 0.55);
       var ready = PTR.dist >= PTR.threshold;
       ptrSetHeight(PTR.dist, ready ? '놓으면 새로고침' : '당겨서 새로고침', 'dragging' + (ready ? ' ready' : ''));
     }, { passive: false });
     function finish() {
-      if (!PTR.tracking) return;
+      if (!PTR.tracking) { PTR.dragging = false; return; }
       PTR.tracking = false;
+      PTR.dragging = false;
       if (PTR.dist >= PTR.threshold) {
         PTR.loading = true;
         ptrSetHeight(PTR.threshold, '새로고침 중…', 'loading');
@@ -1621,7 +1635,7 @@
       PTR.dist = 0;
     }
     document.addEventListener('touchend', finish, { passive: true });
-    document.addEventListener('touchcancel', function () { PTR.tracking = false; PTR.dist = 0; if (!PTR.loading) ptrReset(); }, { passive: true });
+    document.addEventListener('touchcancel', function () { PTR.tracking = false; PTR.dragging = false; PTR.dist = 0; if (!PTR.loading) ptrReset(); }, { passive: true });
   }
 
 
@@ -4392,16 +4406,47 @@
   }
 
   // ---- 보고서 리포트 카드 가로 스와이프 캐러셀 ----
+  //  주의: 스와이프(스크롤) 중에는 트랙 높이(style.height)를 절대 바꾸지 않는다.
+  //  예전에는 scroll 이벤트마다 fitReportCarouselTrack 이 높이를 바꿔, 카드 높이가 다른 카드를 넘길 때
+  //  중간 지점에서 레이아웃이 리플로우되어 모멘텀 스크롤이 끊기고 스냅 중간에 멈추는 현상이 있었다.
+  //  인디케이터 갱신도 값이 실제로 달라질 때만 DOM 을 건드리고, 높이 동기화는 스크롤이 완전히 멈춘 뒤에만 한다.
   function reportCarouselPosMap() {
     if (!ui.reportCarouselPos || typeof ui.reportCarouselPos !== 'object') ui.reportCarouselPos = {};
     return ui.reportCarouselPos;
   }
+  function reportCarouselOf(track) {
+    return (track && track.closest) ? track.closest('.report-carousel') : null;
+  }
+  function reportCarouselSlideOffset(track, idx) {
+    if (!track || !track.children || !track.children.length) return 0;
+    var n = track.children.length;
+    idx = Math.min(n - 1, Math.max(0, idx || 0));
+    var tr = track.getBoundingClientRect();
+    var sr = track.children[idx].getBoundingClientRect();
+    var off = (sr.left - tr.left) + track.scrollLeft;
+    var max = Math.max(0, track.scrollWidth - track.clientWidth);
+    if (off < 0) off = 0;
+    if (off > max) off = max;
+    return off;
+  }
+  function reportCarouselIndex(track) {
+    if (!track || !track.children || !track.children.length) return 0;
+    var n = track.children.length, sl = track.scrollLeft, best = 0, bestD = Infinity;
+    for (var i = 0; i < n; i++) {
+      var d = Math.abs(sl - reportCarouselSlideOffset(track, i));
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
   function fitReportCarouselTrack(track, idx) {
-    if (!track) return;
+    if (!track || track._rcTouching) return;
     var slide = track.children[idx];
     if (!slide) return;
     var h = Math.ceil(slide.getBoundingClientRect().height || 0);
-    if (h > 0) track.style.height = h + 'px';
+    if (h <= 0) return;
+    var cur = parseFloat(track.style.height) || 0;
+    if (Math.abs(cur - h) < 1) return; // 같은 높이면 스타일을 다시 쓰지 않음
+    track.style.height = h + 'px';
   }
   function setReportCarouselIndicators(car, idx) {
     if (!car) return;
@@ -4409,42 +4454,84 @@
     var n = track ? track.children.length : 0;
     if (!n) return;
     idx = Math.min(n - 1, Math.max(0, idx));
-    car.dataset.index = String(idx);
+    if (car.dataset.index !== String(idx)) car.dataset.index = String(idx);
     var gid = car.getAttribute('data-group-id') || '';
     reportCarouselPosMap()[gid] = idx;
-    fitReportCarouselTrack(track, idx);
+    // 높이(style.height)는 여기서 바꾸지 않는다 — 스와이프 중 리플로우 방지(settleReportCarousel 에서 처리).
     var pos = car.querySelector('.rc-pos');
-    if (pos) pos.textContent = (idx + 1) + ' / ' + n;
+    if (pos) {
+      var posTxt = (idx + 1) + ' / ' + n;
+      if (pos.textContent !== posTxt) pos.textContent = posTxt;
+    }
     var chips = car.querySelectorAll('.rc-chip');
     for (var i = 0; i < chips.length; i++) {
       var on = i === idx;
-      chips[i].classList.toggle('active', on);
-      chips[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      if (chips[i].classList.contains('active') !== on) chips[i].classList.toggle('active', on);
+      var sel = on ? 'true' : 'false';
+      if (chips[i].getAttribute('aria-selected') !== sel) chips[i].setAttribute('aria-selected', sel);
     }
     var dots = car.querySelectorAll('.rc-dot');
     for (var j = 0; j < dots.length; j++) {
       var onD = j === idx;
-      dots[j].classList.toggle('active', onD);
-      if (onD) dots[j].setAttribute('aria-current', 'true'); else dots[j].removeAttribute('aria-current');
+      if (dots[j].classList.contains('active') !== onD) dots[j].classList.toggle('active', onD);
+      if (onD) { if (dots[j].getAttribute('aria-current') !== 'true') dots[j].setAttribute('aria-current', 'true'); }
+      else if (dots[j].hasAttribute('aria-current')) dots[j].removeAttribute('aria-current');
     }
     var prev = car.querySelector('.rc-prev'), next = car.querySelector('.rc-next');
-    if (prev) prev.disabled = idx <= 0;
-    if (next) next.disabled = idx >= n - 1;
+    if (prev && prev.disabled !== (idx <= 0)) prev.disabled = idx <= 0;
+    if (next && next.disabled !== (idx >= n - 1)) next.disabled = idx >= n - 1;
   }
-  function syncReportCarousel(track, forceIdx) {
-    if (!track || !track.closest) return;
-    var car = track.closest('.report-carousel');
+  function settleReportCarousel(track) {
+    if (!track || !track.isConnected || track._rcTouching) return;
+    var car = reportCarouselOf(track);
     if (!car) return;
     var n = track.children.length;
     if (!n) return;
-    var idx = (forceIdx == null) ? Math.round(track.scrollLeft / (track.clientWidth || 1)) : forceIdx;
+    var idx = (track._rcTargetIdx != null) ? track._rcTargetIdx : reportCarouselIndex(track);
+    idx = Math.min(n - 1, Math.max(0, idx));
+    var target = reportCarouselSlideOffset(track, idx);
+    // 스냅이 미세하게 어긋났거나 중간에서 멈춘 경우 카드 시작점에 정확히 안착시킨다.
+    if (Math.abs(track.scrollLeft - target) > 1) track.scrollLeft = target;
+    track._rcTargetIdx = null;
+    track._rcTargetDist = null;
     setReportCarouselIndicators(car, idx);
+    // 스와이프·스무스 스크롤이 완전히 멈춘 뒤에만 높이를 맞춘다.
+    fitReportCarouselTrack(track, idx);
+  }
+  function scheduleReportCarouselSettle(track, delay) {
+    if (!track) return;
+    clearTimeout(track._rcSettleTimer);
+    track._rcSettleTimer = setTimeout(function () { settleReportCarousel(track); }, delay || 140);
+  }
+  function onReportCarouselScroll(track) {
+    if (!track) return;
+    if (track._rcTargetIdx != null) {
+      var tOff = reportCarouselSlideOffset(track, track._rcTargetIdx);
+      var dist = Math.abs(track.scrollLeft - tOff);
+      if (dist <= 1) {
+        // 목표 카드에 도착 — 높이 동기화는 스크롤이 완전히 멈춘 settle 에서 한다.
+        track._rcTargetIdx = null; track._rcTargetDist = null;
+      } else if (track._rcTargetDist != null && dist > track._rcTargetDist + 2) {
+        // 스무스 이동 중에 사용자가 반대 방향으로 직접 스크롤함 → 프로그램 목표를 버린다.
+        track._rcTargetIdx = null; track._rcTargetDist = null;
+      } else {
+        track._rcTargetDist = dist;
+      }
+    }
+    if (track._rcTargetIdx == null && !track._rcTouching) {
+      var car = reportCarouselOf(track);
+      if (car) {
+        var idx = reportCarouselIndex(track);
+        if (car.dataset.index !== String(idx)) setReportCarouselIndicators(car, idx);
+      }
+    }
+    scheduleReportCarouselSettle(track, 140);
   }
   function initReportCarousels() {
     var tracks = document.querySelectorAll('#viewRoot .rc-track');
     for (var i = 0; i < tracks.length; i++) {
       var track = tracks[i];
-      var car = track.parentElement;
+      var car = reportCarouselOf(track) || track.parentElement;
       var gid = (car && car.getAttribute('data-group-id')) || '';
       var n = track.children.length;
       if (!n) continue;
@@ -4457,8 +4544,13 @@
         ui.reportCarouselFocus = null;
       }
       idx = Math.min(n - 1, Math.max(0, idx));
-      track.scrollLeft = idx * (track.clientWidth || 0);
-      syncReportCarousel(track, idx);
+      track._rcTargetIdx = null;
+      track._rcTargetDist = null;
+      track._rcTouching = false;
+      var off = reportCarouselSlideOffset(track, idx);
+      if (Math.abs(track.scrollLeft - off) > 0.5) track.scrollLeft = off;
+      setReportCarouselIndicators(car, idx);
+      fitReportCarouselTrack(track, idx);
     }
   }
   function goReportCarousel(car, idx, smooth) {
@@ -4468,14 +4560,41 @@
     var n = track.children.length;
     if (!n) return;
     idx = Math.min(n - 1, Math.max(0, idx));
-    var w = track.clientWidth || 0;
-    if (smooth && track.scrollTo) {
-      try { track.scrollTo({ left: idx * w, behavior: 'smooth' }); }
-      catch (e) { track.scrollLeft = idx * w; }
-    } else {
-      track.scrollLeft = idx * w;
-    }
+    var target = reportCarouselSlideOffset(track, idx);
+    track._rcTargetIdx = idx;
+    track._rcTargetDist = Math.abs(track.scrollLeft - target);
     setReportCarouselIndicators(car, idx);
+    clearTimeout(track._rcSettleTimer);
+    if (Math.abs(track.scrollLeft - target) <= 1) {
+      track.scrollLeft = target;
+      settleReportCarousel(track);
+      return;
+    }
+    if (smooth && track.scrollTo) {
+      try { track.scrollTo({ left: target, behavior: 'smooth' }); }
+      catch (e) { track.scrollLeft = target; }
+    } else {
+      track.scrollLeft = target;
+    }
+    // 스크롤 이벤트가 끊기거나 스무스 이동이 중간에 멈춰도 목표 카드에 정확히 안착하도록 보조 타이머
+    scheduleReportCarouselSettle(track, 520);
+  }
+  function reflowReportCarousels() {
+    var tracks = document.querySelectorAll('#viewRoot .rc-track');
+    for (var i = 0; i < tracks.length; i++) {
+      var track = tracks[i];
+      if (!track.children.length) continue;
+      var car = reportCarouselOf(track);
+      var idx = (car && car.dataset.index != null) ? Number(car.dataset.index) : reportCarouselIndex(track);
+      if (!isFinite(idx)) idx = 0;
+      idx = Math.min(track.children.length - 1, Math.max(0, idx));
+      track._rcTargetIdx = null;
+      track._rcTargetDist = null;
+      var off = reportCarouselSlideOffset(track, idx);
+      if (Math.abs(track.scrollLeft - off) > 1) track.scrollLeft = off;
+      setReportCarouselIndicators(car, idx);
+      fitReportCarouselTrack(track, idx);
+    }
   }
 
   function openTagGroupModal(groupId) {
@@ -7885,7 +8004,9 @@
         var rcTrack = rcCar.querySelector('.rc-track');
         if (!rcTrack) break;
         var rcN = rcTrack.children.length;
-        var rcCur = Math.min(rcN - 1, Math.max(0, Math.round(rcTrack.scrollLeft / (rcTrack.clientWidth || 1))));
+        var rcCur = (rcCar.dataset.index != null) ? Number(rcCar.dataset.index) : reportCarouselIndex(rcTrack);
+        if (!isFinite(rcCur)) rcCur = 0;
+        rcCur = Math.min(rcN - 1, Math.max(0, rcCur));
         goReportCarousel(rcCar, rcCur + Number(el.dataset.dir || 0), true);
         break;
       }
@@ -9322,18 +9443,121 @@
           var kbdCar = kbdTrack.closest('.report-carousel');
           if (kbdCar) {
             var kbdN = kbdTrack.children.length;
-            var kbdCur = Math.min(kbdN - 1, Math.max(0, Math.round(kbdTrack.scrollLeft / (kbdTrack.clientWidth || 1))));
+            var kbdCur = (kbdCar.dataset.index != null) ? Number(kbdCar.dataset.index) : reportCarouselIndex(kbdTrack);
+            if (!isFinite(kbdCur)) kbdCur = 0;
+            kbdCur = Math.min(kbdN - 1, Math.max(0, kbdCur));
             goReportCarousel(kbdCar, kbdCur + (ev.key === 'ArrowRight' ? 1 : -1), true);
           }
         }
       }
     });
 
-    // ---- 보고서 리포트 카드 가로 스와이프 캐러셀: 스크롤 위치 → 인디케이터 동기화 ----
+    // ---- 보고서 리포트 카드 가로 스와이프 캐러셀: 스크롤 위치 → 인디케이터 동기화(높이는 정지 후에만) ----
     document.addEventListener('scroll', function (ev) {
       var st = ev.target;
-      if (st && st.classList && st.classList.contains('rc-track')) syncReportCarousel(st);
+      if (st && st.classList && st.classList.contains('rc-track')) onReportCarouselScroll(st);
     }, true);
+
+    // ---- 보고서 캐러셀 터치 상태 추적: 손가락이 닿아 있는 동안에는 트랙 높이를 바꾸지 않는다 ----
+    var rcTouchTrack = null;
+    document.addEventListener('touchstart', function (ev) {
+      if (!ev.touches || ev.touches.length !== 1) return;
+      var tr = ev.target && ev.target.closest ? ev.target.closest('.rc-track') : null;
+      if (!tr) return;
+      rcTouchTrack = tr;
+      tr._rcTouching = true;
+      tr._rcTargetIdx = null; // 사용자가 직접 만지면 진행 중이던 스무스 이동 목표를 해제
+      tr._rcTargetDist = null;
+    }, { passive: true });
+    // 휠·포인터로 직접 스크롤/클릭할 때도 프로그램 목표를 해제
+    function clearReportCarouselTarget(tr) {
+      if (!tr) return;
+      tr._rcTargetIdx = null; tr._rcTargetDist = null;
+    }
+    document.addEventListener('wheel', function (ev) {
+      var tr = ev.target && ev.target.closest ? ev.target.closest('.rc-track') : null;
+      if (tr) clearReportCarouselTarget(tr);
+    }, { passive: true });
+    document.addEventListener('pointerdown', function (ev) {
+      var tr = ev.target && ev.target.closest ? ev.target.closest('.rc-track') : null;
+      if (tr) clearReportCarouselTarget(tr);
+    }, true);
+    function finishReportCarouselTouch() {
+      if (!rcTouchTrack) return;
+      var tr = rcTouchTrack; rcTouchTrack = null;
+      tr._rcTouching = false;
+      if (tr._rcTargetIdx == null) scheduleReportCarouselSettle(tr, 160);
+    }
+    document.addEventListener('touchend', finishReportCarouselTouch, { passive: true });
+    document.addEventListener('touchcancel', finishReportCarouselTouch, { passive: true });
+
+    // ---- 보고서 캐러셀 안 내부 가로 스크롤 그래프(.ct-chart-scroll): 가장자리에서는 스와이프를 캐러셀로 넘김 ----
+    //  iOS Safari 는 중첩 가로 스크롤의 경계에서 한 번의 제스처가 바깥 캐러셀로 이어지지 않아
+    //  그래프 위에서 스와이프하면 그 카드에서 멈춘 것처럼 느껴진다. 경계에 닿은 방향이면 JS 로 바깥 트랙을 끌어 준다.
+    var rcNested = null;
+    document.addEventListener('touchstart', function (ev) {
+      if (!ev.touches || ev.touches.length !== 1) { rcNested = null; return; }
+      var tg = ev.target;
+      var inner = tg && tg.closest ? tg.closest('.ct-chart-scroll') : null;
+      if (!inner) { rcNested = null; return; }
+      var track = inner.closest ? inner.closest('.rc-track') : null;
+      if (!track) { rcNested = null; return; }
+      rcNested = { track: track, inner: inner, startX: ev.touches[0].clientX, startY: ev.touches[0].clientY,
+                   startSl: track.scrollLeft, startIdx: 0, dx: 0, decided: false, forwarding: false };
+    }, { passive: true });
+    document.addEventListener('touchmove', function (ev) {
+      if (!rcNested) return;
+      if (!ev.touches || ev.touches.length !== 1) { rcNested = null; return; }
+      var x = ev.touches[0].clientX, y = ev.touches[0].clientY;
+      var dx = x - rcNested.startX, dy = y - rcNested.startY;
+      if (!rcNested.decided) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dy) >= Math.abs(dx)) { rcNested = null; return; } // 세로 스크롤은 그대로 둠
+        var inner = rcNested.inner;
+        var maxSl = Math.max(0, inner.scrollWidth - inner.clientWidth);
+        var atEdge = dx < 0 ? (inner.scrollLeft >= maxSl - 1) : (inner.scrollLeft <= 1);
+        if (!atEdge) { rcNested = null; return; } // 그래프 자체를 더 스크롤할 수 있으면 그래프에 양보
+        rcNested.decided = true;
+        rcNested.forwarding = true;
+        rcNested.startX = x;
+        rcNested.startIdx = reportCarouselIndex(rcNested.track);
+        rcNested.startSl = rcNested.track.scrollLeft;
+        rcNested.track._rcTargetIdx = null;
+        rcNested.track._rcTargetDist = null;
+        rcNested.track._rcTouching = true;
+      }
+      if (rcNested && rcNested.forwarding) {
+        if (ev.cancelable) ev.preventDefault();
+        var ndx = x - rcNested.startX;
+        rcNested.dx = ndx;
+        rcNested.track.scrollLeft = rcNested.startSl - ndx;
+      }
+    }, { passive: false });
+    function finishReportCarouselNested() {
+      if (!rcNested) return;
+      var s = rcNested; rcNested = null;
+      if (!s.forwarding) return;
+      var track = s.track;
+      track._rcTouching = false;
+      var car = reportCarouselOf(track);
+      if (!car) return;
+      var n = track.children.length;
+      var w = track.clientWidth || 1;
+      var step = 0;
+      if (Math.abs(s.dx) >= Math.max(24, w * 0.18)) step = s.dx < 0 ? 1 : -1;
+      var target = Math.min(n - 1, Math.max(0, s.startIdx + step));
+      goReportCarousel(car, target, true);
+    }
+    document.addEventListener('touchend', finishReportCarouselNested, { passive: true });
+    document.addEventListener('touchcancel', function () { rcNested = null; }, { passive: true });
+
+    // ---- 보고서 캐러셀 폭 변경(회전·리사이즈) 시 현재 카드 재안착 + 높이 재동기화 ----
+    var rcResizeTimer = null;
+    window.addEventListener('resize', function () {
+      if (ui.view !== 'tags') return;
+      clearTimeout(rcResizeTimer);
+      rcResizeTimer = setTimeout(reflowReportCarousels, 120);
+    });
 
     // ---- 달력 일별 내역 카드: 왼쪽 스와이프 삭제 버튼 / 수정 모달 당겨서 닫기 ----
     var swipeState = null;

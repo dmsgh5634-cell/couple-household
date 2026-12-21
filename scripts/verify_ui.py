@@ -7144,6 +7144,282 @@ def run_reports_carousel(browser, name, width, height):
     return r
 
 
+def run_reports_carousel_swipe(browser, name, width, height):
+    """보고서 캐러셀 — 실제 손가락 스와이프로 5장 연속 넘기기: 중간 멈춤 0 · 정확한 카드 안착(idx×clientWidth) ·
+    스와이프 중 트랙 높이 리플로우 0 · 내부 가로 스크롤 그래프 카드에서도 다음 카드 전환 · iOS PTR 가로채기 0."""
+    r = Runner(f"carousel-swipe-{name}: ")
+    mobile = width < 1024
+    kw = dict(viewport={"width": width, "height": height}, has_touch=True, is_mobile=mobile,
+              device_scale_factor=2 if mobile else 1)
+    if mobile:
+        kw["user_agent"] = IOS_UA
+    ctx = browser.new_context(**kw)
+    page = ctx.new_page()
+    r.attach(page, f"carousel-swipe-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    go_view(page, "tags", width)
+    page.wait_for_timeout(200)
+
+    def add_rep(nm, metric, period):
+        page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(160)
+        page.fill('form[data-form="tag-report"] input[name="name"]', nm)
+        page.select_option('form[data-form="tag-report"] select[name="metric"]', metric)
+        page.select_option('form[data-form="tag-report"] select[name="period"]', period)
+        page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(520)
+
+    # 같은 '분류별' 탭에 5장: 기본 분류별 + 분류별 추이 12m(내부 가로 스크롤 그래프·긴 카드) + 6m + 분류별(긴 카드) + 3m
+    add_rep("QA추이12", "category_trend", "12m")
+    add_rep("QA추이6", "category_trend", "6m")
+    add_rep("QA분류", "category", "month")
+    add_rep("QA추이3", "category_trend", "3m")
+    page.wait_for_timeout(400)
+
+    page.evaluate("""() => {
+      window.__rcScrollLog = [];
+      document.addEventListener('scroll', (ev) => {
+        const tr = ev.target;
+        if (tr && tr.classList && tr.classList.contains('rc-track')) {
+          window.__rcScrollLog.push({ sl: Math.round(tr.scrollLeft), h: Math.round(tr.getBoundingClientRect().height) });
+        }
+      }, true);
+    }""")
+
+    def rc_state():
+        return page.evaluate("""() => {
+          const car = document.querySelector('.report-carousel[data-group-id="tg_default"]');
+          if (!car) return null;
+          const tr = car.querySelector('.rc-track');
+          const blocks = Array.from(tr.children);
+          const trr = tr.getBoundingClientRect();
+          const cw = tr.clientWidth;
+          const offs = blocks.map(b => { const rr = b.getBoundingClientRect(); return Math.round((rr.left - trr.left + tr.scrollLeft) * 10) / 10; });
+          const hs = blocks.map(b => Math.ceil(b.getBoundingClientRect().height));
+          const ptr = document.querySelector('#ptrIndicator');
+          return { sl: Math.round(tr.scrollLeft * 10) / 10, cw: cw, sw: tr.scrollWidth, n: blocks.length,
+                   idx: Number(car.dataset.index), pos: ((car.querySelector('.rc-pos') || {}).textContent || '').trim(),
+                   h: Math.round(trr.height), styleH: tr.style.height, offs: offs, hs: hs,
+                   chips: Array.from(car.querySelectorAll('.rc-chip')).map(e => e.classList.contains('active')),
+                   dots: Array.from(car.querySelectorAll('.rc-dot')).map(e => e.classList.contains('active')),
+                   snapStop: blocks.length ? getComputedStyle(blocks[0]).scrollSnapStop : '',
+                   overflow: document.documentElement.scrollWidth - window.innerWidth,
+                   sy: Math.round(window.scrollY || 0),
+                   ptrCls: ptr ? ptr.className : '', ptrH: ptr ? ptr.style.height : '' };
+        }""")
+
+    cdp = ctx.new_cdp_session(page)
+
+    def t_send(kind, x, y):
+        if kind == "touchEnd":
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        else:
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [{"x": x, "y": y, "id": 1}]})
+
+    def swipe_geom(frac=0.6, drift=12, steps=12, step_ms=18, hold=90, fast=False):
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.wait_for_timeout(60)
+        box = page.locator('.report-carousel[data-group-id="tg_default"] .rc-track').bounding_box()
+        x0, w, H = box["x"], box["width"], box["height"]
+        y = min(max(box["y"] + min(H, 320) / 2, 170), height - 110)
+        if frac >= 0:
+            x1 = x0 + w - 24
+            x2 = x1 - w * frac
+        else:
+            x1 = x0 + 24
+            x2 = x1 - w * frac
+        y2 = y + (drift if frac >= 0 else -drift) if mobile else y
+        if fast:
+            steps, step_ms, hold = 4, 12, 0
+        t_send("touchStart", x1, y)
+        for i in range(1, steps + 1):
+            t_send("touchMove", x1 + (x2 - x1) * i / steps, y + (y2 - y) * i / steps)
+            page.wait_for_timeout(step_ms)
+        if hold:
+            page.wait_for_timeout(hold)
+        t_send("touchEnd", x2, y2)
+        page.wait_for_timeout(950)
+
+    def swipe_on_chart():
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.wait_for_timeout(60)
+        cb = page.locator('.report-carousel[data-group-id="tg_default"] .tag-report-block .ct-chart-scroll').bounding_box()
+        if not cb:
+            return False
+        y = min(max(cb["y"] + cb["height"] / 2, 160), height - 120)
+        tbox = page.locator('.report-carousel[data-group-id="tg_default"] .rc-track').bounding_box()
+        x1 = cb["x"] + cb["width"] - 12
+        x2 = max(cb["x"] + 8, x1 - min(cb["width"] - 24, tbox["width"] * 0.6))
+        t_send("touchStart", x1, y)
+        for i in range(1, 13):
+            t_send("touchMove", x1 + (x2 - x1) * i / 12, y + (10 * i / 12 if mobile else 0))
+            page.wait_for_timeout(18)
+        page.wait_for_timeout(90)
+        t_send("touchEnd", x2, y + (10 if mobile else 0))
+        page.wait_for_timeout(950)
+        return True
+
+    def aligned(st, idx):
+        return (bool(st) and st["idx"] == idx and abs(st["sl"] - st["offs"][idx]) <= 1.5
+                and abs(st["sl"] - idx * st["cw"]) <= 2.5 and st["pos"] == f"{idx + 1} / {st['n']}"
+                and st["chips"] == [i == idx for i in range(st["n"])]
+                and st["dots"] == [i == idx for i in range(st["n"])]
+                and abs(st["h"] - st["hs"][idx]) <= 2)
+
+    def log_heights():
+        return sorted(set(e["h"] for e in page.evaluate("() => window.__rcScrollLog")))
+
+    def log_count():
+        return page.evaluate("() => window.__rcScrollLog.length")
+
+    def wait_settled(want_idx=None, timeout=6000):
+        """버튼·칩·점 등 프로그램 이동 — 스무스 스크롤이 끝나고 높이 동기화까지 끝난 뒤 반환."""
+        try:
+            page.wait_for_function("""(want) => {
+              const car = document.querySelector('.report-carousel[data-group-id="tg_default"]');
+              if (!car) return false;
+              const tr = car.querySelector('.rc-track');
+              if (tr._rcTouching || tr._rcTargetIdx != null) return false;
+              const i = Number(car.dataset.index);
+              if (want != null && i !== want) return false;
+              const b = tr.children[i];
+              if (!b) return false;
+              const trr = tr.getBoundingClientRect(), br = b.getBoundingClientRect();
+              const off = br.left - trr.left + tr.scrollLeft;
+              if (Math.abs(tr.scrollLeft - off) > 1.5) return false;
+              if (Math.abs(trr.height - Math.ceil(br.height)) > 2) return false;
+              return true;
+            }""", arg=want_idx, timeout=timeout)
+            page.wait_for_timeout(180)
+            return True
+        except Exception:
+            return False
+
+    # 0) 첫 카드로 이동 후 기준 상태
+    page.locator('.report-carousel[data-group-id="tg_default"] .rc-chip').first.click()
+    wait_settled(0)
+    st0 = rc_state()
+    r.check("0) 같은 분류별 탭에 5장 캐러셀 — 카드 위치=idx×폭 · scroll-snap-stop 강제 정지 해제(normal) · 1번 카드 정확 안착 · 가로 넘침 0",
+            bool(st0) and st0["n"] == 5 and st0["snapStop"] == "normal"
+            and all(abs(st0["offs"][i] - i * st0["cw"]) <= 1.5 for i in range(5))
+            and aligned(st0, 0) and st0["overflow"] <= 0,
+            str({k: st0[k] for k in ("n", "cw", "offs", "snapStop", "sl", "idx", "h", "hs", "overflow")} if st0 else st0))
+
+    cur = 0
+    prev_h = st0["h"] if st0 else 0
+    # 1~4) 손가락으로 0→1→2→3→4 연속 스와이프 (iOS UA 에서는 아래로 14px 흔들림 포함 → PTR 가로채기 회귀 검사)
+    for step in range(4):
+        page.evaluate("() => { window.__rcScrollLog = []; }")
+        swipe_geom(frac=0.6, drift=14)
+        st = rc_state()
+        hs_during = log_heights()
+        ok = aligned(st, cur + 1) and log_count() > 0 and hs_during == [prev_h]
+        if mobile and st:
+            ok = ok and st["sy"] == 0 and "dragging" not in st["ptrCls"]
+        r.check(f"{step + 1}) 손가락 스와이프 {cur + 1}→{cur + 2}번째 카드"
+                + (" (iOS UA · 14px 아래 흔들림)" if mobile else "")
+                + " — 중간 멈춤 없이 idx×clientWidth 정확 안착 · 스크롤 중 높이 변경 0",
+                ok,
+                f"idx={st['idx'] if st else None} sl={st['sl'] if st else None} off={st['offs'][cur + 1] if st else None} cw={st['cw'] if st else None} "
+                f"pos={st['pos'] if st else None} h={st['h'] if st else None}/{st['hs'][cur + 1] if st else None} logH={hs_during} logN={log_count()} "
+                f"ptr={st['ptrCls'] if st else None} sy={st['sy'] if st else None}")
+        cur += 1
+        if st:
+            prev_h = st["h"]
+
+    # 5~8) 역방향(오른쪽) 스와이프 4→3→2→1→0
+    for step in range(4):
+        page.evaluate("() => { window.__rcScrollLog = []; }")
+        swipe_geom(frac=-0.6, drift=-14)
+        st = rc_state()
+        hs_during = log_heights()
+        ok = aligned(st, cur - 1) and log_count() > 0 and hs_during == [prev_h]
+        r.check(f"{step + 5}) 역방향 스와이프 {cur + 1}→{cur}번째 카드 — 정확 안착 · 스크롤 중 높이 변경 0",
+                ok,
+                f"idx={st['idx'] if st else None} sl={st['sl'] if st else None} off={st['offs'][cur - 1] if st else None} "
+                f"h={st['h'] if st else None}/{st['hs'][cur - 1] if st else None} logH={hs_during}")
+        cur -= 1
+        if st:
+            prev_h = st["h"]
+
+    # 9) 짧은 부분 드래그(30%) — 중간에 멈추지 않고 제자리 카드로 스냅
+    page.evaluate("() => { window.__rcScrollLog = []; }")
+    swipe_geom(frac=0.3, drift=10)
+    st = rc_state()
+    r.check("9) 부분 드래그(30%) 후 손을 떼면 — 중간 위치에 멈추지 않고 1번 카드 시작점으로 스냅",
+            aligned(st, 0),
+            f"idx={st['idx'] if st else None} sl={st['sl'] if st else None} pos={st['pos'] if st else None}")
+
+    # 10) 빠른 플릭(관성) — 여러 장을 건너뛰더라도 반드시 스냅 위치(정수 인덱스)에 안착
+    page.evaluate("() => { window.__rcScrollLog = []; }")
+    swipe_geom(frac=0.55, drift=8, fast=True)
+    st_f = rc_state()
+    ok_f = (bool(st_f) and st_f["idx"] >= 1 and abs(st_f["sl"] - st_f["offs"][st_f["idx"]]) <= 1.5
+            and abs(st_f["sl"] - st_f["idx"] * st_f["cw"]) <= 2.5
+            and st_f["pos"] == f"{st_f['idx'] + 1} / {st_f['n']}"
+            and log_heights() == [prev_h])
+    r.check("10) 빠른 플릭(관성) — 몇 장을 건너뛰어도 중간에 멈추지 않고 스냅 카드 시작점에 정확 안착 · 스크롤 중 높이 변경 0",
+            ok_f,
+            f"idx={st_f['idx'] if st_f else None} sl={st_f['sl'] if st_f else None} off={st_f['offs'][st_f['idx']] if st_f else None} "
+            f"pos={st_f['pos'] if st_f else None} logH={log_heights()}")
+
+    # 11~15) 버튼(< >)·이름 칩·페이지 점 — 5장 상태에서도 정확한 인덱스에 안착 + 스무스 이동 중 높이 변경 0
+    page.locator('.report-carousel[data-group-id="tg_default"] .rc-chip').first.click()
+    wait_settled(0)
+    st_c = rc_state()
+    prev_h = st_c["h"] if st_c else prev_h
+
+    def click_check(sel, target, label):
+        nonlocal prev_h
+        page.evaluate("() => { window.__rcScrollLog = []; }")
+        page.locator(sel).click()
+        settled = wait_settled(target)
+        st = rc_state()
+        hs_during = log_heights()
+        r.check(label, settled and aligned(st, target) and (log_count() == 0 or hs_during == [prev_h]),
+                f"settled={settled} idx={st['idx'] if st else None} sl={st['sl'] if st else None} off={st['offs'][target] if st else None} "
+                f"h={st['h'] if st else None}/{st['hs'][target] if st else None} pos={st['pos'] if st else None} logH={hs_during}")
+        if st:
+            prev_h = st["h"]
+
+    base = '.report-carousel[data-group-id="tg_default"]'
+    click_check(base + ' .rc-next', 1, "11) 다음(>) 버튼 1→2번째 카드 — 정확 안착 · 스무스 스크롤 중 높이 변경 0")
+    click_check(base + ' .rc-next', 2, "12) 다음(>) 버튼 한 번 더 2→3번째 카드 — 정확 안착")
+    click_check(base + ' .rc-prev', 1, "13) 이전(<) 버튼 3→2번째 카드 — 정확 안착")
+    click_check(base + ' .rc-chip:nth-child(5)', 4, "14) 리포트 이름 칩(5번째) 탭 — 5번째 카드로 정확 안착")
+    click_check(base + ' .rc-dot:nth-child(3)', 2, "15) 페이지 점(3번째) 탭 — 3번째 카드로 정확 안착")
+
+    # 16) 내부 가로 스크롤 그래프(.ct-chart-scroll)가 있는 카드에서 그래프 위 스와이프로 다음 카드 전환
+    page.locator(base + ' .rc-chip').nth(1).click(); wait_settled(1)
+    st_ch = rc_state()
+    inner = page.evaluate("""() => {
+      const sc = document.querySelector('.report-carousel .tag-report-block .ct-chart-scroll');
+      if (!sc) return null;
+      return { sl: Math.round(sc.scrollLeft), sw: sc.scrollWidth, cw: sc.clientWidth, max: Math.max(0, sc.scrollWidth - sc.clientWidth) };
+    }""")
+    prev_h = st_ch["h"] if st_ch else prev_h
+    page.evaluate("() => { window.__rcScrollLog = []; }")
+    swiped_chart = swipe_on_chart()
+    st_after = rc_state()
+    inner_after = page.evaluate("""() => {
+      const sc = document.querySelector('.report-carousel .tag-report-block .ct-chart-scroll');
+      return sc ? { sl: Math.round(sc.scrollLeft), max: Math.max(0, sc.scrollWidth - sc.clientWidth) } : null;
+    }""")
+    hs_during = log_heights()
+    chart_ok = (bool(inner) and swiped_chart and aligned(st_after, 2) and hs_during == [prev_h]
+                and bool(inner_after) and abs(inner_after["sl"] - inner["sl"]) <= 1)
+    r.check("16) 내부 가로 스크롤 그래프가 있는 2번 카드 — 그래프 위 왼쪽 스와이프로 3번째 카드 정상 전환 · 그래프 자체는 튀지 않음 · 높이 변경 0",
+            chart_ok,
+            f"inner={inner} innerAfter={inner_after} idx={st_after['idx'] if st_after else None} sl={st_after['sl'] if st_after else None} "
+            f"pos={st_after['pos'] if st_after else None} logH={hs_during}")
+    st_end = rc_state()
+    r.check("17) 스와이프 연속 검증 후 화면 가로 넘침 0 · 콘솔/JS 오류 0",
+            bool(st_end) and st_end["overflow"] <= 0 and len([e for e in r.errors if "favicon" not in e]) == 0,
+            f"overflow={st_end['overflow'] if st_end else None} errors={r.errors[:3]}")
+    ctx.close()
+    return r
+
+
 def run_desktop_pc(browser):
     """PC(1280) 함쓰 스타일 — 좌측 사이드바(네비 + 설정 바로가기) · 넓은 메인 달력 · 날짜 선택 우측 상세 패널."""
     r = Runner("desktop-pc: ")
@@ -7301,6 +7577,7 @@ def main() -> int:
         if want("carousel"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_reports_carousel(browser, name, w, h))
+                runners.append(run_reports_carousel_swipe(browser, name, w, h))
         if want("desktoppc"):
             runners.append(run_desktop_pc(browser))
         if want("carddrill"):

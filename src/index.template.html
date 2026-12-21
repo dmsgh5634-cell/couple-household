@@ -1028,10 +1028,12 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .rc-arrow:hover{background:var(--surface-2)}
 .rc-arrow:disabled{opacity:.32;cursor:not-allowed}
 .rc-pos{font-size:10.5px;font-weight:800;color:var(--muted);min-width:34px;text-align:center;font-variant-numeric:tabular-nums}
-.rc-track{display:flex;flex-wrap:nowrap;align-items:flex-start;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;min-width:0;overscroll-behavior-x:contain;border-radius:12px;outline:none}
+.rc-track{display:flex;flex-wrap:nowrap;align-items:flex-start;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;min-width:0;overscroll-behavior-x:contain;border-radius:12px;outline:none;touch-action:pan-x pan-y}
 .rc-track::-webkit-scrollbar{display:none}
 .rc-track:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
-.rc-track > .tag-report-block{flex:0 0 100%;width:100%;max-width:100%;min-width:0;align-self:flex-start;scroll-snap-align:start;scroll-snap-stop:always;margin-top:0}
+.rc-track > .tag-report-block{flex:0 0 100%;width:100%;max-width:100%;min-width:0;align-self:flex-start;scroll-snap-align:start;scroll-snap-stop:normal;margin-top:0}
+/* 내부 그래프(.ct-chart-scroll)는 스와이프가 가장자리에 닿았을 때만 바깥 캐러셀로 넘어가도록 JS 가 처리한다 */
+.report-carousel .ct-chart-scroll{overscroll-behavior-x:contain}
 .rc-dots{display:flex;align-items:center;justify-content:center;gap:5px;margin-top:7px}
 .rc-dot{width:7px;height:7px;border-radius:50%;background:var(--line-strong);padding:0;transition:width .15s,background .15s}
 .rc-dot.active{width:18px;border-radius:999px;background:var(--accent)}
