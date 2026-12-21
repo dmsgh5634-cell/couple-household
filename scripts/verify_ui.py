@@ -41,6 +41,11 @@
      키워드→분류 자동 지정 CRUD/우선순위 ↑↓ · 인라인 문자 테스터에서 치환 → 자동 분류 → 자동 가계부 이동 연쇄 미리보기 ·
      Supabase mock ledger_settings.extra.smsCategoryRules 저장·삭제 · 운영 DB 쓰기 0회
 
+  8) 2026-12-21 개편(데모 + 로컬/라이브):
+     - 분류별 추이(category_trend) 그래프 컴팩트 높이(SVG ≤ 140px · 막대 최대 ≤ 65px · 라벨 겹춌 0)
+     - 보고서 탭 다중 리포트 카드 가로 스와이프 캐러셀(scroll-snap x · 카드 폭=트랙 폭 · 칩/< >/점 · 추가 시 새 카드 포커스 · 드릴/편집/순서/삭제 유지)
+     - PC(1280) 함쑤 스타일: 252px 좌측 사이드바(가계부 전환 · + 내역 추가 · 메인 메뉴 · 설정 바로가기) · 넓은 메인 달력(큰 셀 + 주요 내역 요약) · 날짜 선택 우측 상세 패널
+
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
   LD_LIBRARY_PATH=/workspace/.pw-libs/extracted/usr/lib/x86_64-linux-gnu:/workspace/.pw-libs/extracted/lib/x86_64-linux-gnu \
@@ -6216,6 +6221,13 @@ def run_cattrend(browser, name, width, height):
     r.check("7) 분류별 추이 카드 레이아웃 — 그래프 금액표·월 라벨·전월 대비·막대·점 겹침 0 · 카드/문서 가로 넘침 0",
             _cattrend_layout_ok(info) and _cattrend_chart_layout_ok(ch6),
             str({k: ch6.get(k) for k in ('docOverflow', 'blockSW', 'blockCW')} if ch6 else None))
+    # 컴팩트 높이: 기존 SVG 200px(막대 영역 124px) → 약 1/3 수준
+    svg_h = ch6["svg"]["h"] if (ch6 and ch6.get("svg")) else 0
+    bar_hs = [c["bar"]["h"] for c in ch6["cols"] if c.get("bar")] if ch6 else []
+    max_bar_h = max(bar_hs) if bar_hs else 0
+    r.check("7-1) 분류별 추이 그래프 컴팩트 높이 — SVG 높이 ≤ 140px(기존 200px의 약 1/3) · 막대 최대 높이 ≤ 65px · 가독 최소 높이 유지",
+            bool(ch6) and 0 < svg_h <= 140 and 20 <= max_bar_h <= 65 and all(b <= 65 for b in bar_hs),
+            f"svgH={svg_h} maxBarH={max_bar_h} bars={bar_hs}")
 
     # --- 그래프 막대 탭 → 해당 월 분류별 상세 + 거래 내역 인라인 패널 ---
     tgt = pos6[-1]
@@ -6323,8 +6335,9 @@ def run_cattrend(browser, name, width, height):
     mobile_scroll_ok = (not mobile) or (ch_12m and ch_12m.get("scroll") is not None and ch_12m["scroll"]["sw"] > ch_12m["scroll"]["cw"] and ch_12m["scroll"]["sl"] > 0)
     r.check("17) 기간 최근 12개월(12m) — 그래프 12개월 라벨 겹침 0 · 기대값 일치 · 헤더 '최근 12개월' 배지 · 모바일은 카드 안 가로 스크롤(문서 넘침 0)·최근 달 위치",
             info_12m and len(ch_12m["cols"]) == 12 and _cattrend_chart_data_ok(ch_12m, exp_12m) and info_12m["summaryV"] == exp_12m["total"]
-            and "최근 12개월" in info_12m["headTxt"] and _cattrend_layout_ok(info_12m) and _cattrend_chart_layout_ok(ch_12m) and mobile_scroll_ok,
-            f"cols={len(ch_12m['cols']) if ch_12m else None} total={info_12m['summaryV'] if info_12m else None} scroll={ch_12m.get('scroll') if ch_12m else None}")
+            and "최근 12개월" in info_12m["headTxt"] and _cattrend_layout_ok(info_12m) and _cattrend_chart_layout_ok(ch_12m) and mobile_scroll_ok
+            and (ch_12m.get("svg") or {}).get("h", 0) <= 140,
+            f"cols={len(ch_12m['cols']) if ch_12m else None} total={info_12m['summaryV'] if info_12m else None} scroll={ch_12m.get('scroll') if ch_12m else None} svgH={(ch_12m.get('svg') or {}).get('h') if ch_12m else None}")
     page.locator(f'.tag-report-block[data-report-id="{rid}"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(160)
     _cattrend_modal_save(page, period="all")
     info_all = _cattrend_block_info(page, rid)
@@ -7002,6 +7015,254 @@ def run_catorder_supabase_mock(browser):
     return r
 
 
+def run_reports_carousel(browser, name, width, height):
+    """보고서 탭 — 다중 리포트 카드 가로 스와이프 캐러셀(scroll-snap · 칩/화살표/점 · 추가 시 포커스 · 드릴/편집 유지)."""
+    r = Runner(f"carousel-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"carousel-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    go_view(page, "tags", width)
+    page.wait_for_timeout(200)
+
+    def car_state(gid="tg_default"):
+        return page.evaluate("""(gid) => {
+          const car = document.querySelector('.report-carousel[data-group-id="' + gid + '"]');
+          if (!car) return null;
+          const tr = car.querySelector('.rc-track');
+          const cs = getComputedStyle(tr);
+          const blocks = Array.from(tr.querySelectorAll('.tag-report-block'));
+          const brs = blocks.map(b => { const r = b.getBoundingClientRect(); return {id: b.dataset.reportId || '', x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right)}; });
+          const trr = tr.getBoundingClientRect();
+          const prev = car.querySelector('.rc-prev'), next = car.querySelector('.rc-next');
+          return {single: car.classList.contains('rc-single'), overflowX: cs.overflowX, snap: cs.scrollSnapType,
+                  sw: tr.scrollWidth, cw: tr.clientWidth, sl: Math.round(tr.scrollLeft), trackH: Math.round(trr.height),
+                  n: blocks.length, blocks: brs, pos: (car.querySelector('.rc-pos') || {}).textContent || '',
+                  chips: Array.from(car.querySelectorAll('.rc-chip')).map(e => ({t: e.textContent.trim(), active: e.classList.contains('active')})),
+                  dots: Array.from(car.querySelectorAll('.rc-dot')).map(e => e.classList.contains('active')),
+                  prevDisabled: prev ? prev.disabled : null, nextDisabled: next ? next.disabled : null,
+                  barCount: car.querySelectorAll('.rc-bar').length, dotsCount: car.querySelectorAll('.rc-dots').length,
+                  overflow: document.documentElement.scrollWidth - window.innerWidth};
+        }""", gid)
+
+    st0 = car_state()
+    r.check("0) 기본 분류별 탭 — 리포트 1개는 단일 카드(캐러셀 컨트롤·점 숨김) · 가로 넘침 0",
+            bool(st0) and st0["n"] == 1 and st0["single"] and st0["barCount"] == 0 and st0["dotsCount"] == 0 and st0["overflow"] <= 0,
+            str(st0)[:220])
+
+    # 두 번째 리포트 추가 (분류별 추이)
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(180)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA추이카드")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', "category_trend")
+    page.select_option('form[data-form="tag-report"] select[name="period"]', "6m")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(560)
+    st1 = car_state()
+    r.check("1) 리포트 2개 — 가로 스와이프 트랙(overflow-x auto · scroll-snap-type x mandatory) + 카드 2장 가로 배치(세로 적층 아님)",
+            bool(st1) and st1["n"] == 2 and (not st1["single"]) and st1["overflowX"] in ("auto", "scroll")
+            and "mandatory" in st1["snap"] and "x" in st1["snap"] and st1["sw"] > st1["cw"] + 10
+            and abs(st1["blocks"][0]["y"] - st1["blocks"][1]["y"]) <= 2
+            and st1["blocks"][1]["x"] >= st1["blocks"][0]["right"] - 2,
+            str({k: st1[k] for k in ("overflowX", "snap", "sw", "cw", "n")} if st1 else st1) + " " + str(st1["blocks"] if st1 else ""))
+    r.check("2) 한 화면에 카드 1장(카드 폭 = 트랙 폭) · 트랙 높이는 보이는 카드 높이에 맞춤(다른 카드 때문에 세로로 길어지지 않음)",
+            bool(st1) and abs(st1["blocks"][0]["w"] - st1["cw"]) <= 2 and abs(st1["blocks"][1]["w"] - st1["cw"]) <= 2
+            and st1["trackH"] <= min(st1["blocks"][0]["h"], st1["blocks"][1]["h"]) + 2,
+            f"blockW={[b['w'] for b in st1['blocks']] if st1 else None} trackW={st1['cw'] if st1 else None} trackH={st1['trackH'] if st1 else None} blockH={[b['h'] for b in st1['blocks']] if st1 else None}")
+    r.check("3) 리포트 추가 직후 새 카드로 자동 포커스 — 2번째 카드가 화면에 보이고(scrollLeft=cw) · 2/2 · 칩/점 인디케이터 활성",
+            bool(st1) and abs(st1["sl"] - st1["cw"]) <= 3 and st1["pos"] == "2 / 2"
+            and [c["active"] for c in st1["chips"]] == [False, True] and st1["dots"] == [False, True]
+            and st1["blocks"][1]["x"] >= 0 and st1["blocks"][1]["right"] <= width + 1,
+            f"sl={st1['sl'] if st1 else None}/{st1['cw'] if st1 else None} pos={st1['pos'] if st1 else None} chips={st1['chips'] if st1 else None} dots={st1['dots'] if st1 else None} b1={st1['blocks'][1] if st1 else None}")
+    r.check("4) 캐러셀 컨트롤 — 리포트 이름 칩 2개 · 이전/다음(< >) 버튼 · 페이지 점 2개 · 위치 2/2 표시",
+            bool(st1) and [c["t"] for c in st1["chips"]] == ["분류별", "QA추이카드"] and st1["barCount"] == 1 and st1["dotsCount"] == 1
+            and len(st1["dots"]) == 2 and st1["prevDisabled"] is False and st1["nextDisabled"] is True and st1["pos"] == "2 / 2",
+            str(st1["chips"] if st1 else None) + f" prev={st1['prevDisabled'] if st1 else None} next={st1['nextDisabled'] if st1 else None}")
+
+    page.click('.report-carousel[data-group-id="tg_default"] .rc-prev'); page.wait_for_timeout(560)
+    st2 = car_state()
+    r.check("5) 이전(<) 버튼 → 1번 카드로 이동 · scrollLeft≈0 · 1/2 · 칩 0 활성 · 화면에 1번 카드 표시",
+            bool(st2) and st2["sl"] <= 3 and st2["pos"] == "1 / 2" and [c["active"] for c in st2["chips"]] == [True, False]
+            and st2["dots"] == [True, False] and st2["prevDisabled"] is True and st2["nextDisabled"] is False
+            and st2["blocks"][0]["x"] >= 0 and st2["blocks"][0]["right"] <= width + 1,
+            f"sl={st2['sl']} pos={st2['pos']} b0={st2['blocks'][0]}")
+    page.click('.report-carousel[data-group-id="tg_default"] .rc-next'); page.wait_for_timeout(560)
+    st3 = car_state()
+    r.check("6) 다음(>) 버튼 → 2번 카드로 이동 · 2/2 · 점 1 활성",
+            bool(st3) and abs(st3["sl"] - st3["cw"]) <= 3 and st3["pos"] == "2 / 2"
+            and [c["active"] for c in st3["chips"]] == [False, True] and st3["dots"] == [False, True],
+            f"sl={st3['sl']} pos={st3['pos']}")
+    page.locator('.report-carousel[data-group-id="tg_default"] .rc-chip').first.click(); page.wait_for_timeout(560)
+    st4 = car_state()
+    r.check("7) 리포트 이름 칩 탭 → 해당 카드로 이동(1번)",
+            bool(st4) and st4["sl"] <= 3 and st4["pos"] == "1 / 2" and st4["chips"][0]["active"], f"sl={st4['sl']} pos={st4['pos']}")
+    page.locator('.report-carousel[data-group-id="tg_default"] .rc-dot').nth(1).click(); page.wait_for_timeout(560)
+    st5 = car_state()
+    r.check("8) 페이지 점 탭 → 해당 카드로 이동(2번)",
+            bool(st5) and abs(st5["sl"] - st5["cw"]) <= 3 and st5["pos"] == "2 / 2" and st5["dots"] == [False, True], f"sl={st5['sl']} pos={st5['pos']}")
+    # 좌우 스와이프(가로 스크롤) → 인디케이터 동기화
+    page.evaluate("""() => { const t = document.querySelector('.report-carousel[data-group-id="tg_default"] .rc-track'); t.scrollLeft = 0; t.dispatchEvent(new Event('scroll')); }""")
+    page.wait_for_timeout(220)
+    st6 = car_state()
+    r.check("9) 트랙 가로 스와이프(스크롤) → 인디케이터(위치·칩·점) 즉시 동기화",
+            bool(st6) and st6["sl"] <= 3 and st6["pos"] == "1 / 2" and [c["active"] for c in st6["chips"]] == [True, False] and st6["dots"] == [True, False],
+            f"sl={st6['sl']} pos={st6['pos']} dots={st6['dots']}")
+
+    # 2번 카드에서 그래프 막대 드릴다운 → 카드 안 패널 · 캐러셀 위치 유지
+    page.locator('.report-carousel[data-group-id="tg_default"] .rc-dot').nth(1).click(); page.wait_for_timeout(520)
+    page.locator('.report-carousel .tag-report-block[data-metric="category_trend"] .ct-chart-col:not(.zero)').first.click(); page.wait_for_timeout(480)
+    st7 = car_state()
+    drill = page.evaluate("""() => { const d = document.querySelector('#catTrendDrillPanel'); const blk = document.querySelector('.tag-report-block[data-metric="category_trend"]'); if (!d || !blk) return null; const dr = d.getBoundingClientRect(), br = blk.getBoundingClientRect(); return {inside: dr.left >= br.left - 0.5 && dr.right <= br.right + 0.5 && dr.top >= br.top - 0.5 && dr.bottom <= br.bottom + 0.5, n: document.querySelectorAll('#catTrendDrillPanel').length}; }""")
+    r.check("10) 2번 카드에서 그래프 막대 탭 → 드릴 패널 열림 · 카드 안 안착 · 리렌더 후에도 캐러셀 2번 카드 위치 유지",
+            bool(drill) and drill["inside"] and drill["n"] == 1 and bool(st7) and abs(st7["sl"] - st7["cw"]) <= 3
+            and st7["pos"] == "2 / 2" and st7["overflow"] <= 0,
+            str(drill) + f" sl={st7['sl'] if st7 else None} pos={st7['pos'] if st7 else None}")
+    page.click('#catTrendDrillPanel [data-action="cat-trend-drill-close"]'); page.wait_for_timeout(260)
+
+    # 편집 · 순서 변경 · 삭제 유지
+    page.locator('.tag-report-block[data-metric="category_trend"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(200)
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA추이카드2")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(500)
+    st8 = car_state()
+    r.check("11) 카드 편집(이름 변경) → 칩 이름 갱신 · 수정한 카드 포커스 유지(2/2)",
+            bool(st8) and st8["chips"][1]["t"] == "QA추이카드2" and abs(st8["sl"] - st8["cw"]) <= 3 and st8["pos"] == "2 / 2",
+            str(st8["chips"] if st8 else None) + f" sl={st8['sl'] if st8 else None}")
+    page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(220)
+    r.check("12) 순서 편집 모드 — 카드 ↑↓ 버튼 표시(2장 × 2버튼)",
+            page.locator('.report-carousel .tag-report-move-btn').count() == 4, str(page.locator('.report-carousel .tag-report-move-btn').count()))
+    page.locator('.report-carousel .tag-report-block [data-action="tag-report-up"]').nth(1).click(); page.wait_for_timeout(380)
+    order = page.eval_on_selector_all('.report-carousel .tag-report-block', "els => els.map(e => e.dataset.metric)")
+    r.check("13) 순서 변경(↑) → 카드 순서 스왑(분류별 추이 → 분류별)", order == ["category_trend", "category"], str(order))
+    page.click('#viewRoot [data-action="tag-report-edit-toggle"]'); page.wait_for_timeout(220)
+    page.locator('.tag-report-block[data-metric="category_trend"] [data-action="tag-report-del"]').first.click(); page.wait_for_timeout(200)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(380)
+    st9 = car_state()
+    r.check("14) QA 리포트 삭제 → 다시 1장 단일 카드(캐러셀 컨트롤 숨김) · 분류별 카드 유지 · 가로 넘침 0",
+            bool(st9) and st9["n"] == 1 and st9["single"] and st9["chips"] == [] and st9["blocks"][0]["id"] == "tr_category" and st9["overflow"] <= 0,
+            str(st9)[:220])
+    ctx.close()
+    return r
+
+
+def run_desktop_pc(browser):
+    """PC(1280) 함쓰 스타일 — 좌측 사이드바(네비 + 설정 바로가기) · 넓은 메인 달력 · 날짜 선택 우측 상세 패널."""
+    r = Runner("desktop-pc: ")
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = ctx.new_page()
+    r.attach(page, "desktop-pc")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+    page.wait_for_timeout(200)
+
+    side = page.evaluate("""() => {
+      const sb = document.querySelector('#sidebar'); const b = sb.getBoundingClientRect();
+      const navs = Array.from(sb.querySelectorAll('[data-action="nav"][data-view]')).map(e => e.dataset.view);
+      const sets = Array.from(sb.querySelectorAll('[data-action="side-settings"]')).map(e => ({tab: e.dataset.tab, master: e.dataset.master || '', t: e.textContent.split(/\\s+/).join(' ').trim()}));
+      return {w: Math.round(b.width), h: Math.round(b.height), left: Math.round(b.left), disp: getComputedStyle(sb).display,
+              navs, sets, books: Array.from(sb.querySelectorAll('.side-books .side-item')).map(e => e.textContent.trim()),
+              hasAdd: !!sb.querySelector('#sideQuickAdd') && sb.querySelector('#sideQuickAdd').textContent.includes('내역 추가'),
+              hasTodo: Array.from(sb.querySelectorAll('.side-item')).some(x => x.textContent.includes('TODO·메모')),
+              overflow: document.documentElement.scrollWidth - window.innerWidth};
+    }""")
+    r.check("1) PC 좌측 사이드바 고정폭(240~260px) · 화면 왼쪽 · 가계부 4개 전환 · '+ 내역 추가' 버튼 · 가로 넘침 0",
+            side["disp"] != "none" and 240 <= side["w"] <= 260 and side["left"] == 0 and side["h"] >= 800
+            and side["books"] == list(BOOK_NAMES) and side["hasAdd"] and side["overflow"] <= 0,
+            str({k: side[k] for k in ("w", "h", "disp", "books", "hasAdd")}))
+    r.check("2) 사이드바 주요 화면 이동 탭 — 달력 · 일일 · 통계 · 보고서 · 자산 · 카드 · 예산 · TODO·메모 · 검색 · 설정",
+            all(v in side["navs"] for v in ("calendar", "daily", "stats", "tags", "assets", "cards", "budgets", "search", "settings")) and side["hasTodo"],
+            str(side["navs"]))
+    r.check("3) 사이드바 설정·관리 바로가기 메뉴 — 분류 관리 · 태그 관리 · 자산·카드 관리 · 고정 금액 관리 · 문자 자동화/테스터 · 기준정보·데이터 상태",
+            len(side["sets"]) >= 6 and all(any(n in s["t"] for s in side["sets"]) for n in ("분류 관리", "태그 관리", "자산·카드 관리", "고정 금액 관리", "문자 자동화", "기준정보")),
+            str(side["sets"]))
+
+    cal = page.evaluate("""() => {
+      const box = sel => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return {x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height), right: Math.round(b.right), bottom: Math.round(b.bottom)}; };
+      const cells = Array.from(document.querySelectorAll('.cal-cell')).filter(e => (e.dataset.date || '').startsWith('2026-12')).map(e => { const b = e.getBoundingClientRect(); return {date: e.dataset.date, w: Math.round(b.width), h: Math.round(b.height), top: Math.round(b.top)}; });
+      const d5 = document.querySelector('.cal-cell[data-date="2026-12-05"]');
+      const itemsEl = d5 ? d5.querySelector('.cal-items') : null;
+      return {cal: box('.cal-card'), day: box('#dayPanel'), side: box('.cal-side'), sidebar: box('#sidebar'),
+              cells: cells.length, rows: new Set(cells.map(c => c.top)).size, cellW: cells[0] ? cells[0].w : 0, cellH: cells[0] ? cells[0].h : 0,
+              title: (document.querySelector('.cal-pc-title') || {}).textContent || '',
+              items: d5 ? d5.querySelectorAll('.cal-item-line').length : 0,
+              itemsVisible: itemsEl ? getComputedStyle(itemsEl).display !== 'none' : false,
+              dayPanelText: (document.querySelector('#dayPanel') || {}).innerText || '',
+              overflow: document.documentElement.scrollWidth - window.innerWidth};
+    }""")
+    r.check("4) PC 첫 화면 = 넓은 메인 달력(달력 폭 ≥ 540px · 사이드바 오른쪽 워크스페이스) + '2026년 12월' 타이틀 · 가로 넘침 0",
+            bool(cal["cal"]) and cal["cal"]["w"] >= 540 and cal["title"] == "2026년 12월" and cal["cal"]["x"] >= side["w"] and cal["overflow"] <= 0,
+            str({"title": cal["title"], "cal": cal["cal"], "day": cal["day"]}))
+    r.check("5) 큰 달력 셀 — 12월 31일 전체 · 셀 높이 ≥ 96px · 날짜별 수입/지출 + 주요 내역 요약(12/5 표시)",
+            cal["cells"] == 31 and cal["rows"] == 5 and cal["cellH"] >= 96 and cal["cellW"] >= 60
+            and cal["items"] >= 1 and cal["itemsVisible"],
+            str({k: cal[k] for k in ("cells", "rows", "cellW", "cellH", "items", "itemsVisible")}))
+    r.check("6) 선택 날짜 상세 패널이 달력 오른쪽(우측 사이드 패널)에 나란히 배치",
+            bool(cal["day"]) and cal["day"]["x"] >= cal["cal"]["right"] + 8 and abs(cal["day"]["y"] - cal["cal"]["y"]) <= 12 and cal["day"]["w"] >= 320,
+            str({"cal": cal["cal"], "day": cal["day"]}))
+    r.check("7) PC 달력 기본 선택일(오늘) 상세가 우측 패널에 표시",
+            len(cal["dayPanelText"].strip()) > 10, cal["dayPanelText"][:80])
+
+    page.click('.cal-cell[data-date="2026-12-05"]'); page.wait_for_timeout(220)
+    d5 = page.evaluate("""() => {
+      const dp = document.querySelector('#dayPanel'); const sel = document.querySelector('.cal-cell.sel');
+      const b = dp.getBoundingClientRect(); const cb = document.querySelector('.cal-card').getBoundingClientRect();
+      return {sel: sel ? sel.dataset.date : '', txt: dp.innerText, rightOfCal: b.left >= cb.right + 8,
+              tx: dp.querySelectorAll('.tx-item').length, addBtn: !!dp.querySelector('[data-action="tx-add-date"]'),
+              editBtns: dp.querySelectorAll('.tx-item[data-action="tx-edit"]').length, overflow: document.documentElement.scrollWidth - window.innerWidth};
+    }""")
+    r.check("8) 날짜(12/5) 클릭 → 선택 하이라이트 + 우측 패널에 12월 5일 상세 내역·빠른 추가/수정 버튼 표시",
+            d5["sel"] == "2026-12-05" and "12월 5일" in d5["txt"] and "중고거래" in d5["txt"] and d5["rightOfCal"]
+            and d5["tx"] >= 1 and d5["addBtn"] and d5["editBtns"] >= 1 and d5["overflow"] <= 0,
+            str({k: d5[k] for k in ("sel", "rightOfCal", "tx", "addBtn", "editBtns")}))
+    page.locator('#dayPanel .tx-item').first.click(); page.wait_for_timeout(200)
+    r.check("9) 우측 패널 내역 탭 → 거래 수정 모달 열림(날짜 2026-12-05)",
+            page.is_visible('form[data-form="tx"]') and page.input_value('form[data-form="tx"] input[name="dateInput"]') == "2026-12-05",
+            str(page.locator('form[data-form="tx"] input[name="dateInput"]').count()))
+    page.click(".modal .modal-close"); page.wait_for_timeout(160)
+
+    page.click('#sideQuickAdd'); page.wait_for_timeout(250)
+    r.check("10) 사이드바 '+ 내역 추가' 버튼 → 신규 내역 입력 화면 열림",
+            page.locator('#txEntry').count() == 1 and page.is_visible('#txEntry'), str(page.locator('#txEntry').count()))
+    page.click('#txEntry .entry-close'); page.wait_for_timeout(180)
+
+    jumps = [
+        ("master", "categories", "분류 관리", "분류 관리"),
+        ("master", "tags", "태그 관리", "태그 속성"),
+        ("master", "assets", "자산·카드 관리", "자산"),
+        ("recurring", "", "고정 금액 관리", "고정 금액"),
+        ("sms", "", "문자 자동화/테스터", "문자"),
+        ("general", "", "기준정보·데이터 상태", "기준정보"),
+    ]
+    for tab, master, label, needle in jumps:
+        sel = f'#sidebar [data-action="side-settings"][data-tab="{tab}"]' + (f'[data-master="{master}"]' if master else '')
+        page.click(sel); page.wait_for_timeout(240)
+        info = page.evaluate("""() => { const vr = document.querySelector('#viewRoot'); return {txt: vr.innerText, active: Array.from(document.querySelectorAll('#sidebar .side-item.active')).map(e => e.textContent.split(/\\s+/).join(' ').trim()), overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+        r.check(f"11) 사이드바 설정 바로가기 '{label}' → 설정 화면 진입 · 사이드바 항목 활성 · 가로 넘침 0",
+                needle in info["txt"] and len(info["txt"]) > 30 and any(label in a for a in info["active"]) and info["overflow"] <= 0,
+                f"needle={needle in info['txt']} active={info['active']} txt={info['txt'][:40]!r}")
+    page.click('#sidebar [data-action="nav"][data-view="search"]'); page.wait_for_timeout(240)
+    r.check("12) 사이드바 '검색' → 거래 검색 화면 · 검색 항목 활성 · 넘침 0",
+            "거래 검색" in page.inner_text("#viewRoot") and page.locator('.sidebar [data-view="search"].active').count() == 1 and r.overflow(page) <= 0)
+    page.click('#sidebar [data-action="side-todo-memo"]'); page.wait_for_timeout(300)
+    r.check("13) 사이드바 'TODO·메모' → 달력 홈 이동 + 할 일·메모 패널 표시",
+            page.locator('.cal-card').count() == 1 and page.locator('#todoMemoCard').count() == 1
+            and "할 일" in page.inner_text('#todoMemoCard') and r.overflow(page) <= 0)
+    for v in ("daily", "assets", "cards", "budgets", "stats"):
+        page.click(f'.sidebar [data-action="nav"][data-view="{v}"]'); page.wait_for_timeout(220)
+        r.check(f"14) PC 화면 '{v}' — 넓은 워크스페이스 렌더링 · 가로 넘침 0",
+                len(page.inner_text("#viewRoot")) > 40 and r.overflow(page) <= 0, str(r.overflow(page)))
+    page.click('.sidebar [data-action="nav"][data-view="calendar"]'); page.wait_for_timeout(220)
+    page.click('.month-bar [data-action="month-prev"]'); page.wait_for_timeout(220)
+    r.check("15) PC 달력 월 이동(이전 달) → 달력 타이틀 갱신 · 가로 넘침 0",
+            "2026년 11월" in page.inner_text('.cal-pc-title') and r.overflow(page) <= 0, page.inner_text('.cal-pc-title'))
+    page.click('.mn-label'); page.wait_for_timeout(220)
+    r.check("16) PC 상단 연월 바·월 요약(수입·지출·합계) + 표기옵션 버튼 표시",
+            page.locator('.summary-line .sum-item').count() == 3 and page.is_visible('.opt-btn') and "12월" in page.inner_text('.mn-label'),
+            page.inner_text('.summary-line').replace("\n", " "))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -7037,6 +7298,11 @@ def main() -> int:
                 runners.append(run_cattrend(browser, name, w, h))
         if want("cattrendmock"):
             runners.append(run_cattrend_supabase_mock(browser))
+        if want("carousel"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_reports_carousel(browser, name, w, h))
+        if want("desktoppc"):
+            runners.append(run_desktop_pc(browser))
         if want("carddrill"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_carddrill(browser, name, w, h))

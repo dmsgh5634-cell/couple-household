@@ -440,13 +440,13 @@ ul{margin:0;padding:0}
 .opt-row{width:100%;text-align:left;background:#fff}
 
 /* 컴팩트 달력 */
-.cal-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:start}
+.cal-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:0;align-items:start}
 @media (min-width:1024px){ .cal-layout{grid-template-columns:minmax(0,1fr) 330px;gap:16px} }
 .cal-main{min-width:0;display:flex;flex-direction:column}
 .cal-side{display:none;flex-direction:column;gap:12px;min-width:0}
 @media (min-width:1024px){ .cal-side{display:flex} }
 .cal-card{padding:7px 7px 5px}
-.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;touch-action:pan-y}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
 .cal-dow{text-align:center;font-size:10px;font-weight:800;color:var(--muted);padding:1px 0 3px}
 .cal-dow.sun{color:var(--income)}
 .cal-dow.sat{color:var(--expense)}
@@ -845,7 +845,7 @@ ul{margin:0;padding:0}
 .ct-chart-wrap{min-width:0;margin-bottom:8px;padding:2px 2px 0;border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
 .ct-chart-scroll{min-width:0;margin-bottom:8px;padding:2px 0 0;border:1px solid var(--line);border-radius:12px;background:#fff;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch}
 .ct-chart-inner{margin:0 auto}
-.ct-chart-svg{display:block;width:100%;height:auto;max-height:260px}
+.ct-chart-svg{display:block;width:auto;height:116px;max-width:100%;max-height:116px;margin:0 auto}
 .ct-chart-svg text{font-family:var(--font)}
 .ct-chart-cur-col{fill:#eefaf6}
 .ct-chart-sel-col{fill:#d1fae5;opacity:.72}
@@ -861,13 +861,13 @@ ul{margin:0;padding:0}
 .ct-chart-col.sel .ct-chart-point{fill:#065f46}
 .ct-chart-pill{fill:#fff;stroke:#bfe0db;stroke-width:1}
 .ct-chart-col.sel .ct-chart-pill{stroke:var(--accent)}
-.ct-chart-val{font-size:9.8px;font-weight:800;fill:var(--accent-ink)}
-.ct-chart-many .ct-chart-val{font-size:9px}
-.ct-chart-xl .ct-chart-val{font-size:8.2px}
-.ct-chart-lbl{font-size:10px;fill:var(--ink-2);font-weight:700}
+.ct-chart-val{font-size:9.2px;font-weight:800;fill:var(--accent-ink)}
+.ct-chart-many .ct-chart-val{font-size:8.6px}
+.ct-chart-xl .ct-chart-val{font-size:8px}
+.ct-chart-lbl{font-size:9.5px;fill:var(--ink-2);font-weight:700}
 .ct-chart-lbl.cur{fill:var(--accent-ink);font-weight:800}
 .ct-chart-col.zero .ct-chart-lbl{fill:var(--muted)}
-.ct-chart-delta{font-size:8.2px;font-weight:800;font-variant-numeric:tabular-nums}
+.ct-chart-delta{font-size:7.6px;font-weight:800;font-variant-numeric:tabular-nums}
 .ct-chart-delta.up{fill:var(--expense)}
 .ct-chart-delta.down{fill:var(--accent-ink)}
 .ct-chart-delta.flat{fill:var(--muted)}
@@ -1015,6 +1015,105 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .stats-toolbar.compact .seg{width:auto;flex:none;min-width:0;padding:2px;border-radius:10px;gap:2px}
 .stats-toolbar.compact .seg button{flex:none;padding:4px 6px;font-size:11px;border-radius:8px;line-height:1.25;overflow:visible;text-overflow:clip}
 .stats-toolbar.compact .stats-row .seg button{white-space:nowrap}
+
+/* ============================== 2026-12-21 — 보고서 리포트 카드 가로 스와이프 캐러셀 ============================== */
+.report-carousel{position:relative;min-width:0;margin-top:2px}
+.rc-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:2px 0 6px;min-width:0}
+.rc-chips{display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none;min-width:0;flex:1 1 auto}
+.rc-chips::-webkit-scrollbar{display:none}
+.rc-chip{flex:none;max-width:150px;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:11px;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rc-chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.rc-nav{display:flex;align-items:center;gap:4px;flex:none}
+.rc-arrow{width:26px;height:26px;border-radius:8px;border:1px solid var(--line-strong);background:#fff;font-size:15px;font-weight:800;color:var(--ink-2);display:inline-flex;align-items:center;justify-content:center;line-height:1}
+.rc-arrow:hover{background:var(--surface-2)}
+.rc-arrow:disabled{opacity:.32;cursor:not-allowed}
+.rc-pos{font-size:10.5px;font-weight:800;color:var(--muted);min-width:34px;text-align:center;font-variant-numeric:tabular-nums}
+.rc-track{display:flex;flex-wrap:nowrap;align-items:flex-start;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;min-width:0;overscroll-behavior-x:contain;border-radius:12px;outline:none}
+.rc-track::-webkit-scrollbar{display:none}
+.rc-track:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
+.rc-track > .tag-report-block{flex:0 0 100%;width:100%;max-width:100%;min-width:0;align-self:flex-start;scroll-snap-align:start;scroll-snap-stop:always;margin-top:0}
+.rc-dots{display:flex;align-items:center;justify-content:center;gap:5px;margin-top:7px}
+.rc-dot{width:7px;height:7px;border-radius:50%;background:var(--line-strong);padding:0;transition:width .15s,background .15s}
+.rc-dot.active{width:18px;border-radius:999px;background:var(--accent)}
+.report-carousel.rc-single .rc-bar,.report-carousel.rc-single .rc-dots{display:none}
+@media (min-width:1024px){
+  .rc-chip{font-size:12px;padding:5px 11px;max-width:190px}
+  .rc-arrow{width:30px;height:30px;font-size:16px}
+  .rc-pos{font-size:11.5px}
+  .rc-track > .tag-report-block{padding:14px 16px}
+  .ct-chart-wrap{max-width:640px;margin-left:auto;margin-right:auto}
+  .ct-chart-wrap .ct-chart-svg{height:128px;max-height:128px}
+}
+
+/* ============================== 2026-12-21 — PC(≥1024px) 함쓰 스타일 레이아웃 ============================== */
+.cal-cell .cal-items{display:none}
+.cal-pc-head{display:none}
+@media (min-width:1024px){
+  .app-shell{grid-template-columns:252px minmax(0,1fr)}
+  .sidebar{padding:18px 12px 14px;gap:4px}
+  .side-brand{display:flex;align-items:center;gap:10px;padding:4px 8px 12px}
+  .side-brand .logo{width:38px;height:38px;border-radius:11px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;font-size:19px;flex:none}
+  .side-brand-txt{min-width:0}
+  .side-brand .name{font-weight:800;font-size:15.5px;letter-spacing:-.01em;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .side-brand .sub{font-size:11px;color:var(--muted)}
+  .side-books{gap:2px;padding-bottom:8px;margin-bottom:2px}
+  .side-books .side-item{padding:7px 10px;font-size:12.5px}
+  .side-add{width:100%;margin:6px 0 4px;padding:10px 12px;font-size:13px;border-radius:11px;box-shadow:0 6px 14px -8px rgba(15,118,110,.55)}
+  .side-group{margin-top:8px}
+  .side-title{font-size:10.5px;padding:4px 10px 3px}
+  .side-item{padding:8px 10px;font-size:12.5px;border-radius:10px}
+  .side-item .ic{width:18px;font-size:13px}
+  .side-setting-item{padding:7px 10px;font-size:12px}
+  .side-foot{margin-top:auto;padding:10px 8px 0}
+
+  /* 상단 연월 바 · 월 요약 */
+  .month-nav .mn-label{font-size:16px;padding:4px 8px}
+  .mn-btn{width:30px;height:30px;font-size:16px}
+  .period-note{font-size:12px}
+  .summary-line{padding:9px 12px 9px 16px;border-radius:14px}
+  .sum-items{gap:14px;overflow:visible;flex-wrap:wrap}
+  .sum-item{font-size:13px;gap:5px}
+  .sum-item .sum-lbl{font-size:11px}
+  .sum-item b{font-size:16.5px;letter-spacing:-.02em}
+  .sum-sep{font-size:12px}
+  .opt-btn{padding:6px 11px;font-size:11.5px;border-radius:9px}
+
+  /* 큰 메인 달력 + 우측 선택일 상세 패널 */
+  .cal-layout{grid-template-columns:minmax(0,1fr) 372px;grid-template-areas:"cal day" "side day";gap:16px;align-items:start}
+  .cal-layout > .cal-card{grid-area:cal}
+  .cal-layout > .cal-sep{display:none}
+  .cal-layout > .day-panel{grid-area:day;position:sticky;top:146px;max-height:calc(100vh - 168px);overflow-y:auto;padding:14px 14px 10px}
+  .cal-layout > .cal-side{grid-area:side;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+  .cal-layout > .cal-side > .card{margin-top:0}
+  .cal-pc-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:2px 4px 10px;flex-wrap:wrap}
+  .cal-pc-title{font-size:20px;font-weight:800;letter-spacing:-.02em}
+  .cal-pc-sub{font-size:11.5px;color:var(--muted);font-weight:600}
+  .cal-card{padding:12px 14px 14px}
+  .cal-grid{gap:6px}
+  .cal-grid.cal-with-week{grid-template-columns:repeat(7,minmax(0,1fr))}
+  .cal-grid.cal-with-week .cal-weekhead,.cal-grid.cal-with-week .cal-weekcell{display:none}
+  .cal-dow{font-size:12px;padding:4px 0 6px}
+  .cal-cell{min-height:112px;padding:8px 8px 6px;border-radius:12px;gap:1px;justify-content:flex-start}
+  .cal-cell:hover{background:var(--surface-3)}
+  .cal-cell .cal-day{font-size:13.5px;height:20px;min-width:22px;line-height:20px}
+  .cal-cell.today .cal-day{width:22px;height:22px;line-height:22px;border-radius:50%}
+  .cal-cell .cal-amt{font-size:12px;letter-spacing:-.02em;line-height:1.25}
+  .cal-cell .cal-items{display:flex;flex-direction:column;gap:1px;margin-top:4px;min-width:0;overflow:hidden}
+  .cal-item-line{display:flex;align-items:center;gap:4px;font-size:10px;line-height:1.35;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;min-width:0}
+  .cal-item-line .ci-dot{flex:none;width:4px;height:4px;border-radius:50%;background:var(--muted)}
+  .cal-item-line .ci-dot.inc{background:var(--income)}
+  .cal-item-line .ci-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .cal-item-line .ci-t.inc{color:var(--income)}
+  .cal-item-more{font-size:9.5px;color:var(--muted);font-weight:700;padding-left:1px}
+  .day-head{padding:2px 2px 8px}
+  .day-title{font-size:15px}
+  .day-count{font-size:11.5px}
+  .day-sums{font-size:12.5px}
+  .day-panel .tx-item.tx-compact{padding:9px 2px}
+  .day-panel .day-add{padding:5px 10px !important;font-size:11.5px !important}
+  .day-panel .day-empty{padding:18px 4px 20px}
+  .day-panel .day-empty-txt{font-size:12.5px}
+}
 </style>
 </head>
 <body>
