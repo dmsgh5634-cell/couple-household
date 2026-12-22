@@ -1060,6 +1060,15 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .tag-report-head .tr-order-tools{display:flex;gap:3px;flex:none}
 .tag-report-move-btn{width:28px;padding:4px 0;text-align:center}
 .tag-report-empty-note{font-size:11.5px;color:var(--muted);font-weight:600;padding:8px 2px 4px}
+/* 보고서 표시 가계부(가계부별 분리) — 그룹/리포트 스코프 배지 · 숨긴 보고서 목록 */
+.book-scope-badge{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tag-empty-card .empty{line-height:1.55}
+.tag-empty-card .empty .small{line-height:1.5}
+.hidden-report-list{display:flex;flex-direction:column;gap:6px;margin-top:4px;max-height:52vh;overflow-y:auto;min-width:0}
+.hidden-report-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);min-width:0}
+.hidden-report-row .hr-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.hidden-report-row .hr-name{font-size:12.5px;font-weight:800;overflow-wrap:anywhere}
+.hidden-report-row .btn{flex:none;white-space:nowrap}
 
 /* 8) 통계 상단 필터 컴팩트 (2~3줄) */
 .stats-top-card{padding:10px 11px}

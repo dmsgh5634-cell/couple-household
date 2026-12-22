@@ -76,6 +76,12 @@
      - 역호환 병합(raw 치환은 치환 결과 키워드로 이동·분류 연결 · merchant 치환은 같은 키워드 · 꺼 둔 규칙 유지 · 데이터 손실 0) · 새로고침 유지 · 제외 규칙 별도 섹션 CRUD
      - 문자 테스터 연쇄(치환 → 자동 분류 → 자동 이동) + 꺼진 규칙 미적용 · 모바일 390 / 데스크탑 1280 가로 넘침 0 · 운영 DB 쓰기 0회
 
+  14) 2026-12-23 개편 — 보고서 가계부별 분리(`bookscope`, 데모 390/1280 + Supabase mock):
+     - 그룹/리포트 bookId 스코프(빈 값=모든 가계부 호환 · 특정 bookId=그 가계부에서만) · 그룹 스코프는 속한 리포트에 상속, 그룹이 모든 가계부일 때 리포트 개별 스코프
+     - 생성 기본값=현재 가계부(리포트/그룹 모달의 표시 가계부 select) · 기존 리포트를 고정지출로 바꾸면 소은가게부에서 숨김 · 새로고침 후 유지
+     - 숨김 개수 버튼·숨긴 보고서 모달(삭제 아님 안내·그룹 편집 복귀) · 표시할 보고서 0개 빈 상태 카드 + 그룹 추가/숨긴 보고서 보기
+     - mock ledger_settings.extra.tagReports 안 bookId 영속(새 컬럼·SQL 변경 0) · 운영 DB 쓰기 0회 · 가로 넘침 0
+
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
   LD_LIBRARY_PATH=/workspace/.pw-libs/extracted/usr/lib/x86_64-linux-gnu:/workspace/.pw-libs/extracted/lib/x86_64-linux-gnu \
@@ -9424,6 +9430,301 @@ def run_longpress_demo(browser, name, width, height):
     return r
 
 
+def run_bookscope_demo(browser, name, width, height):
+    """보고서 가계부별 분리 — 그룹/리포트 bookId 스코프(레거시 호환 · 생성 기본값=현재 가계부 · 숨김/빈 상태 · 영속)."""
+    r = Runner(f"bookscope-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"bookscope-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(250)
+    enter_demo(page)
+
+    # 레거시(bookId 없음) 그룹/리포트 시드 — 기존 사용자 데이터 호환 확인
+    page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      s.settings = s.settings || {};
+      s.settings.extra = s.settings.extra || {};
+      s.settings.extra.tagReports = { groups: [
+        { id: 'tg_default', name: '기본 리포트', order: 1, reports: [
+          { id: 'tr_category', name: '분류별', metric: 'category', tags: [], period: 'month' },
+          { id: 'tr_mgmt', name: '관리비', metric: 'category', tags: [], period: 'month' }
+        ] },
+        { id: 'tg_keep', name: '고정지출 그룹', order: 2, reports: [
+          { id: 'tr_fixedgrp', name: '고정 그룹 리포트', metric: 'category', tags: [], period: 'month' }
+        ] }
+      ] };
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(420)
+    go_view(page, "tags", width)
+    page.wait_for_timeout(200)
+
+    def blocks():
+        return page.evaluate("""() => Array.from(document.querySelectorAll('#viewRoot .tag-group-card')).map(g => ({
+          id: g.dataset.groupId, scope: g.dataset.scopeBook || '',
+          name: (g.querySelector('.tg-name')?.textContent || '').trim(),
+          badge: (g.querySelector('.tg-name .book-scope-badge')?.textContent || '').trim(),
+          reports: Array.from(g.querySelectorAll('.tag-report-block')).map(b => ({id: b.dataset.reportId, scope: b.dataset.scopeBook || '', badges: Array.from(b.querySelectorAll('.book-scope-badge')).map(x => x.textContent.trim())}))
+        }))""")
+
+    def extra_state():
+        return page.evaluate("""() => { const ex = JSON.parse(localStorage.getItem('couple-ledger-extra-v1') || '{}'); const out = {}; (ex.tagReports?.groups || []).forEach(g => { out[g.id] = {name: g.name, bookId: g.bookId ?? null, reports: (g.reports || []).map(r => ({id: r.id, name: r.name, bookId: r.bookId ?? null}))}; }); return out; }""")
+
+    bl0 = blocks()
+    r.check("0) 레거시(bookId 없는) 그룹·리포트 — 소은가게부에 그대로 표시(모든 가계부 취급 · 스코프 배지 없음)",
+            len(bl0) == 2 and [b["id"] for b in bl0] == ["tg_default", "tg_keep"]
+            and all(b["scope"] == "" and b["badge"] == "" for b in bl0)
+            and [x["id"] for x in bl0[0]["reports"]] == ["tr_category", "tr_mgmt"]
+            and bl0[1]["reports"][0]["id"] == "tr_fixedgrp"
+            and all(x["scope"] == "" and x["badges"] == [] for b in bl0 for x in b["reports"]),
+            str(bl0)[:300])
+    r.check("0) 레거시 데이터 표시 시 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 생성 기본값: 소은가게부에서 리포트 추가 → 표시 가계부 기본 = 소은가게부
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(180)
+    sel_val = page.input_value('form[data-form="tag-report"] select[name="bookId"]')
+    sel_opts = page.eval_on_selector_all('form[data-form="tag-report"] select[name="bookId"] option', "els => els.map(e => ({v: e.value, t: e.textContent.trim()}))")
+    r.check("1) 리포트 추가 모달 — 표시 가계부 선택지(모든 가계부 + 가계부 4개) · 현재 가계부(소은가게부) 기본 선택",
+            sel_val == BOOK_SOEUN and [o["t"] for o in sel_opts] == ["모든 가계부"] + list(BOOK_NAMES), str(sel_opts))
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA소은리포트")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', value="category")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(380)
+    ex1 = extra_state()
+    qa_rep = next((x for x in ex1["tg_default"]["reports"] if x["name"] == "QA소은리포트"), None)
+    qa_id = qa_rep["id"] if qa_rep else ""
+    r.check("2) 소은가게부에서 추가한 리포트 — bookId=소은가게부로 저장 · 소은가게부에 즉시 표시 + '소은가게부 전용' 배지",
+            bool(qa_rep) and qa_rep["bookId"] == BOOK_SOEUN
+            and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 1
+            and "소은가게부 전용" in page.inner_text(f'.tag-report-block[data-report-id="{qa_id}"] .tag-report-head'),
+            str(ex1["tg_default"])[:220])
+    r.check("2) 소은가게부 리포트 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 그룹 추가 모달 기본값도 현재 가계부
+    page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(180)
+    g_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
+    g_opts = page.eval_on_selector_all('form[data-form="tag-group"] select[name="bookId"] option', "els => els.map(e => e.textContent.trim())")
+    r.check("3) 그룹 추가 모달 — 표시 가계부 선택지 · 현재 가계부(소은가게부) 기본 선택",
+            g_sel == BOOK_SOEUN and g_opts == ["모든 가계부"] + list(BOOK_NAMES), f"{g_sel} {g_opts}")
+    page.fill('form[data-form="tag-group"] input[name="name"]', "QA소은그룹")
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(350)
+    ex2 = extra_state()
+    qa_gid = next((gid for gid, g in ex2.items() if g["name"] == "QA소은그룹"), "")
+    r.check("4) 소은가게부에서 추가한 그룹 — bookId=소은가게부 · '소은가게부 전용' 배지 표시",
+            bool(qa_gid) and ex2[qa_gid]["bookId"] == BOOK_SOEUN
+            and "소은가게부 전용" in page.inner_text(f'.tag-group-card[data-group-id="{qa_gid}"] .tg-name'),
+            str(ex2.get(qa_gid))[:160])
+    page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-group-del"]').click(); page.wait_for_timeout(160)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(320)
+
+    # 기존 '관리비'(모든 가계부) → 고정지출 전용으로 변경
+    page.locator('.tag-report-block[data-report-id="tr_mgmt"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(180)
+    old_sel = page.input_value('form[data-form="tag-report"] select[name="bookId"]')
+    page.select_option('form[data-form="tag-report"] select[name="bookId"]', BOOK_FIXED)
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(380)
+    ex3 = extra_state()
+    bl1 = blocks()
+    r.check("5) '관리비' 편집 — 기존 '모든 가계부'(빈 값) 선택 상태 → 고정지출로 변경 시 소은가게부에서 숨김",
+            old_sel == "" and next(x for x in ex3["tg_default"]["reports"] if x["id"] == "tr_mgmt")["bookId"] == BOOK_FIXED
+            and page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 0
+            and [x["id"] for x in bl1[0]["reports"]] == ["tr_category", qa_id],
+            str(bl1)[:280])
+    hid_txt1 = page.inner_text('#viewRoot [data-action="tag-hidden-open"]')
+    r.check("6) 소은가게부 — 숨긴 보고서 1개(관리비) 안내 버튼 표시 · 가로 넘침 0",
+            page.locator('#viewRoot [data-action="tag-hidden-open"]').count() == 1 and "숨긴 보고서" in hid_txt1 and "1" in hid_txt1
+            and r.overflow(page) <= 0, f"{hid_txt1!r} ov={r.overflow(page)}")
+
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(280)
+    blf = blocks()
+    r.check("7) 고정지출 가계부 — '관리비' 리포트 표시('고정지출 전용' 배지) · 소은가게부 전용 QA 리포트는 숨김",
+            page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 1
+            and "고정지출 전용" in page.inner_text('.tag-report-block[data-report-id="tr_mgmt"] .tag-report-head')
+            and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 0
+            and any(b["id"] == "tg_keep" for b in blf)
+            and page.locator('#viewRoot [data-action="tag-hidden-open"]').count() == 1,
+            str(blf)[:300])
+
+    # 그룹 전체를 고정지출 전용으로 변경 (그룹 편집)
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(250)
+    page.locator('.tag-group-card[data-group-id="tg_keep"] [data-action="tag-group-edit"]').click(); page.wait_for_timeout(180)
+    ge_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
+    page.select_option('form[data-form="tag-group"] select[name="bookId"]', BOOK_FIXED)
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(380)
+    ex4 = extra_state()
+    hid_txt2 = page.inner_text('#viewRoot [data-action="tag-hidden-open"]')
+    r.check("8) 그룹 '고정지출 그룹' 편집 — 표시 가계부를 고정지출로 → 소은가게부에서 그룹·리포트 숨김(숨김 2개)",
+            ge_sel == "" and ex4["tg_keep"]["bookId"] == BOOK_FIXED
+            and page.locator('.tag-group-card[data-group-id="tg_keep"]').count() == 0
+            and "숨긴 보고서" in hid_txt2 and "2" in hid_txt2, str(ex4.get("tg_keep"))[:180])
+
+    # 새로고침 후 유지
+    page.reload(wait_until="load"); page.wait_for_timeout(450)
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(200)
+    go_view(page, "tags", width); page.wait_for_timeout(220)
+    r.check("9) 새로고침 후 소은가게부 — 관리비·고정지출 그룹 계속 숨김(영속) · QA소은리포트·분류별 유지",
+            page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 0
+            and page.locator('.tag-group-card[data-group-id="tg_keep"]').count() == 0
+            and page.locator('.tag-report-block[data-report-id="tr_category"]').count() == 1
+            and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 1,
+            str(blocks())[:260])
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(250)
+    r.check("10) 새로고침 후 고정지출 — 관리비 리포트 + 고정지출 그룹 계속 표시(영속) · 그룹 '고정지출 전용' 배지",
+            page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 1
+            and page.locator('.tag-group-card[data-group-id="tg_keep"] .tag-report-block[data-report-id="tr_fixedgrp"]').count() == 1
+            and "고정지출 전용" in page.inner_text('.tag-group-card[data-group-id="tg_keep"] .tg-name'),
+            str(blocks())[:260])
+
+    # 빈 상태: 소은가게부의 나머지 그룹도 고정지출 전용으로 → 표시할 보고서 0개
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(250)
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-group-edit"]').click(); page.wait_for_timeout(180)
+    page.select_option('form[data-form="tag-group"] select[name="bookId"]', BOOK_FIXED)
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(380)
+    empty = page.evaluate("""() => { const c = document.querySelector('#viewRoot .tag-empty-card'); return c ? {txt: c.innerText.trim(), book: c.dataset.emptyBook, btns: Array.from(c.querySelectorAll('button')).map(b => b.textContent.trim()), overflow: document.documentElement.scrollWidth - window.innerWidth} : null; }""")
+    r.check("11) 소은가게부에 표시할 보고서 0개 — 빈 상태 카드('표시할 보고서가 없어요'·숨김 안내·삭제 아님 안내·숨긴 보고서 보기/그룹 추가 버튼) · 가로 넘침 0",
+            bool(empty) and empty["book"] == BOOK_SOEUN and "표시할 보고서가 없어요" in empty["txt"]
+            and "숨겨져 있어요" in empty["txt"] and "삭제된 게 아니에요" in empty["txt"]
+            and "숨긴 보고서 보기" in empty["btns"] and "＋ 그룹 추가" in empty["btns"]
+            and (empty["overflow"] if empty else 1) <= 0,
+            str(empty)[:320])
+    r.check("11) 빈 상태에서도 기존 그룹 카드 0개 · 그룹 추가/숨긴 보고서 버튼만 표시",
+            page.locator('#viewRoot .tag-group-card').count() == 0 and page.locator('#viewRoot [data-action="tag-hidden-open"]').count() == 2,
+            str(page.locator('#viewRoot [data-action="tag-hidden-open"]').count()))
+
+    page.locator('#viewRoot .tag-empty-card [data-action="tag-hidden-open"]').click(); page.wait_for_timeout(220)
+    hid = page.evaluate("""() => { const l = document.querySelector('#tagHiddenList'); if (!l) return null; const rows = Array.from(l.querySelectorAll('.hidden-report-row')).map(x => ({name: x.querySelector('.hr-name')?.textContent.trim() || '', sub: x.querySelector('.small')?.textContent.trim() || '', btn: x.querySelector('button')?.textContent.trim() || '', group: x.dataset.group || ''})); const m = document.querySelector('#modalRoot .modal'); return {n: rows.length, rows, title: m?.querySelector('h2')?.textContent || '', overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+    r.check("12) 숨긴 보고서 보기 모달 — 숨겨진 그룹·리포트 4개 목록(고정지출 전용 안내 · 그룹 편집 버튼 · 삭제 아님 안내) · 가로 넘침 0",
+            bool(hid) and hid["n"] == 4 and "숨긴 보고서" in hid["title"]
+            and all("고정지출 전용" in x["sub"] for x in hid["rows"])
+            and any(x["btn"] == "그룹 편집" for x in hid["rows"]) and hid["overflow"] <= 0,
+            str(hid)[:360])
+
+    # 숨긴 목록에서 그룹 편집 → '모든 가계부'로 되돌리면 그룹 복귀(관리비 리포트 스코프는 유지)
+    page.locator('#tagHiddenList .hidden-report-row[data-group="tg_default"] button').first.click(); page.wait_for_timeout(200)
+    back_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
+    page.select_option('form[data-form="tag-group"] select[name="bookId"]', value="")
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(380)
+    r.check("13) 숨긴 목록 → 그룹 편집에서 '모든 가계부'로 되돌리기 — 소은가게부에 그룹·분류별·QA 리포트 복귀 · 관리비는 고정지출 전용 유지",
+            back_sel == BOOK_FIXED
+            and page.locator('.tag-group-card[data-group-id="tg_default"]').count() == 1
+            and page.locator('.tag-report-block[data-report-id="tr_category"]').count() == 1
+            and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 1
+            and page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 0
+            and r.overflow(page) <= 0,
+            str(blocks())[:280])
+
+    # 고정지출 가계부에서 새 그룹 + 리포트 생성 → 그룹은 고정지출 전용, 리포트는 그룹 설정 상속
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(250)
+    page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(180)
+    fx_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
+    page.fill('form[data-form="tag-group"] input[name="name"]', "QA고정그룹")
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(350)
+    ex5 = extra_state()
+    fx_gid = next((gid for gid, g in ex5.items() if g["name"] == "QA고정그룹"), "")
+    page.locator(f'.tag-group-card[data-group-id="{fx_gid}"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(180)
+    rep_modal = page.evaluate("""() => { const f = document.querySelector('form[data-form="tag-report"]'); const sel = f.querySelector('select[name="bookId"]'); const inp = f.querySelector('input[disabled]'); return {hasSel: !!sel, dis: inp ? inp.value : '', hint: f.innerText.includes('그룹 설정을 따라요')}; }""")
+    r.check("14) 고정지출 가계부에서 새 그룹 추가 — 표시 가계부 기본=고정지출 · 그룹 리포트 모달은 '고정지출 (그룹 설정)'으로 스코프 상속 안내",
+            fx_sel == BOOK_FIXED and bool(fx_gid) and ex5[fx_gid]["bookId"] == BOOK_FIXED
+            and "고정지출 전용" in page.inner_text(f'.tag-group-card[data-group-id="{fx_gid}"] .tg-name')
+            and (not rep_modal["hasSel"]) and rep_modal["dis"] == "고정지출 (그룹 설정)" and rep_modal["hint"],
+            f"gsel={fx_sel} modal={rep_modal}")
+    page.fill('form[data-form="tag-report"] input[name="name"]', "QA고정리포트")
+    page.select_option('form[data-form="tag-report"] select[name="metric"]', value="category")
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(380)
+    ex6 = extra_state()
+    fx_rep = next((x for x in ex6[fx_gid]["reports"] if x["name"] == "QA고정리포트"), None)
+    r.check("15) 고정지출 전용 그룹에 추가한 리포트 — 고정지출에서 표시 · 리포트 자체 bookId는 빈 값(그룹 상속)",
+            bool(fx_rep) and fx_rep["bookId"] in (None, "")
+            and page.locator(f'.tag-group-card[data-group-id="{fx_gid}"] .tag-report-block[data-report-id="{fx_rep["id"] if fx_rep else ""}"]').count() == 1,
+            str(ex6.get(fx_gid))[:200])
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(250)
+    r.check("16) 소은가게부 — 고정지출 전용 새 그룹·리포트 숨김 · 숨긴 보고서 3개 안내 · 가로 넘침 0",
+            page.locator(f'.tag-group-card[data-group-id="{fx_gid}"]').count() == 0
+            and "3" in page.inner_text('#viewRoot [data-action="tag-hidden-open"]')
+            and r.overflow(page) <= 0, page.inner_text('#viewRoot [data-action="tag-hidden-open"]'))
+    ctx.close()
+    return r
+
+
+def run_bookscope_supabase_mock(browser):
+    """보고서 가계부별 분리 — Supabase mock: ledger_settings.extra.tagReports 안 bookId 영속(새 컬럼·SQL 변경 0) · 새로고침 후 유지."""
+    r = Runner("bookscope-mock: ", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "bookscope-mock")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(550)
+    select_book(page, BOOK_SOEUN)
+    page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(260)
+
+    def db_groups():
+        return ((mock.rows["ledger_settings"][0].get("extra") or {}).get("tagReports") or {}).get("groups") or []
+
+    # 기본 분류별 리포트(tr_category)를 고정지출 전용으로
+    page.locator('.tag-report-block[data-report-id="tr_category"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(200)
+    page.select_option('form[data-form="tag-report"] select[name="bookId"]', BOOK_FIXED)
+    page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(900)
+    posts = mock.rest("ledger_settings", "POST")
+    set_row = posts[-1]["body"][0] if posts else {}
+    gr0 = next((g for g in db_groups() if g.get("id") == "tg_default"), {})
+    rp0 = next((x for x in (gr0.get("reports") or []) if x.get("id") == "tr_category"), {})
+    r.check("1) mock 리포트 편집 → ledger_settings(id=1).extra.tagReports 안 리포트 bookId=고정지출 저장 · 새 컬럼 없음(SQL 변경 0)",
+            len(posts) >= 1 and set_row.get("id") == 1 and rp0.get("bookId") == BOOK_FIXED
+            and "bookId" not in set_row and "book_scope" not in set_row,
+            str({k: set_row.get(k) for k in ("id", "household_name")}) + " " + str(rp0)[:120])
+    r.check("2) mock 소은가게부 — 분류별 탭에서 고정지출 전용 리포트 숨김 · 가로 넘침 0",
+            page.locator('.tag-report-block[data-metric="category"]').count() == 0
+            and "이 유형(분류별)의 보고서가 없어요" in page.inner_text('#viewRoot')
+            and page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0)
+
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(300)
+    r.check("3) mock 고정지출 — 분류별 리포트 표시('고정지출 전용' 배지)",
+            page.locator('.tag-report-block[data-metric="category"]').count() == 1
+            and "고정지출 전용" in page.inner_text('.tag-report-block[data-metric="category"] .tag-report-head'))
+
+    # 그룹 전체를 고정지출 전용으로 → 소은가게부 빈 상태
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(280)
+    page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-group-edit"]').click(); page.wait_for_timeout(200)
+    page.select_option('form[data-form="tag-group"] select[name="bookId"]', BOOK_FIXED)
+    page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(900)
+    gr_db = next((g for g in db_groups() if g.get("id") == "tg_default"), {})
+    empty = page.evaluate("""() => { const c = document.querySelector('#viewRoot .tag-empty-card'); return c ? {txt: c.innerText.trim(), book: c.dataset.emptyBook} : null; }""")
+    r.check("4) mock 그룹 편집 → extra.tagReports 그룹 bookId=고정지출 저장 · 소은가게부 빈 상태 카드 표시",
+            gr_db.get("bookId") == BOOK_FIXED and bool(empty) and empty["book"] == BOOK_SOEUN
+            and "표시할 보고서가 없어요" in empty["txt"] and "숨긴 보고서 보기" in empty["txt"],
+            str({k: gr_db.get(k) for k in ("id", "name", "bookId")}) + " " + str(empty)[:160])
+
+    # 새로고침(세션 복원 → ledger_settings GET) 후에도 스코프 유지
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(700)
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(220)
+    page.click('.sidebar [data-view="tags"]'); page.wait_for_timeout(260)
+    r.check("5) mock 새로고침 후 소은가게부 — tagReports bookId 유지로 빈 상태 카드·숨긴 보고서 4개 안내",
+            page.locator('.tag-empty-card').count() == 1
+            and "4" in page.inner_text('#viewRoot [data-action="tag-hidden-open"]')
+            and page.locator('.tag-group-card').count() == 0,
+            page.inner_text('#viewRoot')[:180].replace("\n", " | "))
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(260)
+    r.check("6) mock 새로고침 후 고정지출 — 그룹·리포트 표시(그룹 '고정지출 전용' 배지)",
+            page.locator('.tag-group-card[data-group-id="tg_default"]').count() == 1
+            and "고정지출 전용" in page.inner_text('.tag-group-card[data-group-id="tg_default"] .tg-name')
+            and page.locator('.tag-report-block[data-metric="category"]').count() == 1)
+    # 운영 DB로 나가는 실요청 없음(모든 REST 를 mock 이 응답) · write 대상은 ledger_settings 뿐
+    writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("7) mock 쓰기 대상은 ledger_settings.extra 뿐(다른 테이블·스키마 변경 0)",
+            len(writes) >= 2 and all(q["path"].split("/rest/v1/", 1)[1].split("?")[0] == "ledger_settings" for q in writes),
+            str(sorted(set(q["path"].split("/rest/v1/", 1)[1].split("?")[0] for q in writes))))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -9520,6 +9821,10 @@ def main() -> int:
         if want("longpress"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_longpress_demo(browser, name, w, h))
+        if want("bookscope"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_bookscope_demo(browser, name, w, h))
+            runners.append(run_bookscope_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

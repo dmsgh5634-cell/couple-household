@@ -1060,6 +1060,15 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .tag-report-head .tr-order-tools{display:flex;gap:3px;flex:none}
 .tag-report-move-btn{width:28px;padding:4px 0;text-align:center}
 .tag-report-empty-note{font-size:11.5px;color:var(--muted);font-weight:600;padding:8px 2px 4px}
+/* 보고서 표시 가계부(가계부별 분리) — 그룹/리포트 스코프 배지 · 숨긴 보고서 목록 */
+.book-scope-badge{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.tag-empty-card .empty{line-height:1.55}
+.tag-empty-card .empty .small{line-height:1.5}
+.hidden-report-list{display:flex;flex-direction:column;gap:6px;margin-top:4px;max-height:52vh;overflow-y:auto;min-width:0}
+.hidden-report-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);min-width:0}
+.hidden-report-row .hr-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.hidden-report-row .hr-name{font-size:12.5px;font-weight:800;overflow-wrap:anywhere}
+.hidden-report-row .btn{flex:none;white-space:nowrap}
 
 /* 8) 통계 상단 필터 컴팩트 (2~3줄) */
 .stats-top-card{padding:10px 11px}
@@ -1686,6 +1695,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (rp.categoryGroup != null && typeof rp.categoryGroup !== 'string') { rp.categoryGroup = String(rp.categoryGroup); changed = true; }
     if (rp.categoryId != null && typeof rp.categoryId !== 'string') { rp.categoryId = String(rp.categoryId); changed = true; }
     if (rp.categoryName != null && typeof rp.categoryName !== 'string') { rp.categoryName = String(rp.categoryName); changed = true; }
+    if (rp.bookId != null && typeof rp.bookId !== 'string') { rp.bookId = ''; changed = true; }
+    if (rp.bookId === 'all') { rp.bookId = ''; changed = true; }
     return changed;
   }
   function normalizeTagReports(cfg) {
@@ -1693,6 +1704,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var changed = false;
     cfg.groups.forEach(function (g) {
       if (!g || typeof g !== 'object') return;
+      if (g.bookId != null && typeof g.bookId !== 'string') { g.bookId = ''; changed = true; }
+      if (g.bookId === 'all') { g.bookId = ''; changed = true; }
       if (!Array.isArray(g.reports)) { g.reports = []; changed = true; }
       g.reports.forEach(function (rp) { if (normalizeTagReport(rp)) changed = true; });
     });
@@ -1711,6 +1724,58 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (!isSupabaseSession() && store) { try { localStorage.setItem(LS_STORE, JSON.stringify(store)); } catch (e) { /* ignore */ } }
     }
     return ex.tagReports;
+  }
+  // ---- 보고서 표시 가계부(bookId) 스코프 — ledger_settings.extra.tagReports 안에서만 저장(SQL 변경 없음) ----
+  //   bookId 가 없거나 ''/'all' 이면 모든 가계부에 표시, 특정 가계부 id 면 그 가계부에서만 표시한다.
+  //   그룹이 특정 가계부 전용이면 속한 리포트도 모두 그 가계부에서만 보인다(리포트 개별 bookId 무시).
+  //   그룹이 '모든 가계부'일 때 리포트에 bookId 를 지정하면 그 리포트만 해당 가계부 전용이 된다.
+  function normBookScope(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!s || s === 'all') return '';
+    if (store && store.books && !store.books.some(function (b) { return b.id === s; })) return '';
+    return s;
+  }
+  function bookScopeOf(obj) {
+    if (!obj) return '';
+    var b = obj.bookId;
+    if (!b || typeof b !== 'string' || b === 'all') return '';
+    if (store && store.books && store.books.length && !store.books.some(function (x) { return x.id === b; })) return '';
+    return b;
+  }
+  function reportVisibleInBook(g, rp, bookId) {
+    var gs = bookScopeOf(g);
+    if (gs) return gs === bookId;
+    var rs = bookScopeOf(rp);
+    return !rs || rs === bookId;
+  }
+  function groupVisibleInBook(g, bookId) {
+    var gs = bookScopeOf(g);
+    if (gs) return gs === bookId;
+    var rps = (g && g.reports) || [];
+    if (!rps.length) return true;
+    return rps.some(function (rp) { return reportVisibleInBook(g, rp, bookId); });
+  }
+  function hiddenReportEntries(groups, bookId) {
+    var out = [];
+    (groups || []).forEach(function (g) {
+      if (!g) return;
+      var gs = bookScopeOf(g);
+      if (gs && gs !== bookId) {
+        var rpsG = (g.reports || []);
+        if (!rpsG.length) out.push({ group: g, report: null, scopeBookId: gs, viaGroup: true });
+        else rpsG.forEach(function (rp) { out.push({ group: g, report: rp, scopeBookId: gs, viaGroup: true }); });
+        return;
+      }
+      (g.reports || []).forEach(function (rp) {
+        var rs = bookScopeOf(rp);
+        if (rs && rs !== bookId) out.push({ group: g, report: rp, scopeBookId: rs, viaGroup: false });
+      });
+    });
+    return out;
+  }
+  function bookScopeOptionsHtml(selected) {
+    var books = (store && store.books ? store.books : []).slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+    return optionsHtml(books.map(function (b) { return [b.id, b.name]; }), selected || '', '모든 가계부');
   }
 
   // ---- 7종 개편: 날짜별 내역 순서 · 카드 직접입력 텍스트 · 픽커 즐겨찾기 (ledger_settings.extra + localStorage) ----
@@ -5796,7 +5861,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var g = cfg.groups.filter(function (x) { return x.id === groupId; })[0];
     if (!g) return false;
     var tab = ui.tagReportTab || 'category';
-    var visible = (g.reports || []).filter(function (rp) { return tagReportTabOf(rp) === tab; });
+    var bookIdM = ui.bookId;
+    var visible = (g.reports || []).filter(function (rp) { return tagReportTabOf(rp) === tab && reportVisibleInBook(g, rp, bookIdM); });
     var vi = -1;
     for (var i = 0; i < visible.length; i++) { if (visible[i].id === reportId) { vi = i; break; } }
     var vj = vi + dir;
@@ -5813,12 +5879,17 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   function viewTags() {
     var cfg = tagReportsConfig();
-    var groups = cfg.groups.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+    var bookId = ui.bookId;
+    var sortedGroups = cfg.groups.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+    var groups = sortedGroups.filter(function (g) { return groupVisibleInBook(g, bookId); });
+    var hiddenEntries = hiddenReportEntries(sortedGroups, bookId);
     var PERIOD_LABEL = TAG_PERIOD_LABEL;
     var tab = ui.tagReportTab || 'category';
     var h = '<div class="card">' +
-      '<div class="between wrap mb8"><h3>🏷️ 보고서 <span class="muted small">' + esc(bookName(ui.bookId)) + '</span></h3>' +
-      '<div class="row"><button type="button" class="btn sm' + (ui.tagReportEdit ? ' primary' : '') + '" data-action="tag-report-edit-toggle">' + (ui.tagReportEdit ? '순서 편집 중' : '순서 편집') + '</button>' +
+      '<div class="between wrap mb8"><h3>🏷️ 보고서 <span class="muted small">' + esc(bookName(bookId)) + '</span></h3>' +
+      '<div class="row">' +
+      (hiddenEntries.length ? '<button type="button" class="btn sm" data-action="tag-hidden-open" aria-label="숨긴 보고서 보기">숨긴 보고서 <span class="badge">' + hiddenEntries.length + '</span></button>' : '') +
+      '<button type="button" class="btn sm' + (ui.tagReportEdit ? ' primary' : '') + '" data-action="tag-report-edit-toggle">' + (ui.tagReportEdit ? '순서 편집 중' : '순서 편집') + '</button>' +
       '<button type="button" class="btn sm primary" data-action="tag-group-add">＋ 그룹 추가</button></div></div>' +
       '<div class="report-tabbar"><div class="seg" role="tablist" aria-label="보고서 유형">' +
         TAG_REPORT_TABS.map(function (t) {
@@ -5826,14 +5897,27 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         }).join('') +
       '</div></div>' +
     '</div>';
-    if (!groups.length) h += '<div class="card"><div class="empty">보고서 그룹이 없어요. “＋ 그룹 추가”로 만들어 보세요.</div></div>';
+    if (!cfg.groups.length) h += '<div class="card"><div class="empty">보고서 그룹이 없어요. “＋ 그룹 추가”로 만들어 보세요.</div></div>';
+    else if (!groups.length) {
+      h += '<div class="card tag-empty-card" data-empty-book="' + esc(bookId) + '"><div class="empty">' +
+        '<span class="big">📭</span>이 가계부(' + esc(bookName(bookId)) + ')에 표시할 보고서가 없어요.' +
+        (hiddenEntries.length ? '<div class="small muted mt4">다른 가계부 전용 보고서 ' + hiddenEntries.length + '개는 숨겨져 있어요 · 삭제된 게 아니에요.</div>' : '') +
+        '<div class="row mt8" style="justify-content:center;flex-wrap:wrap;gap:6px">' +
+          (hiddenEntries.length ? '<button type="button" class="btn sm" data-action="tag-hidden-open">숨긴 보고서 보기</button>' : '') +
+          '<button type="button" class="btn sm primary" data-action="tag-group-add">＋ 그룹 추가</button>' +
+        '</div>' +
+      '</div></div>';
+    }
     groups.forEach(function (g) {
       var allReports = (g.reports || []);
-      var reports = allReports.filter(function (rp) { return tagReportTabOf(rp) === tab; });
+      var gScope = bookScopeOf(g);
+      var reports = allReports.filter(function (rp) { return tagReportTabOf(rp) === tab && reportVisibleInBook(g, rp, bookId); });
       var multi = reports.length > 1;
-      h += '<div class="card tag-group-card" data-group-id="' + esc(g.id) + '">' +
+      h += '<div class="card tag-group-card" data-group-id="' + esc(g.id) + '"' + (gScope ? ' data-scope-book="' + esc(gScope) + '"' : '') + '>' +
         '<div class="tag-group-head">' +
-          '<div class="tg-name">📁 ' + esc(g.name) + ' <span class="badge">' + reports.length + ' 리포트</span></div>' +
+          '<div class="tg-name">📁 ' + esc(g.name) + ' <span class="badge">' + reports.length + ' 리포트</span>' +
+            (gScope ? ' <span class="badge blue book-scope-badge" data-scope-book="' + esc(gScope) + '">' + esc(bookName(gScope)) + ' 전용</span>' : '') +
+          '</div>' +
           '<div class="row">' +
             '<button type="button" class="btn xs primary" data-action="tag-report-add" data-group="' + esc(g.id) + '">＋ 리포트 추가</button>' +
             '<button type="button" class="btn xs" data-action="tag-group-edit" data-id="' + esc(g.id) + '">그룹 편집</button>' +
@@ -5868,11 +5952,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           else if (rp.metric === 'category_trend') body = categoryTrendBody(list, rp, g.id);
           else body = tagTotalBody(list, rp);
           var cfLabel = rp.metric === 'category_trend' ? catTrendFilterLabel(rp) : '';
-          h += '<div class="tag-report-block" data-report-id="' + esc(rp.id) + '" data-metric="' + esc(rp.metric) + '"' + (rp.excludeCardTag ? ' data-exclude-card-tag="1"' : '') + (rp.metric === 'category_trend' && rp.categoryGroup ? ' data-category-group="' + esc(rp.categoryGroup) + '"' : '') + (rp.metric === 'category_trend' && rp.categoryId ? ' data-category-id="' + esc(rp.categoryId) + '"' : '') + '>' +
+          var rScope = gScope ? '' : bookScopeOf(rp);
+          h += '<div class="tag-report-block" data-report-id="' + esc(rp.id) + '" data-metric="' + esc(rp.metric) + '"' + (rScope ? ' data-scope-book="' + esc(rScope) + '"' : '') + (rp.excludeCardTag ? ' data-exclude-card-tag="1"' : '') + (rp.metric === 'category_trend' && rp.categoryGroup ? ' data-category-group="' + esc(rp.categoryGroup) + '"' : '') + (rp.metric === 'category_trend' && rp.categoryId ? ' data-category-id="' + esc(rp.categoryId) + '"' : '') + '>' +
             '<div class="tag-report-head">' +
               '<div class="tr-name">' + esc(rp.name || TAG_METRIC_LABEL[rp.metric] || '리포트') +
                 ' <span class="badge accent">' + esc(TAG_METRIC_LABEL[rp.metric] || rp.metric) + '</span>' +
                 ' <span class="badge">' + esc(PERIOD_LABEL[rp.period || 'month'] || rp.period) + '</span>' +
+                (rScope ? ' <span class="badge blue book-scope-badge" data-scope-book="' + esc(rScope) + '">' + esc(bookName(rScope)) + ' 전용</span>' : '') +
                 (cfLabel ? ' <span class="badge blue ct-filter-badge">' + esc(cfLabel) + '</span>' : '') +
                 ((rp.metric === 'category' || rp.metric === 'category_trend') && rp.excludeCardTag ? ' <span class="badge warn">카드 태그 제외</span>' : '') +
                 ((rp.tags || []).length ? ' <span class="muted small">#' + esc(rp.tags.join(' #')) + '</span>' : '') +
@@ -6098,11 +6184,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function openTagGroupModal(groupId) {
     var cfg = tagReportsConfig();
     var g = groupId ? cfg.groups.filter(function (x) { return x.id === groupId; })[0] : null;
+    var gSel = g ? bookScopeOf(g) : normBookScope(ui.bookId);
     openModal(
       '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
         modalHead(g ? '보고서 그룹 편집' : '보고서 그룹 추가') +
         '<form data-form="tag-group" data-id="' + (g ? esc(g.id) : '') + '">' +
-          '<div class="field"><label>그룹 이름</label><input class="input" name="name" maxlength="40" required value="' + esc(g ? g.name : '') + '" placeholder="예: 항목 · 추이 · 카드별"></div>' +
+          '<div class="stack">' +
+            '<div class="field"><label>그룹 이름</label><input class="input" name="name" maxlength="40" required value="' + esc(g ? g.name : '') + '" placeholder="예: 항목 · 추이 · 카드별"></div>' +
+            '<div class="field"><label>표시 가계부</label><select class="select" name="bookId">' + bookScopeOptionsHtml(gSel) + '</select>' +
+              '<span class="hint">이 그룹과 리포트를 고른 가계부에서만 보여요. ‘모든 가계부’면 어느 가계부에서나 보여요.</span></div>' +
+          '</div>' +
           '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
         '</form>' +
       '</div></div>'
@@ -6114,6 +6205,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var g = cfg.groups.filter(function (x) { return x.id === groupId; })[0];
     if (!g) return;
     var rp = reportId ? (g.reports || []).filter(function (x) { return x.id === reportId; })[0] : null;
+    var gScope = bookScopeOf(g);
+    var rSel = rp ? bookScopeOf(rp) : normBookScope(ui.bookId);
+    var scopeFieldHtml = gScope
+      ? '<div class="field"><label>표시 가계부</label><input class="input" value="' + esc(bookName(gScope)) + ' (그룹 설정)" disabled>' +
+          '<span class="hint">이 그룹이 ‘' + esc(bookName(gScope)) + '’ 전용이라 리포트도 그룹 설정을 따라요. 그룹 편집에서 바꿀 수 있어요.</span></div>'
+      : '<div class="field"><label>표시 가계부</label><select class="select" name="bookId">' + bookScopeOptionsHtml(rSel) + '</select>' +
+          '<span class="hint">이 리포트를 고른 가계부에서만 보여요. ‘모든 가계부’면 어느 가계부에서나 보여요.</span></div>';
     var tagOpts = allTags().map(function (tg) { return '<option value="' + esc(tg) + '"></option>'; }).join('');
     var defMetric = ui.tagReportTab === 'category' ? 'category' : (ui.tagReportTab === 'card' ? 'tag_card' : 'tag_total');
     var catFilterOpts = catTrendFilterOptions();
@@ -6135,6 +6233,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
               '<div class="field"><label>지표</label><select class="select" name="metric">' + optionsHtml([['tag_total', '항목 — 태그 합계'], ['tag_trend', '추이 — 월별 변화'], ['tag_card', '카드별 — 카드 지출'], ['category', '분류별 — 대분류·소분류 집계'], ['category_trend', '분류별 추이 — 월별 변화']], rp ? rp.metric : defMetric) + '</select></div>' +
               '<div class="field"><label>기간</label><select class="select" name="period">' + optionsHtml(TAG_PERIOD_OPTIONS, rp ? (rp.period || 'month') : 'month') + '</select></div>' +
             '</div>' +
+            scopeFieldHtml +
             '<div class="field"><label>분류 필터</label><select class="select" name="categoryFilter">' + optionsHtml(catFilterOpts, catSelVal) + '</select><span class="hint">분류별 추이에서 특정 대분류 전체 또는 소분류 하나만 골라 볼 수 있어요. 전체면 그대로 두세요.</span></div>' +
             '<div class="field"><label>태그 필터 (쉼표 구분 · 비우면 전체 태그)</label><input class="input" name="tags" list="tagReportTagList" value="' + esc(rp && rp.tags ? rp.tags.join(', ') : '') + '" placeholder="예: 카페, 배달"><datalist id="tagReportTagList">' + tagOpts + '</datalist></div>' +
             '<label class="row small bold" style="cursor:pointer"><input type="checkbox" name="excludeCardTag"' + (rp && rp.excludeCardTag ? ' checked' : '') + '> 카드 태그 제외 <span class="muted small">(분류별 집계에서 태그에 ‘카드’가 있는 내역 제외)</span></label>' +
@@ -6142,6 +6241,33 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<div class="form-error alert err mt8 hide"></div>' +
           '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
         '</form>' +
+      '</div></div>'
+    );
+  }
+
+  function openTagHiddenModal() {
+    var cfg = tagReportsConfig();
+    var sortedGroups = cfg.groups.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+    var entries = hiddenReportEntries(sortedGroups, ui.bookId);
+    var rows = entries.map(function (en) {
+      var g = en.group, rp = en.report;
+      var scopeName = bookName(en.scopeBookId);
+      var label = rp ? (g.name + ' · ' + (rp.name || TAG_METRIC_LABEL[rp.metric] || '리포트')) : g.name;
+      var sub = rp ? (TAG_METRIC_LABEL[rp.metric] || rp.metric) : '그룹 전체';
+      var targetReport = en.viaGroup ? '' : (rp ? rp.id : '');
+      return '<div class="hidden-report-row" data-group="' + esc(g.id) + '" data-report="' + esc(rp ? rp.id : '') + '" data-scope-book="' + esc(en.scopeBookId) + '">' +
+        '<div class="hr-main"><span class="hr-name">' + esc(label) + '</span>' +
+          '<span class="small muted">' + esc(scopeName) + ' 전용 · ' + esc(sub) + (en.viaGroup ? ' · 그룹 설정' : '') + '</span></div>' +
+        '<button type="button" class="btn xs" data-action="tag-hidden-edit" data-group="' + esc(g.id) + '" data-report="' + esc(targetReport) + '">' + (targetReport ? '편집' : '그룹 편집') + '</button>' +
+      '</div>';
+    }).join('');
+    openModal(
+      '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
+        modalHead('숨긴 보고서 (' + entries.length + ')') +
+        '<p class="note mb8">지금 가계부 ‘' + esc(bookName(ui.bookId)) + '’에는 보이지 않는 그룹·리포트예요. 삭제된 게 아니며, <b>편집</b>에서 표시 가계부를 바꾸면 여기에도 보여요.</p>' +
+        (entries.length ? '<div class="hidden-report-list" id="tagHiddenList">' + rows + '</div>'
+          : '<div class="empty">이 가계부에 숨겨진 보고서가 없어요.</div>') +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">닫기</button></div>' +
       '</div></div>'
     );
   }
@@ -10453,6 +10579,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       case 'tag-report-add': openTagReportModal(el.dataset.group); break;
       case 'tag-report-edit': openTagReportModal(el.dataset.group, el.dataset.id); break;
+      case 'tag-hidden-open': openTagHiddenModal(); break;
+      case 'tag-hidden-edit': {
+        var hgId = el.dataset.group || '', hrId = el.dataset.report || '';
+        if (hrId) openTagReportModal(hgId, hrId); else openTagGroupModal(hgId);
+        break;
+      }
       case 'tag-report-del': {
         var rgDel = el.dataset.group, rpDel = el.dataset.id;
         confirmDialog('보고서 삭제', '이 리포트를 삭제할까요?', '삭제', function () {
@@ -11203,16 +11335,22 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       return;
     }
     if (kind === 'tag-group') {
-      var gName = String(new FormData(form).get('name') || '').trim();
+      var gFd = new FormData(form);
+      var gName = String(gFd.get('name') || '').trim();
       if (!gName) { showFormError(form, '그룹 이름을 입력해 주세요.'); return; }
+      var gScope = normBookScope(gFd.get('bookId'));
       var gid0 = form.getAttribute('data-id');
       var cfgG = tagReportsConfig();
       if (gid0) {
         var gEdit = cfgG.groups.filter(function (x) { return x.id === gid0; })[0];
-        if (gEdit) gEdit.name = gName;
+        if (gEdit) {
+          gEdit.name = gName; gEdit.bookId = gScope;
+          // 그룹이 특정 가계부 전용이 되면 속한 리포트의 개별 스코프는 그룹 설정을 따르도록 정리
+          if (gScope) (gEdit.reports || []).forEach(function (rp) { if (rp.bookId && rp.bookId !== gScope) rp.bookId = ''; });
+        }
       } else {
         var maxOrd = cfgG.groups.reduce(function (m, x) { return Math.max(m, Number(x.order) || 0); }, 0);
-        cfgG.groups.push({ id: uid('tg'), name: gName, order: maxOrd + 1, reports: [] });
+        cfgG.groups.push({ id: uid('tg'), name: gName, order: maxOrd + 1, bookId: gScope, reports: [] });
       }
       saveSettingsExtra(); persist(); closeModal(); renderApp();
       toast(gid0 ? '그룹을 수정했습니다' : '보고서 그룹을 추가했습니다', 'ok');
@@ -11244,7 +11382,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         name: rpName, metric: String(rf.get('metric') || 'tag_total'),
         period: String(rf.get('period') || 'month'), tags: splitTags(rf.get('tags')),
         excludeCardTag: !!rf.get('excludeCardTag'),
-        categoryGroup: catGroup, categoryId: catId, categoryName: catName
+        categoryGroup: catGroup, categoryId: catId, categoryName: catName,
+        bookId: bookScopeOf(grp) ? '' : normBookScope(rf.get('bookId'))
       };
       if (rpId) {
         var rpEdit = (grp.reports || []).filter(function (x) { return x.id === rpId; })[0];
