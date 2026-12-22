@@ -7901,6 +7901,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     function protectMaskedTokens(s) {
       var saved = [];
       var out = String(s).replace(/[^\s()[\]]*\*[^\s()[\]]*/g, function (tok) {
+        // '(7*1*)'·'7**1*' 같은 마스킹 카드번호(숫자·*만)는 보관하지 않고 아래 제거 규칙에 맡긴다.
+        if (/^[\d*]+$/.test(tok)) return tok;
         if (!(tok.indexOf('**') >= 0 || (tok.indexOf('-') >= 0 && /\d/.test(tok)))) return tok;
         saved.push(tok);
         return '\u0000' + (saved.length - 1) + '\u0000';
@@ -7920,6 +7922,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       s = s.replace(/\[[^\]]*\]/g, ' ');
       s = s.replace(/\(주\)|\(유\)|㈜/g, ' ');
       s = s.replace(/\(\s*승인\s*\)|\(\s*취소\s*\)/g, ' ');
+      s = s.replace(/\(\s*\d+\s*건\s*\)/g, ' '); // '46,510원(1건) 승인' 건수 표기
+      s = s.replace(/(?:엘지|LG)\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/gi, ' '); // 롯데 제휴 카드 라인 '엘지헬로비전(7*1*)' — 가맹점이 'LG헬로비전'인 일반 결제는 남긴다
+      s = s.replace(/\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/g, ' '); // '(7*1*)' '(1234)' 괄호 마스킹 카드번호
       s = s.replace(/(?:^|\s)\d{2,4}\s*\*+\s*\d{0,4}(?=\s|$)/g, ' ');
       s = s.replace(/\*+\s*\d{2,4}(?=\s|$)/g, ' ');
       s = s.replace(/[가-힣]{1,3}\*[가-힣]{0,2}님?/g, ' ');
@@ -8133,6 +8138,19 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     // parser.ts 와 동일: '네이버페이'는 카드 헤더(문장 시작/대괄호)일 때만 강한 카드사 신호로 본다.
     var NAVER_PAY_HEADER_RE = /(?:^\s*\[?\s*(?:네이버\s*페이|N\s*pay)|\[\s*(?:네이버\s*페이|N\s*pay)\s*\])/i;
     function issuerHeaderRe(x) { return x[0] === '네이버페이' ? NAVER_PAY_HEADER_RE : x[1]; }
+    // parser.ts 와 동일: 롯데카드 제휴 카드 '엘지헬로비전' — '롯데' 없이 제휴 카드명 + 괄호 마스킹 번호만 오는 형식
+    //   이*호 엘지헬로비전(7*1*)
+    var HELLO_VISION_TOKEN_RE = /(?:엘지|LG)\s*헬로\s*비전/i;
+    var HELLO_VISION_CARD_LINE_RE = /(?:엘지|LG)\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/i;
+    var HELLO_VISION_APPROVAL_RE = /승인\s*취소|승인취소|결제\s*취소|결제취소|승인|결제|취소/;
+    var HELLO_VISION_SUB_CARD = '엘지헬로비전';
+    function detectHelloVisionBrand(text) {
+      var line = HELLO_VISION_CARD_LINE_RE.exec(text);
+      if (line) return { subCard: HELLO_VISION_SUB_CARD, strong: true, index: line.index };
+      var token = HELLO_VISION_TOKEN_RE.exec(text);
+      if (token && HELLO_VISION_APPROVAL_RE.test(text)) return { subCard: HELLO_VISION_SUB_CARD, strong: false, index: token.index };
+      return null;
+    }
     function detectCardBrand(text) {
       var best = null;
       for (var i = 0; i < CARD_ISSUERS.length; i++) {
@@ -8144,6 +8162,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var index = header ? header.index : wide.index;
         var better = !best || (strong && !best.strong) || (strong === best.strong && index < best.index);
         if (better) best = { rule: x, index: index, strong: strong };
+      }
+      var hello = detectHelloVisionBrand(text);
+      if (hello) {
+        if (best && best.rule[0] === '롯데') {
+          return { issuer: '롯데', subCard: detectSubCard(text, best.rule[2]) || hello.subCard };
+        }
+        var helloBetter = !best || (hello.strong && !best.strong) || (hello.strong === best.strong && hello.index < best.index);
+        if (helloBetter) return { issuer: '롯데', subCard: hello.subCard };
       }
       if (!best) return { issuer: null, subCard: null };
       return { issuer: best.rule[0], subCard: detectSubCard(text, best.rule[2]) };

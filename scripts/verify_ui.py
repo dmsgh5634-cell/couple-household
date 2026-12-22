@@ -1387,10 +1387,11 @@ def run_demo_viewport(browser, name, width, height):
       });
     }""")
     stats_max = max([x.get("amount", 0) for x in stats_fill if not x.get("missing")] + [1])
+    # 막대 폭은 (금액/최대금액*100).toFixed(1)% 로 그려지므로 최대금액의 0.05% 미만(예: 100원 자투리)은 0.0% → 0px 로 반올림된다.
     r.check("통계 분류 막대 — 전역 .bar-track/.bar-fill display:block + 실제 채움 폭 > 0 · 최대 금액 대비 비례",
             len(stats_fill) >= 1 and all(
                 not x.get("missing") and x["trackDisp"] == "block" and x["fillDisp"] == "block"
-                and x["trackW"] > 0 and x["fillW"] > 0 and x["fillH"] > 0 and x["fillW"] <= x["trackW"] + 0.5
+                and x["trackW"] > 0 and (x["fillW"] > 0 or x["amount"] / stats_max < 0.0005) and x["fillH"] > 0 and x["fillW"] <= x["trackW"] + 0.5
                 and abs(x["fillW"] / x["trackW"] - x["amount"] / stats_max) <= 0.01
                 for x in stats_fill), str(stats_fill[:3]))
     # 통합 목록(분류별 지출) — 2줄: 1줄 색상 점 + 아이콘 + 이름 전체 / 금액·%·N건, 2줄 100% 막대바 · 8번째 이상 실제 이름 표시
@@ -1443,7 +1444,7 @@ def run_demo_viewport(browser, name, width, height):
                 and tr["t"] >= max(mn["b"], vl["b"]) - 0.5 and rw["h"] >= 40
                 and tr["l"] >= rw["l"] - 0.5 and tr["r"] <= rw["r"] + 0.5 and tr["b"] <= rw["b"] + 0.5
                 and tr["w"] >= rw["w"] * 0.9 and tr["w"] >= rw["w"] - 20
-                and fl["w"] > 0 and fl["h"] > 0 and fl["w"] <= tr["w"] + 0.5
+                and (fl["w"] > 0 or x["amount"] / sl_max < 0.0005) and fl["h"] > 0 and fl["w"] <= tr["w"] + 0.5
                 and abs(fl["w"] / tr["w"] - x["amount"] / sl_max) <= 0.01)
     r.check("통계 분류별 지출 — 2줄 레이아웃: 1줄 왼쪽 색상 점 + 아이콘 + 이름 전체(잘림 0) / 오른쪽 금액 · % · N건 · 겹침 0",
             len(sl_rows) >= 8 and all(_stats_row1(x) for x in sl_rows),
@@ -1815,6 +1816,26 @@ def run_demo_viewport(browser, name, width, height):
         page.click('#modalRoot [data-action="confirm-ok"]'); page.wait_for_timeout(220)
     card_count_after = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).cards.length")
     r.check("문자 파서 QA — 임시 카드 3장 삭제 → 원래 카드 목록 복원", card_count_after == card_count_before, f"after={card_count_after} before={card_count_before}")
+
+    # ===== 2026-12-22: 롯데카드 제휴카드 '엘지헬로비전(7*1*)' → 롯데 / 은호롯데 =====
+    open_settings_tab(page, "sms"); page.wait_for_timeout(160)
+    page.fill('#smsTestInput', '[Web발신]\n경동도시가스\n46,510원(1건) 승인\n이*호 엘지헬로비전(7*1*)\n12/21')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
+    hv_txt = page.inner_text('#smsTestResult')
+    hv_owner = page.locator('#smsTestResult .kv', has_text='소유자 힌트').first.inner_text()
+    hv_sub = page.locator('#smsTestResult .kv', has_text='제휴/서브 카드').first.inner_text()
+    hv_merchant = page.locator('#smsTestResult .kv', has_text='가맹점').first.inner_text()
+    hv_card = page.locator('#smsTestResult .kv', has_text='매칭 카드').first.inner_text()
+    hv_date = page.locator('#smsTestResult .kv', has_text='일시').first.inner_text()
+    r.check("문자 테스터 — '엘지헬로비전(7*1*)' 롯데 승인 → 인식 성공 롯데·46,510원",
+            "인식 성공 — 롯데 엘지헬로비전" in hv_txt and "46,510원" in hv_txt and "엘지헬로비전" in hv_sub, hv_txt.replace("\n", " ")[:220])
+    r.check("문자 테스터 — '이*호' → 소유자 은호·가맹점 경동도시가스(제휴카드명·번호·건수 미섞임)",
+            "은호" in hv_owner and "소이" not in hv_owner and "경동도시가스" in hv_merchant and "엘지" not in hv_merchant and "7*1*" not in hv_merchant and "1건" not in hv_merchant,
+            hv_owner + " / " + hv_merchant)
+    r.check("문자 테스터 — '엘지헬로비전(7*1*)' → 은호롯데 매칭·날짜 12-21",
+            "은호롯데" in hv_card and "12-21" in hv_date, hv_card + " / " + hv_date)
+    page.fill('#smsTestOwner', '')
 
     # ===== 후속 보강 9: 키워드 → 가계부 자동 이동 규칙 UI (등록·수정·삭제·우선순위 ↑↓) + 문자 테스터 미리보기 =====
     open_settings_tab(page, "sms"); page.wait_for_timeout(160)

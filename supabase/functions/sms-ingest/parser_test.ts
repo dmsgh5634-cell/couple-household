@@ -396,6 +396,106 @@ export function runTests(): TestResult[] {
     }
   }
 
+  // --- 롯데카드 제휴 카드 '엘지헬로비전' (2026-12-22 이은호 님 제보: '엘지헬로비전 → 은호롯데') ---
+  {
+    const LOTTE_HV_SMS = "[Web발신]\n경동도시가스\n46,510원(1건) 승인\n이*호 엘지헬로비전(7*1*)\n12/21";
+    const RECV_1222 = new Date("2026-12-22T04:45:00Z"); // 2026-12-22 13:45 KST
+    const CARDS_LOTTE_BOTH: CardRecord[] = CARDS.concat([
+      { id: "c-soi-lotte", name: "소이롯데", issuer: "롯데", last4: "8888", is_instant_settlement: true, default_book_id: "b-soeun", is_active: true },
+    ]);
+
+    // 1) 제보된 실제 문자 전체 파싱
+    {
+      const r = processSms({ text: LOTTE_HV_SMS, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision: 실제 문자 — 발급사 롯데·제휴카드 엘지헬로비전·46,510원·소유자 은호·가맹점 경동도시가스·날짜 12/21",
+        r.status === "ok" && r.parsed?.channel === "card" && r.parsed?.issuer === "롯데" && r.parsed?.sub_card === "엘지헬로비전" &&
+          r.parsed?.amount === 46510 && r.parsed?.owner === "은호" && r.parsed?.date === "2026-12-21" && r.parsed?.time === null &&
+          r.parsed?.merchant === "경동도시가스" && r.parsed?.canceled === false && r.parsed?.card_last4 === null,
+        { status: r.status, issuer: r.parsed?.issuer, sub: r.parsed?.sub_card, amount: r.parsed?.amount, owner: r.parsed?.owner, date: r.parsed?.date, time: r.parsed?.time, merchant: r.parsed?.merchant },
+      );
+      check(
+        "lotte-hellovision: 실제 문자 → 은호롯데 카드 매칭",
+        r.card?.id === "c-lotte" && r.card?.name === "은호롯데",
+        { card: r.card?.name, conf: r.card_confidence },
+      );
+      const row = toTransactionRow(r, { ingestHash: "hash-hv", fallbackBookId: "b-fallback" });
+      check(
+        "lotte-hellovision: 즉시결제 정산판(unsettled) + 카드 기본 가계부(은호)",
+        !!row && row.card_id === "c-lotte" && row.is_instant_settlement === true && row.settlement_status === "unsettled" && row.book_id === "b-eunho",
+        row,
+      );
+      // 은호롯데·소이롯데가 함께 있어도 마스킹 이름 '이*호'(은호)로 은호롯데 우선(high)
+      const rBoth = processSms({ text: LOTTE_HV_SMS, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS_LOTTE_BOTH });
+      check(
+        "lotte-hellovision: 은호롯데·소이롯데 공존 시 소유자 '이*호'(은호) → 은호롯데(high)",
+        rBoth.card?.id === "c-lotte" && rBoth.card_confidence === "high",
+        { card: rBoth.card?.name, conf: rBoth.card_confidence },
+      );
+      // '이*이' → 소이 → 소이롯데
+      const rSoi = processSms({ text: LOTTE_HV_SMS.replace("이*호", "이*이"), receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS_LOTTE_BOTH });
+      check(
+        "lotte-hellovision: 마스킹 이름 '이*이'(소이) → 소이롯데(high)",
+        rSoi.parsed?.owner === "소이" && rSoi.card?.id === "c-soi-lotte" && rSoi.card_confidence === "high",
+        { owner: rSoi.parsed?.owner, card: rSoi.card?.name, conf: rSoi.card_confidence },
+      );
+    }
+
+    // 2) 취소 문자 변형
+    {
+      const t = "[Web발신]\n경동도시가스\n46,510원(1건) 취소\n이*호 엘지헬로비전(7*1*)\n12/21";
+      const r = processSms({ text: t, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision: 취소 변형 — canceled 상태·발급사 롯데·가맹점 경동도시가스",
+        r.status === "canceled" && r.parsed?.canceled === true && r.parsed?.issuer === "롯데" && r.parsed?.amount === 46510 &&
+          r.parsed?.merchant === "경동도시가스" && r.parsed?.owner === "은호",
+        { status: r.status, issuer: r.parsed?.issuer, merchant: r.parsed?.merchant, owner: r.parsed?.owner },
+      );
+    }
+
+    // 3) 다른 가맹점·LG 표기·시간 포함 변형
+    {
+      const t = "[Web발신]\n스타벅스 강남점\n6,300원(1건) 승인\n이*호 LG헬로비전(7*1*)\n12/20 09:15";
+      const r = processSms({ text: t, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision: 다른 가맹점 + 'LG헬로비전(7*1*)' + 시간 — 가맹점 스타벅스 강남점·롯데·은호롯데",
+        r.status === "ok" && r.parsed?.issuer === "롯데" && r.parsed?.merchant === "스타벅스 강남점" &&
+          r.parsed?.date === "2026-12-20" && r.parsed?.time === "09:15" && r.parsed?.amount === 6300 && r.card?.id === "c-lotte",
+        { issuer: r.parsed?.issuer, merchant: r.parsed?.merchant, date: r.parsed?.date, time: r.parsed?.time, amount: r.parsed?.amount, card: r.card?.name },
+      );
+      const tSpace = "[Web발신]\n이마트\n32,000원 승인\n이*호 엘지 헬로비전 (7*1*)\n12/19";
+      const rSpace = processSms({ text: tSpace, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision: 공백 변형 '엘지 헬로비전 (7*1*)' — 롯데·가맹점 이마트",
+        rSpace.status === "ok" && rSpace.parsed?.issuer === "롯데" && rSpace.parsed?.merchant === "이마트" && rSpace.card?.id === "c-lotte",
+        { issuer: rSpace.parsed?.issuer, merchant: rSpace.parsed?.merchant, card: rSpace.card?.name },
+      );
+    }
+
+    // 4) 회귀/오탐 방지: 일반 롯데카드 / 가맹점이 LG헬로비전인 타 카드 / 마스킹 번호·승인 문맥 없음
+    {
+      const rPlain = processSms({ text: "롯데카드 승인 홍길동 15,000원 일시불 12/19 14:32 스타벅스", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 회귀: '롯데카드' 일반 문자 유지 — 롯데·서브카드 없음·가맹점 스타벅스",
+        rPlain.status === "ok" && rPlain.parsed?.issuer === "롯데" && rPlain.parsed?.sub_card === null &&
+          rPlain.parsed?.merchant === "스타벅스" && rPlain.card?.id === "c-lotte",
+        { issuer: rPlain.parsed?.issuer, sub: rPlain.parsed?.sub_card, merchant: rPlain.parsed?.merchant, card: rPlain.card?.name },
+      );
+      const rShinhanHv = processSms({ text: "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 LG헬로비전", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 오탐 방지: 가맹점이 'LG헬로비전'인 신한카드 결제 — 발급사 신한·가맹점 LG헬로비전 유지",
+        rShinhanHv.status === "ok" && rShinhanHv.parsed?.issuer === "신한" && rShinhanHv.parsed?.merchant === "LG헬로비전" && rShinhanHv.parsed?.sub_card === null,
+        { issuer: rShinhanHv.parsed?.issuer, merchant: rShinhanHv.parsed?.merchant, sub: rShinhanHv.parsed?.sub_card },
+      );
+      const rNoMaskNoApproval = processSms({ text: "LG헬로비전\n33,000원\n이*호", receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 오탐 방지: 마스킹 번호·승인 문맥이 없으면 롯데카드로 보지 않음(unknown_issuer)",
+        rNoMaskNoApproval.status === "parse_failed" && rNoMaskNoApproval.reason === "unknown_issuer",
+        { status: rNoMaskNoApproval.status, reason: rNoMaskNoApproval.reason },
+      );
+    }
+  }
+
   // --- 다른 카드사의 '카드' 생략형 & 오탐 방지 ---
   {
     const omittedCases: Array<{ name: string; text: string; issuer: string; card: string | null }> = [

@@ -264,6 +264,29 @@ function issuerHeaderRe(x: CardIssuerRule): RegExp {
   return x.name === "네이버페이" ? NAVER_PAY_HEADER_RE : x.re;
 }
 
+// -----------------------------------------------------------------------------
+// 롯데카드 제휴 카드 '엘지헬로비전' — 실제 승인 문자에 '롯데' 표기 없이
+//   이*호 엘지헬로비전(7*1*)
+// 처럼 제휴 카드명 + 괄호 마스킹 번호만 오는 형식이 있다(이은호 님 2026-12-22 제보).
+//  - 카드 라인(제휴 카드명 + 괄호 마스킹 번호)이 있으면 강한 롯데카드 신호로 본다.
+//  - 마스킹 번호가 없어도 승인/결제/취소 문맥이 함께 있으면 약한 롯데카드 신호로 본다.
+//    (다른 카드사·은행 신호가 있으면 그쪽을 우선하므로, 가맹점이 'LG헬로비전'인 일반 결제와 구분된다.)
+// -----------------------------------------------------------------------------
+const HELLO_VISION_TOKEN_RE = /(?:엘지|LG)\s*헬로\s*비전/i;
+const HELLO_VISION_CARD_LINE_RE = /(?:엘지|LG)\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/i;
+const HELLO_VISION_APPROVAL_RE = /승인\s*취소|승인취소|결제\s*취소|결제취소|승인|결제|취소/;
+const HELLO_VISION_SUB_CARD = "엘지헬로비전";
+
+function detectHelloVisionBrand(text: string): { subCard: string; strong: boolean; index: number } | null {
+  const line = HELLO_VISION_CARD_LINE_RE.exec(text);
+  if (line) return { subCard: HELLO_VISION_SUB_CARD, strong: true, index: line.index };
+  const token = HELLO_VISION_TOKEN_RE.exec(text);
+  if (token && HELLO_VISION_APPROVAL_RE.test(text)) {
+    return { subCard: HELLO_VISION_SUB_CARD, strong: false, index: token.index };
+  }
+  return null;
+}
+
 /**
  * 카드사 감지 — 카드 헤더/승인 문맥(강한 신호)을 가맹점 본문의 단순 브랜드 언급보다 우선한다.
  * 예: '삼성4050승인 이*호 ... 11/26 23:32 네이버페이' → 가맹점 '네이버페이'가 아니라 카드사 '삼성'.
@@ -279,6 +302,14 @@ function detectCardBrand(text: string): { issuer: string | null; subCard: string
     const index = header ? header.index : wide.index;
     const better = !best || (strong && !best.strong) || (strong === best.strong && index < best.index);
     if (better) best = { rule: x, index, strong };
+  }
+  const hello = detectHelloVisionBrand(text);
+  if (hello) {
+    if (best && best.rule.name === "롯데") {
+      return { issuer: "롯데", subCard: detectSubCard(text, best.rule.aliases) ?? hello.subCard };
+    }
+    const better = !best || (hello.strong && !best.strong) || (hello.strong === best.strong && hello.index < best.index);
+    if (better) return { issuer: "롯데", subCard: hello.subCard };
   }
   if (!best) return { issuer: null, subCard: null };
   return { issuer: best.rule.name, subCard: detectSubCard(text, best.rule.aliases) };
@@ -415,6 +446,8 @@ const KEYWORD_WORDS = /(?:승인\s*취소|승인취소|결제\s*취소|결제취
 function protectMaskedTokens(s: string): { text: string; saved: string[] } {
   const saved: string[] = [];
   const out = s.replace(/[^\s()[\]]*\*[^\s()[\]]*/g, (tok) => {
+    // '(7*1*)'·'7**1*' 같은 마스킹 카드번호(숫자·*만)는 보관하지 않고 아래 제거 규칙에 맡긴다.
+    if (/^[\d*]+$/.test(tok)) return tok;
     if (!(tok.includes("**") || (tok.includes("-") && /\d/.test(tok)))) return tok;
     saved.push(tok);
     return `\u0000${saved.length - 1}\u0000`;
@@ -442,6 +475,9 @@ function cleanMerchantText(raw: string): string {
   s = s.replace(/\[[^\]]*\]/g, " "); // [Web발신], [삼성카드]
   s = s.replace(/\(주\)|\(유\)|㈜/g, " ");
   s = s.replace(/\(\s*승인\s*\)|\(\s*취소\s*\)/g, " ");
+  s = s.replace(/\(\s*\d+\s*건\s*\)/g, " "); // '46,510원(1건) 승인' 건수 표기
+  s = s.replace(/(?:엘지|LG)\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/gi, " "); // 롯데 제휴 카드 라인 '엘지헬로비전(7*1*)' — 가맹점이 'LG헬로비전'인 일반 결제는 남긴다
+  s = s.replace(/\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/g, " "); // '(7*1*)' '(1234)' 괄호 마스킹 카드번호
   s = s.replace(/(?:^|\s)\d{2,4}\s*\*+\s*\d{0,4}(?=\s|$)/g, " ");
   s = s.replace(/\*+\s*\d{2,4}(?=\s|$)/g, " ");
   s = s.replace(/[가-힣]{1,3}\*[가-힣]{0,2}님?/g, " "); // 홍*동 마스킹 이름
