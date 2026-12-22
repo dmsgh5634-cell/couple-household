@@ -947,6 +947,7 @@
     recStatus: 'all',
     select: { on: false, scope: 'day', ids: [] },
     dayEdit: false,
+    memoSort: 'desc',
     summaryOpts: loadSummaryOpts()
   };
   function defaultSummaryOpts() { return { income: true, expense: true, total: true }; }
@@ -969,6 +970,8 @@
   var txEditCalc = null;
   var recCalc = null;
   var txPicker = null;
+  var memoEditorState = null;   // { id, origin: 'list'|'app', initial: { title, body, pinned, bookId, tags } }
+  var memoConfirmMode = null;   // 'discard' | 'delete'
 
   function loadStore() {
     try {
@@ -2260,6 +2263,7 @@
   // 내역 수정/확인 팝업이면 목록 팝업으로 되돌아가고, 목록 팝업 자체를 닫으면 상태를 비운다.
   function userCloseModal() {
     var root = byId('modalRoot');
+    if (root && root.querySelector('#memoEditor')) { closeMemoEditor(); return; }
     if (root && root.querySelector('#catDrillModal')) { ui.catDrill = null; closeModal(); return; }
     if (root && root.querySelector('#settleDrillModal')) { ui.settleDrill = null; closeModal(); return; }
     if (ui.catDrill) { if (reopenCatDrillIfAny()) return; ui.catDrill = null; }
@@ -3204,10 +3208,7 @@
       if (a.done !== b.done) return a.done ? 1 : -1;
       return (a.dueDate || '9999') < (b.dueDate || '9999') ? -1 : 1;
     });
-    var memos = store.memos.slice().sort(function (a, b) {
-      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-      return (b.createdAt || '') < (a.createdAt || '') ? -1 : 1;
-    });
+    var memos = sortedMemos();
     var h = '<div class="card tight" id="todoMemoCard">' +
       '<div class="between mb8"><h3>✅ 할 일 <span class="muted small">(' + todos.filter(function (t) { return !t.done; }).length + ')</span></h3><button type="button" class="btn xs" data-action="quick-todo">＋ TODO</button></div>';
     if (!todos.length) h += '<div class="empty">할 일이 없어요.</div>';
@@ -3230,10 +3231,9 @@
     else {
       h += '<div class="master-list">';
       memos.slice(0, 5).forEach(function (m) {
-        h += '<div class="settings-row">' +
+        h += '<div class="settings-row memo-panel-row" role="button" tabindex="0" data-action="memo-open" data-id="' + esc(m.id) + '">' +
           '<div class="sr-main"><div class="sr-title">' + (m.pinned ? '📌 ' : '') + esc(m.title || '(제목 없음)') + '</div><div class="sr-sub">' + esc((m.body || '').slice(0, 48)) + ((m.body || '').length > 48 ? '…' : '') + '</div></div>' +
-          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="memo-edit" data-id="' + esc(m.id) + '" title="열기">✏️</button>' +
-          '<button type="button" class="icon-btn" data-action="memo-delete" data-id="' + esc(m.id) + '" title="삭제">🗑️</button></div>' +
+          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="memo-delete" data-id="' + esc(m.id) + '" title="삭제">🗑️</button></div>' +
         '</div>';
       });
       h += '</div>';
@@ -6969,27 +6969,127 @@
     openModal(h);
   }
 
-  function openMemoSheet() {
-    var memos = store.memos.slice().sort(function (a, b) {
-      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-      return (b.createdAt || '') < (a.createdAt || '') ? -1 : 1;
+  // ---- 공유 메모: 전체 화면 목록 · 보기/편집기 ----
+  function memoStamp(m) {
+    return (m && (m.updatedAt || m.createdAt)) || '';
+  }
+  function fmtMemoDate(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    function p2(n) { return n < 10 ? '0' + n : String(n); }
+    return d.getFullYear() + '년 ' + p2(d.getMonth() + 1) + '월 ' + p2(d.getDate()) + '일 ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+  }
+  function sortedMemos() {
+    var dir = ui.memoSort === 'asc' ? 1 : -1;
+    return store.memos.slice().sort(function (a, b) {
+      var ta = memoStamp(a), tb = memoStamp(b);
+      if (ta < tb) return -1 * dir;
+      if (ta > tb) return 1 * dir;
+      return String(a.id || '') < String(b.id || '') ? -1 : 1;
     });
-    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" id="memoSheet" role="dialog" aria-modal="true">' +
-      modalHead('메모') +
-      '<div class="between mb8"><span class="note">' + memos.length + '개</span>' +
-      '<button type="button" class="btn sm primary" data-action="memo-add">＋ 메모 추가</button></div>';
-    if (!memos.length) h += '<div class="empty">메모가 없어요.</div>';
-    else {
-      h += '<div class="master-list">';
+  }
+  function openMemoSheet() {
+    var memos = sortedMemos();
+    var asc = ui.memoSort === 'asc';
+    var sortLabel = asc ? '수정일 오름차순' : '수정일 내림차순';
+    var h = '<div class="modal-backdrop memo-backdrop" data-action="modal-close">' +
+      '<div class="modal memo-modal memo-list" id="memoSheet" role="dialog" aria-modal="true" aria-label="공유 메모">' +
+        '<div class="memo-head">' +
+          '<button type="button" class="modal-close memo-back-btn" data-action="modal-close" aria-label="뒤로">←</button>' +
+          '<h2 class="memo-head-title">공유 메모</h2>' +
+          '<button type="button" class="memo-sort-btn" data-action="memo-sort" aria-label="정렬 변경: ' + sortLabel + '"><span class="memo-sort-ic" aria-hidden="true">≡</span><span>' + sortLabel + '</span></button>' +
+        '</div>' +
+        '<div class="memo-list-body">';
+    if (!memos.length) {
+      h += '<div class="memo-empty"><span class="big">📝</span>아직 메모가 없어요<br><span class="muted small">아래 ‘메모 추가하기’로 첫 메모를 남겨 보세요.</span></div>';
+    } else {
       memos.forEach(function (m) {
-        h += '<div class="settings-row"><div class="sr-main"><div class="sr-title">' + (m.pinned ? '📌 ' : '') + esc(m.title || '(제목 없음)') + '</div><div class="sr-sub">' + esc((m.body || '').slice(0, 60)) + ((m.body || '').length > 60 ? '…' : '') + '</div></div>' +
-          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="memo-edit" data-id="' + esc(m.id) + '" title="열기">✏️</button>' +
-          '<button type="button" class="icon-btn" data-action="memo-delete" data-id="' + esc(m.id) + '" title="삭제">🗑️</button></div></div>';
+        h += '<button type="button" class="memo-row" data-action="memo-open" data-id="' + esc(m.id) + '">' +
+          '<span class="memo-row-main">' +
+            '<span class="memo-row-title">' + (m.pinned ? '📌 ' : '') + esc(m.title || '(제목 없음)') + '</span>' +
+            '<span class="memo-row-date">' + esc(fmtMemoDate(memoStamp(m))) + '</span>' +
+          '</span>' +
+          '<span class="memo-row-chev" aria-hidden="true">›</span>' +
+        '</button>';
       });
-      h += '</div>';
     }
-    h += '</div></div>';
+    h += '</div>' +
+      '<div class="memo-foot"><button type="button" class="btn primary memo-add-btn" data-action="memo-add">메모 추가하기</button></div>' +
+    '</div></div>';
     openModal(h);
+  }
+
+  function memoFormSnapshot(form) {
+    var f = new FormData(form);
+    return {
+      title: String(f.get('title') || '').trim(),
+      body: String(f.get('body') || ''),
+      pinned: !!f.get('pinned'),
+      bookId: String(f.get('bookId') || ''),
+      tags: splitTags(f.get('tags')).join(', ')
+    };
+  }
+  function memoIsDirty(form) {
+    if (!memoEditorState || !form) return false;
+    var cur = memoFormSnapshot(form), init = memoEditorState.initial;
+    if (cur.title !== String(init.title || '').trim()) return true;
+    if (cur.body !== String(init.body || '')) return true;
+    if (cur.pinned !== !!init.pinned) return true;
+    if (cur.bookId !== String(init.bookId || '')) return true;
+    if (cur.tags !== splitTags(init.tags).join(', ')) return true;
+    return false;
+  }
+  function showMemoConfirm(mode) {
+    var box = byId('memoConfirm');
+    if (!box) return;
+    memoConfirmMode = mode;
+    var titleEl = byId('memoConfirmTitle'), msgEl = byId('memoConfirmMsg'), yesEl = byId('memoConfirmYes');
+    if (mode === 'delete') {
+      titleEl.textContent = '메모를 삭제할까요?';
+      msgEl.textContent = '삭제한 메모는 되돌릴 수 없어요.';
+      yesEl.textContent = '삭제';
+    } else {
+      titleEl.textContent = '저장하지 않은 변경사항이 있어요';
+      msgEl.textContent = '닫으면 변경한 내용이 사라져요.';
+      yesEl.textContent = '닫기';
+    }
+    box.classList.remove('hide');
+  }
+  function hideMemoConfirm() {
+    memoConfirmMode = null;
+    var box = byId('memoConfirm');
+    if (box) box.classList.add('hide');
+  }
+  function exitMemoEditor() {
+    var origin = memoEditorState ? memoEditorState.origin : 'app';
+    memoEditorState = null;
+    memoConfirmMode = null;
+    if (origin === 'list') openMemoSheet();
+    else { closeModal(); renderApp(); }
+  }
+  function closeMemoEditor(force) {
+    var form = document.querySelector('#memoEditor form[data-form="memo"]');
+    if (!force && form && memoIsDirty(form)) { showMemoConfirm('discard'); return; }
+    exitMemoEditor();
+  }
+  function confirmMemoDialog() {
+    var mode = memoConfirmMode;
+    if (!mode) return;
+    if (mode === 'delete') {
+      var id = memoEditorState ? memoEditorState.id : '';
+      var m = id ? store.memos.filter(function (x) { return x.id === id; })[0] : null;
+      hideMemoConfirm();
+      if (m) {
+        store.memos = store.memos.filter(function (x) { return x.id !== id; });
+        persist();
+        renderApp();
+        toast('메모를 삭제했습니다', 'ok');
+      }
+      exitMemoEditor();
+      return;
+    }
+    exitMemoEditor();
   }
 
   function openTodoModal(id) {
@@ -7014,25 +7114,56 @@
     );
   }
 
-  function openMemoModal(id) {
+  function openMemoModal(id, opts) {
+    opts = opts || {};
     var m = id ? store.memos.filter(function (x) { return x.id === id; })[0] : null;
-    openModal(
-      '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' +
-        modalHead(m ? '메모 수정' : '메모 추가') +
-        '<form data-form="memo" data-id="' + (m ? esc(m.id) : '') + '">' +
-          '<div class="stack">' +
-            '<div class="field"><label>제목</label><input class="input" name="title" maxlength="120" value="' + esc(m ? m.title : '') + '" placeholder="제목 (선택)"></div>' +
-            '<div class="field"><label>내용</label><textarea class="textarea" name="body" rows="4" placeholder="메모 내용">' + esc(m ? m.body : '') + '</textarea></div>' +
-            '<div class="form-grid two">' +
-              '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), m ? m.bookId : ui.bookId, '가계부 없음') + '</select></div>' +
-              '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(m && m.tags ? m.tags.join(', ') : '') + '"></div>' +
-            '</div>' +
-            '<label class="row small bold" style="cursor:pointer"><input type="checkbox" name="pinned"' + (m && m.pinned ? ' checked' : '') + '> 상단에 고정</label>' +
+    if (id && !m) return;
+    var origin = opts.origin || (byId('memoSheet') ? 'list' : 'app');
+    var init = {
+      title: m ? (m.title || '') : '',
+      body: m ? (m.body || '') : '',
+      pinned: !!(m && m.pinned),
+      bookId: m ? (m.bookId || '') : (ui.bookId || ''),
+      tags: m && m.tags ? m.tags.join(', ') : ''
+    };
+    memoEditorState = { id: m ? m.id : '', origin: origin, initial: init };
+    memoConfirmMode = null;
+    var h = '<div class="modal-backdrop memo-backdrop" data-action="modal-close">' +
+      '<div class="modal memo-modal memo-editor" id="memoEditor" role="dialog" aria-modal="true" aria-label="' + (m ? '메모 보기 · 수정' : '새 메모') + '">' +
+        '<form data-form="memo" data-id="' + (m ? esc(m.id) : '') + '" novalidate autocomplete="off">' +
+          '<div class="memo-ed-head">' +
+            '<button type="button" class="memo-icon-btn" data-action="memo-close" aria-label="닫기">✕</button>' +
+            '<input type="text" class="memo-title-input" name="title" maxlength="120" placeholder="제목 (선택)" value="' + esc(init.title) + '" aria-label="메모 제목" autocomplete="off">' +
+            '<button type="submit" class="memo-save-btn">저장</button>' +
           '</div>' +
-          '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+          '<div class="memo-ed-meta">' +
+            '<span class="memo-ed-date" id="memoEdDate">' + (m ? '수정 ' + esc(fmtMemoDate(memoStamp(m))) : '새 메모') + '</span>' +
+            (m ? '<button type="button" class="memo-ed-del" data-action="memo-editor-del">삭제</button>' : '') +
+          '</div>' +
+          '<textarea class="memo-body-input" name="body" placeholder="메모 내용을 입력하세요" aria-label="메모 내용" spellcheck="false">' + esc(init.body) + '</textarea>' +
+          '<details class="memo-extra">' +
+            '<summary>고정 · 가계부 · 태그</summary>' +
+            '<div class="memo-extra-body">' +
+              '<label class="row small bold memo-pin" style="cursor:pointer"><input type="checkbox" name="pinned"' + (init.pinned ? ' checked' : '') + '> 상단에 고정</label>' +
+              '<div class="memo-extra-grid">' +
+                '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), init.bookId, '가계부 없음') + '</select></div>' +
+                '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(init.tags) + '"></div>' +
+              '</div>' +
+            '</div>' +
+          '</details>' +
+          '<div class="memo-confirm hide" id="memoConfirm" role="alertdialog" aria-modal="true" aria-labelledby="memoConfirmTitle">' +
+            '<div class="memo-confirm-box">' +
+              '<div class="memo-confirm-title" id="memoConfirmTitle"></div>' +
+              '<div class="memo-confirm-msg" id="memoConfirmMsg"></div>' +
+              '<div class="memo-confirm-btns">' +
+                '<button type="button" class="btn sm" data-action="memo-confirm-no">계속 편집</button>' +
+                '<button type="button" class="btn sm danger" data-action="memo-confirm-yes" id="memoConfirmYes">닫기</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
         '</form>' +
-      '</div></div>'
-    );
+      '</div></div>';
+    openModal(h);
   }
 
   // ===========================================================================
@@ -8845,6 +8976,12 @@
         break;
       }
       case 'memo-edit': openMemoModal(el.dataset.id); break;
+      case 'memo-open': openMemoModal(el.dataset.id); break;
+      case 'memo-sort': ui.memoSort = (ui.memoSort === 'asc') ? 'desc' : 'asc'; openMemoSheet(); break;
+      case 'memo-close': closeMemoEditor(); break;
+      case 'memo-editor-del': showMemoConfirm('delete'); break;
+      case 'memo-confirm-no': hideMemoConfirm(); break;
+      case 'memo-confirm-yes': confirmMemoDialog(); break;
       case 'memo-delete': {
         var memid = el.dataset.id;
         confirmDialog('메모 삭제', '이 메모를 삭제할까요?', '삭제', function () {
@@ -9819,13 +9956,24 @@
       var f2 = new FormData(form);
       var id2 = form.getAttribute('data-id');
       var existing2 = id2 ? store.memos.filter(function (x) { return x.id === id2; })[0] : null;
+      var mTitle2 = String(f2.get('title') || '').trim();
+      var mBody2 = String(f2.get('body') || '');
+      if (!mTitle2 && !mBody2.trim()) { showFormError(form, '제목이나 내용을 입력해 주세요.'); return; }
       var obj2 = {
-        title: String(f2.get('title') || '').trim(), body: String(f2.get('body') || ''), pinned: !!f2.get('pinned'),
+        title: mTitle2, body: mBody2, pinned: !!f2.get('pinned'),
         bookId: String(f2.get('bookId') || '') || null, tags: splitTags(f2.get('tags'))
       };
-      if (existing2) { Object.assign(existing2, obj2); existing2.updatedAt = new Date().toISOString(); }
-      else { obj2.id = uid('memo'); obj2.createdAt = new Date().toISOString(); obj2.updatedAt = obj2.createdAt; store.memos.push(obj2); }
-      persist(); closeModal(); renderApp(); toast(existing2 ? '메모를 수정했습니다' : '메모를 추가했습니다', 'ok');
+      var mNow2 = new Date().toISOString();
+      if (existing2) { Object.assign(existing2, obj2); existing2.updatedAt = mNow2; }
+      else { obj2.id = uid('memo'); obj2.createdAt = mNow2; obj2.updatedAt = mNow2; store.memos.push(obj2); }
+      persist();
+      var mOrigin2 = memoEditorState ? memoEditorState.origin : 'app';
+      memoEditorState = null;
+      memoConfirmMode = null;
+      renderApp();
+      if (mOrigin2 === 'list' || byId('memoSheet')) openMemoSheet();
+      else closeModal();
+      toast(existing2 ? '메모를 저장했습니다' : '메모를 추가했습니다', 'ok');
       return;
     }
     if (kind === 'asset') {
@@ -10402,7 +10550,7 @@
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
         if (byId('txPickerBackdrop')) closeTxPicker();
-        else if (byId('modalRoot').innerHTML) closeModal();
+        else if (byId('modalRoot').innerHTML) userCloseModal();
       }
       if (ev.key === 'Enter' && ev.target && ev.target.id === 'pickerDirectInput') {
         ev.preventDefault();
@@ -10410,7 +10558,7 @@
         if (applyBtn) applyBtn.click();
         return;
       }
-      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.matches && ev.target.matches('.tx-item[data-action], .pick-card[data-action], .card-perf[data-action]')) {
+      if ((ev.key === 'Enter' || ev.key === ' ') && ev.target && ev.target.matches && ev.target.matches('.tx-item[data-action], .pick-card[data-action], .card-perf[data-action], .memo-panel-row[data-action]')) {
         ev.preventDefault();
         ev.target.click();
       }

@@ -1136,22 +1136,25 @@ def run_demo_viewport(browser, name, width, height):
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
     r.check("TODO 삭제", not page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).todos.some(t => t.title === 'QA할일')"))
     page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
+    r.check("메모 버튼 → 전체 화면 공유 메모 목록", page.is_visible("#memoSheet") and "공유 메모" in page.inner_text("#memoSheet") and page.locator('#memoSheet [data-action="memo-add"]').count() == 1)
     page.click('#memoSheet [data-action="memo-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="memo"] input[name="title"]', "QA메모")
-    page.fill('form[data-form="memo"] textarea[name="body"]', "부부 공유 메모 본문")
-    page.check('form[data-form="memo"] input[name="pinned"]')
-    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(220)
+    page.fill('#memoEditor input[name="title"]', "QA메모")
+    page.fill('#memoEditor textarea[name="body"]', "부부 공유 메모 본문")
+    page.click('#memoEditor details.memo-extra summary'); page.wait_for_timeout(80)
+    page.check('#memoEditor input[name="pinned"]')
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(220)
     memo_saved = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.find(m => m.title === 'QA메모') || null")
     r.check("메모 추가 → 저장(고정 포함)", bool(memo_saved) and memo_saved.get("pinned") is True and memo_saved.get("body") == "부부 공유 메모 본문")
-    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
-    page.locator('#memoSheet .settings-row', has_text="QA메모").first.locator('[data-action="memo-edit"]').click(); page.wait_for_timeout(150)
-    page.fill('form[data-form="memo"] input[name="title"]', "QA메모2")
-    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(220)
-    r.check("메모 수정", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.some(m => m.title === 'QA메모2')"))
-    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
-    page.locator('#memoSheet .settings-row', has_text="QA메모2").first.locator('[data-action="memo-delete"]').click(); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    r.check("메모 삭제", not page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.some(m => m.title === 'QA메모2')"))
+    r.check("메모 저장 후 목록으로 복귀", page.is_visible("#memoSheet") and page.locator("#memoEditor").count() == 0)
+    page.locator('#memoSheet .memo-row', has_text="QA메모").first.click(); page.wait_for_timeout(150)
+    page.fill('#memoEditor input[name="title"]', "QA메모2")
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(220)
+    r.check("메모 행 탭 → 전체 화면 편집기 · 메모 수정", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.some(m => m.title === 'QA메모2')"))
+    page.locator('#memoSheet .memo-row', has_text="QA메모2").first.click(); page.wait_for_timeout(150)
+    page.click('#memoEditor [data-action="memo-editor-del"]'); page.wait_for_timeout(100)
+    page.click('#memoConfirm [data-action="memo-confirm-yes"]'); page.wait_for_timeout(220)
+    r.check("메모 삭제(확인 후 목록 복귀)", not page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.some(m => m.title === 'QA메모2')") and page.is_visible("#memoSheet"))
+    page.click("#memoSheet .modal-close"); page.wait_for_timeout(120)
 
     # --- TODO/메모 시트 ---
     go_view(page, "calendar", width)
@@ -2760,25 +2763,26 @@ def run_supabase_mock(browser):
     r.check("mock TODO 삭제 → DELETE ledger_todos", not any(t.get("title") == "QA메모할일2" for t in mock.rows["ledger_todos"]))
     page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
     page.click('#memoSheet [data-action="memo-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="memo"] input[name="title"]', "QA공유메모")
-    page.fill('form[data-form="memo"] textarea[name="body"]', "실DB 메모 본문")
-    page.check('form[data-form="memo"] input[name="pinned"]')
-    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(700)
+    page.fill('#memoEditor input[name="title"]', "QA공유메모")
+    page.fill('#memoEditor textarea[name="body"]', "실DB 메모 본문")
+    page.click('#memoEditor details.memo-extra summary'); page.wait_for_timeout(80)
+    page.check('#memoEditor input[name="pinned"]')
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(700)
     memo_row = [m for m in mock.rows["ledger_memos"] if m.get("title") == "QA공유메모"]
     r.check("mock 메모 추가 → ledger_memos INSERT(pinned)", len(memo_row) == 1 and memo_row[0].get("is_pinned") is True and memo_row[0].get("body") == "실DB 메모 본문")
-    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
-    page.locator('#memoSheet .settings-row', has_text="QA공유메모").first.locator('[data-action="memo-edit"]').click(); page.wait_for_timeout(150)
-    page.fill('form[data-form="memo"] textarea[name="body"]', "실DB 메모 본문 수정")
-    page.click('form[data-form="memo"] button[type="submit"]'); page.wait_for_timeout(700)
+    page.locator('#memoSheet .memo-row', has_text="QA공유메모").first.click(); page.wait_for_timeout(150)
+    page.fill('#memoEditor textarea[name="body"]', "실DB 메모 본문 수정")
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(700)
     r.check("mock 메모 수정 → ledger_memos UPDATE", any(m.get("title") == "QA공유메모" and m.get("body") == "실DB 메모 본문 수정" for m in mock.rows["ledger_memos"]))
-    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(150)
     mock.rows["ledger_memos"].append({"id": str(uuid.uuid4()), "book_id": BOOK_SOEUN, "title": "파트너메모", "body": "은호가 추가함", "is_pinned": False, "tags": [], "created_at": now_iso(), "updated_at": now_iso()})
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
     page.wait_for_timeout(800)
     r.check("mock 열린 메모 시트에 파트너 메모 실시간 반영", "파트너메모" in page.inner_text("#memoSheet") and page.locator("#memoSheet").count() == 1)
-    page.locator('#memoSheet .settings-row', has_text="QA공유메모").first.locator('[data-action="memo-delete"]').click(); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(700)
+    page.locator('#memoSheet .memo-row', has_text="QA공유메모").first.click(); page.wait_for_timeout(150)
+    page.click('#memoEditor [data-action="memo-editor-del"]'); page.wait_for_timeout(120)
+    page.click('#memoConfirm [data-action="memo-confirm-yes"]'); page.wait_for_timeout(700)
     r.check("mock 메모 삭제 → DELETE ledger_memos", not any(m.get("title") == "QA공유메모" for m in mock.rows["ledger_memos"]))
+    page.click("#memoSheet .modal-close"); page.wait_for_timeout(120)
 
     # --- 토큰 자동 갱신: 401 응답 시 refresh 1회 후 원래 요청 재시도 ---
     page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
@@ -9725,6 +9729,274 @@ def run_bookscope_supabase_mock(browser):
     return r
 
 
+def run_memo_demo(browser, name, width, height):
+    """공유 메모 전체 화면 개편 — 목록/정렬/행 탭 편집·저장·삭제·추가·이탈 확인·긴 본문 스크롤·영속(데모 390/1280)."""
+    r = Runner(f"memo-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"memo-{name}")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page)
+
+    long_body = "\n".join(f"QA 긴 메모 {i+1}번째 줄 — 줄바꿈과 함께 전체 내용이 보여야 합니다." for i in range(40))
+    page.evaluate("""(body) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const bid = s.books[0].id;
+      s.memos = [
+        { id: 'memo_qa_old', title: 'QA옛날메모', body: '첫 줄\\n둘째 줄', pinned: false, bookId: bid, tags: ['qa'], createdAt: '2026-12-01T03:00:00.000Z', updatedAt: '2026-12-07T02:48:41.000Z' },
+        { id: 'memo_qa_long', title: 'QA긴메모', body: body, pinned: true, bookId: bid, tags: [], createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-20T05:10:00.000Z' }
+      ];
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""", long_body)
+    page.reload(wait_until="load"); page.wait_for_timeout(420)
+
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(200)
+    list_info = page.evaluate("""() => {
+      const m = document.getElementById('memoSheet');
+      if (!m) return null;
+      const r = m.getBoundingClientRect();
+      const add = m.querySelector('[data-action="memo-add"]');
+      const ab = add ? add.getBoundingClientRect() : null;
+      const rows = Array.from(m.querySelectorAll('.memo-row')).map(x => ({
+        title: x.querySelector('.memo-row-title')?.textContent.trim() || '',
+        date: x.querySelector('.memo-row-date')?.textContent.trim() || '',
+        tag: x.tagName
+      }));
+      return {
+        title: m.querySelector('.memo-head-title')?.textContent.trim() || '',
+        sort: m.querySelector('[data-action="memo-sort"]')?.innerText.replace(/\\s+/g, ' ').trim() || '',
+        back: !!m.querySelector('.memo-back-btn'),
+        rows, box: { x: r.x, y: r.y, w: r.width, h: r.height },
+        add: ab ? { x: ab.x, y: ab.y, w: ab.width, h: ab.height, bottom: ab.bottom, text: add.textContent.trim() } : null,
+        vw: window.innerWidth, vh: window.innerHeight,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        safeAreaCss: Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\\n').includes('env(safe-area-inset-bottom')
+      };
+    }""")
+    full_screen_ok = (list_info and list_info["box"]["w"] >= width - 1 and list_info["box"]["h"] >= height - 1) if width < 640 else (list_info and 640 <= list_info["box"]["w"] <= 760 and list_info["box"]["h"] >= height * 0.8)
+    r.check("1) 공유 메모 목록 — 전체 화면(모바일 100dvh / 데스크탑 720px 패널) · 헤더 '공유 메모' · 뒤로가기 · 정렬 버튼 · 가로 넘침 0",
+            bool(list_info) and list_info["title"] == "공유 메모" and list_info["back"]
+            and "수정일 내림차순" in list_info["sort"] and full_screen_ok and list_info["overflow"] <= 0,
+            str(list_info)[:320] if list_info else "no list")
+    r.check("2) 목록 행 — 제목 + 수정일시(한국어 형식) · 최신 수정순 정렬",
+            [x["title"] for x in list_info["rows"]] == ["📌 QA긴메모", "QA옛날메모"]
+            and "2026년 12월 20일" in list_info["rows"][0]["date"] and ":" in list_info["rows"][0]["date"]
+            and "2026년 12월 07일" in list_info["rows"][1]["date"],
+            str(list_info["rows"])[:300])
+    r.check("3) 하단 '메모 추가하기' 풀폭 버튼 — 모달 하단 고정 · safe-area 패딩 선언 · 모달 폭에 맞춤",
+            bool(list_info["add"]) and list_info["add"]["text"] == "메모 추가하기"
+            and abs(list_info["add"]["bottom"] - (list_info["box"]["y"] + list_info["box"]["h"])) <= 24
+            and list_info["add"]["w"] >= list_info["box"]["w"] - 60
+            and list_info["safeAreaCss"], str(list_info["add"]) if list_info else "")
+
+    page.click('#memoSheet [data-action="memo-sort"]'); page.wait_for_timeout(180)
+    asc = page.evaluate("() => ({ sort: document.querySelector('#memoSheet [data-action=\"memo-sort\"]').innerText.replace(/\\s+/g,' ').trim(), first: document.querySelector('#memoSheet .memo-row .memo-row-title').textContent.trim() })")
+    page.click('#memoSheet [data-action="memo-sort"]'); page.wait_for_timeout(180)
+    desc = page.evaluate("() => ({ sort: document.querySelector('#memoSheet [data-action=\"memo-sort\"]').innerText.replace(/\\s+/g,' ').trim(), first: document.querySelector('#memoSheet .memo-row .memo-row-title').textContent.trim() })")
+    r.check("4) 정렬 토글 — 수정일 오름차순/내림차순 전환 시 행 순서 즉시 변경",
+            "오름차순" in asc["sort"] and asc["first"] == "QA옛날메모"
+            and "내림차순" in desc["sort"] and desc["first"] == "📌 QA긴메모", f"{asc} / {desc}")
+
+    page.click('#memoSheet .memo-row[data-id="memo_qa_long"]'); page.wait_for_timeout(200)
+    ed = page.evaluate("""() => {
+      const ed = document.getElementById('memoEditor');
+      if (!ed) return null;
+      const r = ed.getBoundingClientRect();
+      const ta = ed.querySelector('textarea[name="body"]');
+      const title = ed.querySelector('input[name="title"]');
+      const cs = getComputedStyle(ta);
+      return {
+        box: { x: r.x, y: r.y, w: r.width, h: r.height },
+        titleVal: title ? title.value : '', bodyLen: ta ? ta.value.length : 0,
+        lines: ta ? ta.value.split('\\n').length : 0,
+        sh: ta ? ta.scrollHeight : 0, ch: ta ? ta.clientHeight : 0,
+        ws: cs.whiteSpace, lh: parseFloat(cs.lineHeight), fs: parseFloat(cs.fontSize),
+        last: ta ? ta.value.split('\\n').slice(-1)[0] : '',
+        save: ed.querySelector('.memo-save-btn')?.textContent.trim() || '',
+        del: ed.querySelector('[data-action="memo-editor-del"]')?.textContent.trim() || '',
+        vw: window.innerWidth, vh: window.innerHeight,
+        overflow: document.documentElement.scrollWidth - window.innerWidth
+      };
+    }""")
+    ed_full_ok = (ed and ed["box"]["w"] >= width - 1 and ed["box"]["h"] >= height - 1) if width < 640 else (ed and 640 <= ed["box"]["w"] <= 760 and ed["box"]["h"] >= height * 0.8)
+    r.check("5) 메모 행 아무 곳이나 탭 → 전체 화면 보기/편집기 · 제목·본문 전체 로드",
+            bool(ed) and ed["titleVal"] == "QA긴메모" and ed["bodyLen"] == len(long_body) and ed["lines"] == 40
+            and ed["last"] == "QA 긴 메모 40번째 줄 — 줄바꿈과 함께 전체 내용이 보여야 합니다."
+            and ed["save"] == "저장" and ed["del"] == "삭제" and ed_full_ok,
+            str(ed)[:340] if ed else "no editor")
+    r.check("6) 긴 다줄 메모 — textarea white-space pre-wrap · 넉넉한 줄간격 · 스크롤 가능(내용 높이 > 보이는 높이) · 가로 넘침 0",
+            bool(ed) and ed["ws"] == "pre-wrap" and ed["lh"] >= 24 and ed["sh"] > ed["ch"]
+            and ed["ch"] >= 300 and ed["overflow"] <= 0,
+            str({k: ed[k] for k in ("ws", "lh", "sh", "ch", "overflow")}) if ed else "no editor")
+
+    page.fill('#memoEditor input[name="title"]', "QA긴메모 수정")
+    page.fill('#memoEditor textarea[name="body"]', "보정된 본문 첫 줄\n둘째 줄\n셋째 줄")
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(260)
+    after_save = page.evaluate("""() => ({
+      list: !!document.getElementById('memoSheet'),
+      ed: !!document.getElementById('memoEditor'),
+      first: document.querySelector('#memoSheet .memo-row .memo-row-title')?.textContent.trim() || '',
+      stored: (JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.find(m => m.id === 'memo_qa_long') || {})
+    })""")
+    r.check("7) 편집 후 저장 → 목록으로 복귀 · 제목·본문·수정시각 영속(최신 정렬 유지)",
+            after_save["list"] and not after_save["ed"] and after_save["first"] == "📌 QA긴메모 수정"
+            and after_save["stored"].get("body") == "보정된 본문 첫 줄\n둘째 줄\n셋째 줄"
+            and after_save["stored"].get("title") == "QA긴메모 수정",
+            str(after_save)[:260])
+    page.reload(wait_until="load"); page.wait_for_timeout(450)
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(200)
+    after_reload = page.evaluate("""() => ({ first: document.querySelector('#memoSheet .memo-row .memo-row-title')?.textContent.trim() || '', n: document.querySelectorAll('#memoSheet .memo-row').length })""")
+    r.check("8) 새로고침 후에도 수정한 메모 유지(데모 localStorage)",
+            after_reload["first"] == "📌 QA긴메모 수정" and after_reload["n"] == 2, str(after_reload))
+
+    page.click('#memoSheet [data-action="memo-add"]'); page.wait_for_timeout(200)
+    new_ed = page.evaluate("""() => { const e = document.getElementById('memoEditor'); if (!e) return null; return { title: e.querySelector('input[name="title"]').value, body: e.querySelector('textarea[name="body"]').value, del: !!e.querySelector('[data-action="memo-editor-del"]') }; }""")
+    r.check("9) '메모 추가하기' → 빈 전체 화면 편집기(삭제 버튼 없음)", bool(new_ed) and new_ed["title"] == "" and new_ed["body"] == "" and not new_ed["del"], str(new_ed))
+    page.fill('#memoEditor input[name="title"]', "QA새메모")
+    page.fill('#memoEditor textarea[name="body"]', "새 메모 본문")
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(260)
+    added = page.evaluate("() => ({ first: document.querySelector('#memoSheet .memo-row .memo-row-title')?.textContent.trim() || '', stored: !!JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.find(m => m.title === 'QA새메모') })")
+    r.check("10) 새 메모 저장 → 목록 최상단에 표시 · localStorage 저장", added["first"] == "QA새메모" and added["stored"], str(added))
+
+    page.locator('#memoSheet .memo-row', has_text="QA새메모").first.click(); page.wait_for_timeout(150)
+    page.click('#memoEditor [data-action="memo-editor-del"]'); page.wait_for_timeout(120)
+    del_confirm = page.evaluate("() => ({ vis: !document.getElementById('memoConfirm').classList.contains('hide'), title: document.getElementById('memoConfirmTitle').textContent, yes: document.getElementById('memoConfirmYes').textContent })")
+    page.click('#memoConfirm [data-action="memo-confirm-no"]'); page.wait_for_timeout(100)
+    still_ed = page.evaluate("() => ({ ed: !!document.getElementById('memoEditor'), confirmHidden: document.getElementById('memoConfirm').classList.contains('hide') })")
+    page.click('#memoEditor [data-action="memo-editor-del"]'); page.wait_for_timeout(120)
+    page.click('#memoConfirm [data-action="memo-confirm-yes"]'); page.wait_for_timeout(260)
+    deleted = page.evaluate("() => ({ list: !!document.getElementById('memoSheet'), has: !!JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.find(m => m.title === 'QA새메모'), n: document.querySelectorAll('#memoSheet .memo-row').length })")
+    r.check("11) 메모 삭제 — 확인 팝업(취소 시 편집기 유지) · 확인 시 목록 복귀 + localStorage/DOM 제거",
+            del_confirm["vis"] and "삭제" in del_confirm["title"] and del_confirm["yes"] == "삭제"
+            and still_ed["ed"] and still_ed["confirmHidden"]
+            and deleted["list"] and not deleted["has"] and deleted["n"] == 2,
+            f"{del_confirm} / {still_ed} / {deleted}")
+
+    page.click('#memoSheet .memo-row[data-id="memo_qa_old"]'); page.wait_for_timeout(150)
+    page.fill('#memoEditor textarea[name="body"]', "저장하지 않은 임시 수정")
+    page.click('#memoEditor [data-action="memo-close"]'); page.wait_for_timeout(120)
+    dirty = page.evaluate("() => ({ vis: !document.getElementById('memoConfirm').classList.contains('hide'), title: document.getElementById('memoConfirmTitle').textContent, yes: document.getElementById('memoConfirmYes').textContent })")
+    page.click('#memoConfirm [data-action="memo-confirm-no"]'); page.wait_for_timeout(100)
+    stay = page.evaluate("() => ({ ed: !!document.getElementById('memoEditor'), val: document.querySelector('#memoEditor textarea[name=body]')?.value || '' })")
+    page.click('#memoEditor [data-action="memo-close"]'); page.wait_for_timeout(120)
+    page.click('#memoConfirm [data-action="memo-confirm-yes"]'); page.wait_for_timeout(220)
+    discarded = page.evaluate("() => ({ list: !!document.getElementById('memoSheet'), stored: (JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).memos.find(m => m.id === 'memo_qa_old') || {}).body || '' })")
+    r.check("12) 저장하지 않고 닫기 → 확인 팝업(계속 편집 시 입력 유지) · 닫기 시 변경 폐기 후 목록 복귀",
+            dirty["vis"] and "저장하지 않은" in dirty["title"]
+            and stay["ed"] and stay["val"] == "저장하지 않은 임시 수정"
+            and discarded["list"] and discarded["stored"] == "첫 줄\n둘째 줄",
+            f"{dirty} / {stay} / {discarded}")
+
+    page.click('#memoSheet .modal-close'); page.wait_for_timeout(200)
+    closed = page.evaluate("""() => ({
+      modalEmpty: document.getElementById('modalRoot').innerHTML.trim() === '',
+      scroll: document.documentElement.style.overflow,
+      cal: !!document.querySelector('#viewRoot .cal-card'),
+      overflow: document.documentElement.scrollWidth - window.innerWidth
+    })""")
+    r.check("13) 목록 뒤로가기 → 모달 닫힘 · 스크롤 복원 · 달력 화면 정상 · 가로 넘침 0",
+            closed["modalEmpty"] and closed["scroll"] == "" and closed["cal"] and closed["overflow"] <= 0, str(closed))
+
+    if width >= 1024:
+        page.locator("#todoMemoCard .memo-panel-row").first.click(); page.wait_for_timeout(200)
+        panel_ed = page.evaluate("() => ({ ed: !!document.getElementById('memoEditor'), title: document.querySelector('#memoEditor input[name=\"title\"]')?.value || '' })")
+        page.click('#memoEditor [data-action="memo-close"]'); page.wait_for_timeout(200)
+        panel_closed = page.evaluate("() => document.getElementById('modalRoot').innerHTML.trim() === ''")
+        r.check("14) 데스크탑 달력 TODO·메모 카드 — 메모 행 탭 → 전체 화면 편집기 · 닫으면 달력 복귀",
+                panel_ed["ed"] and panel_ed["title"] in ("QA긴메모 수정", "QA옛날메모") and panel_closed, f"{panel_ed} / {panel_closed}")
+
+    page.click('.subtab-tools [data-action="quick-todo"]'); page.wait_for_timeout(150)
+    todo_ok = page.is_visible("#todoSheet") and page.locator('#todoSheet [data-action="todo-add"]').count() == 1
+    page.click("#todoSheet [data-action='todo-add']"); page.wait_for_timeout(150)
+    todo_form = page.is_visible('form[data-form="todo"]')
+    page.click('.modal .modal-close'); page.wait_for_timeout(100)
+    r.check("15) TODO 시트 · 추가 폼 정상 동작(메모 개편으로 영향 없음)",
+            todo_ok and todo_form and page.evaluate("() => document.getElementById('modalRoot').innerHTML.trim() === ''"), f"{todo_ok} {todo_form}")
+
+    ctx.close()
+    return r
+
+
+def run_memo_supabase_mock(browser):
+    """공유 메모 전체 화면 개편 — Supabase mock: ledger_memos INSERT/UPDATE/DELETE · 새로고침 영속 · 열린 목록 실시간 갱신 · 스키마/운영 DB 변경 0."""
+    r = Runner("memo-mock: ", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "memo-mock")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(550)
+    select_book(page, BOOK_SOEUN)
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(250)
+
+    db_memo = [m for m in mock.rows["ledger_memos"] if m.get("title") == "DB 메모"]
+    list_txt = page.inner_text("#memoSheet")
+    r.check("1) mock 로그인 → 공유 메모 목록에 DB 메모 표시 · 수정일시 한국어 형식 · 전체 화면",
+            len(db_memo) == 1 and "DB 메모" in list_txt and "년" in list_txt and "월" in list_txt
+            and page.evaluate("() => { const r=document.getElementById('memoSheet').getBoundingClientRect(); return r.width>=640 && r.width<=760 && r.top>=0 && r.bottom<=window.innerHeight+1 && Math.abs(r.left+r.width/2-window.innerWidth/2)<=2 && r.height>=window.innerHeight*0.8; }"),
+            list_txt[:160].replace("\n", " | "))
+
+    page.click('#memoSheet [data-action="memo-add"]'); page.wait_for_timeout(200)
+    page.fill('#memoEditor input[name="title"]', "QA실DB메모")
+    page.fill('#memoEditor textarea[name="body"]', "실DB 메모 본문\n두 번째 줄")
+    page.click('#memoEditor details.memo-extra summary'); page.wait_for_timeout(80)
+    page.check('#memoEditor input[name="pinned"]')
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(800)
+    ins = [m for m in mock.rows["ledger_memos"] if m.get("title") == "QA실DB메모"]
+    r.check("2) 새 메모 저장 → ledger_memos INSERT(제목·본문·is_pinned·book_id) · 목록 복귀",
+            len(ins) == 1 and ins[0].get("body") == "실DB 메모 본문\n두 번째 줄" and ins[0].get("is_pinned") is True
+            and page.is_visible("#memoSheet") and page.locator("#memoEditor").count() == 0,
+            str(ins[0].get("body") if ins else None))
+
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(700)
+    select_book(page, BOOK_SOEUN)
+    page.click('.subtab-tools [data-action="quick-memo"]'); page.wait_for_timeout(250)
+    r.check("3) 새로고침 후 DB에서 다시 불러와도 추가한 메모 유지",
+            "QA실DB메모" in page.inner_text("#memoSheet") and "DB 메모" in page.inner_text("#memoSheet"))
+
+    page.locator('#memoSheet .memo-row', has_text="QA실DB메모").first.click(); page.wait_for_timeout(180)
+    ed_info = page.evaluate("() => ({ title: document.querySelector('#memoEditor input[name=\"title\"]').value, body: document.querySelector('#memoEditor textarea[name=\"body\"]').value })")
+    page.fill('#memoEditor textarea[name="body"]', "실DB 메모 본문 수정됨")
+    page.click('#memoEditor .memo-save-btn'); page.wait_for_timeout(800)
+    upd = [m for m in mock.rows["ledger_memos"] if m.get("title") == "QA실DB메모"]
+    r.check("4) 목록 행 탭 → 전체 내용 로드 · 편집 저장 → ledger_memos UPDATE",
+            ed_info["body"] == "실DB 메모 본문\n두 번째 줄" and len(upd) == 1 and upd[0].get("body") == "실DB 메모 본문 수정됨",
+            f"{ed_info} / {upd[0].get('body') if upd else None}")
+
+    mock.rows["ledger_memos"].append({"id": str(uuid.uuid4()), "book_id": BOOK_SOEUN, "title": "파트너메모QA", "body": "배우자가 추가함", "is_pinned": False, "tags": [], "created_at": now_iso(), "updated_at": now_iso()})
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(800)
+    r.check("5) 열린 공유 메모 목록에 배우자 새 메모 실시간 반영",
+            "파트너메모QA" in page.inner_text("#memoSheet") and page.locator("#memoSheet").count() == 1)
+
+    page.locator('#memoSheet .memo-row', has_text="QA실DB메모").first.click(); page.wait_for_timeout(180)
+    page.click('#memoEditor [data-action="memo-editor-del"]'); page.wait_for_timeout(120)
+    page.click('#memoConfirm [data-action="memo-confirm-yes"]'); page.wait_for_timeout(800)
+    r.check("6) 메모 삭제 → ledger_memos DELETE · 목록 복귀",
+            not any(m.get("title") == "QA실DB메모" for m in mock.rows["ledger_memos"]) and page.is_visible("#memoSheet"))
+
+    writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    tables = sorted(set(q["path"].split("/rest/v1/", 1)[1].split("?")[0] for q in writes))
+    memo_writes = [q for q in writes if q["path"].split("/rest/v1/", 1)[1].split("?")[0] == "ledger_memos"]
+    memo_methods = sorted(set(q["method"] for q in memo_writes))
+    settings_writes = [q for q in writes if q["path"].split("/rest/v1/", 1)[1].split("?")[0] != "ledger_memos"]
+    r.check("7) Supabase 메모 쓰기는 기존 ledger_memos 만(추가 INSERT·수정 upsert·삭제 DELETE, 새 테이블/컬럼·SQL 마이그레이션 0) · 실제 DB 요청 0(전부 mock)",
+            len(memo_writes) >= 3 and memo_methods == ["DELETE", "POST"]
+            and set(tables) <= {"ledger_memos", "ledger_settings"}
+            and not any("memo" in str(q["body"]).lower() for q in settings_writes),
+            f"writes={len(writes)} tables={tables} memo_methods={memo_methods}")
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -9825,6 +10097,10 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_bookscope_demo(browser, name, w, h))
             runners.append(run_bookscope_supabase_mock(browser))
+        if want("memo"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_memo_demo(browser, name, w, h))
+            runners.append(run_memo_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]
