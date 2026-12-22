@@ -58,6 +58,12 @@
      ledger_settings.extra.notifReadState 동기화(로컬 폴백) · Realtime 상대방 INSERT → 배지 증가 + 토스트(본인 INSERT 제외) ·
      문자 자동 수신(created_by 없음 · 카드 소유자 추론) 포함 · 빈 상태 문구 · 운영 DB 쓰기 0회(전부 mock)
 
+  11) 👆 내역 길게 눌러 선택(`longpress`, 데모 390/1280):
+     거래 행 450ms 길게 누르기(마우스 · 모바일 터치 touchStart) → '선택 중' 모드 즉시 진입 + 누른 거래 1건 체크 ·
+     손 떼며 생기는 click 1회 무시(수정 팝업 미오픈) · 복사/복제/이동 바 버튼 즉시 활성 ·
+     짧은 탭(<200ms)은 기존대로 수정 팝업만 오픈 · 누른 채 12px 초과 드래그 시 타이머 취소 ·
+     이미 '선택 중'일 때 탭 토글 유지 · 달력 날짜 패널(day) + 일일 탭(daily) · user-select:none·-webkit-touch-callout:none·contextmenu 차단 · 운영 DB 쓰기 0회
+
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
   LD_LIBRARY_PATH=/workspace/.pw-libs/extracted/usr/lib/x86_64-linux-gnu:/workspace/.pw-libs/extracted/lib/x86_64-linux-gnu \
@@ -8970,6 +8976,231 @@ def run_bulkops_supabase_mock(browser):
     return r
 
 
+# =============================================================================
+# 👆 내역 길게 누르기 → '선택 중' 진입·즉시 체크 (2026-12-22 · 피클팀 방 요청 id 106)
+# =============================================================================
+def run_longpress_demo(browser, name, width, height):
+    """거래 내역 길게 누르기(450ms) → '선택 중' 모드 + 누른 거래 1건 체크 (데모 390/1280).
+    짧은 탭 수정 팝업 유지 · click 1회 무시 · 드래그(>12px) 취소 · 달력/일일 모두 · 터치(CDP) · 운영 DB 쓰기 0회."""
+    r = Runner(f"longpress-{name}: ")
+    mobile = width < 1024
+    kw = dict(viewport={"width": width, "height": height}, has_touch=True, is_mobile=mobile,
+              device_scale_factor=2 if mobile else 1)
+    if mobile:
+        kw["user_agent"] = IOS_UA
+    ctx = browser.new_context(**kw)
+    page = ctx.new_page()
+    r.attach(page, f"longpress-{name}")
+    supa_reqs = []
+    page.on("request", lambda req: supa_reqs.append((req.method, req.url)) if req.url.startswith(SUPA_URL) else None)
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    enter_demo(page)
+
+    ym = page.evaluate("() => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1); }")
+    D = ym + "-04"
+    go_view(page, "calendar", width)
+    page.click(f'.cal-cell[data-date="{D}"]')
+    page.wait_for_timeout(220)
+
+    # 월초(1~3일)에 데모 시드가 그 날짜를 아직 안 채우면 UI로 2건을 채워 넣는다(데모 localStorage만 변경).
+    def add_row(merchant):
+        page.click('#dayPanel [data-action="tx-add-date"]'); page.wait_for_timeout(220)
+        page.fill('#txEntryForm input[name="merchant"]', merchant)
+        pick_tx_option(page, '#txEntryForm', 'category', '식비', '외식')
+        pick_tx_option(page, '#txEntryForm', 'card', '소이', '소이신한')
+        page.click("#txEntryForm .entry-amount-display"); page.wait_for_timeout(100)
+        calc_keys(page, ["1", "2", "3", "4", "5"])
+        page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+        page.click("#entrySaveBtn"); page.wait_for_timeout(320)
+
+    rows = page.locator('#dayPanel .tx-item[data-action="tx-edit"]')
+    for i in range(max(0, 2 - rows.count())):
+        add_row(f"QA길게누르기{i + 1}")
+    rows = page.locator('#dayPanel .tx-item[data-action="tx-edit"]')
+    r.check("달력 날짜 패널 — 길게 누르기 대상 거래 2건 이상 준비", rows.count() >= 2, f"rows={rows.count()}")
+
+    def center(loc):
+        loc.scroll_into_view_if_needed()
+        page.wait_for_timeout(90)
+        b = loc.bounding_box()
+        return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+
+    def sel_state(scope_sel):
+        return page.evaluate("""(scopeSel) => {
+          const bar = document.querySelector('#selectBar');
+          const selRows = Array.from(document.querySelectorAll(scopeSel + ' .tx-item.sel'));
+          const btn = document.querySelector(scopeSel === '#dayPanel' ? '#dayPanel [data-action="select-mode"]' : '#viewRoot .daily-head-card [data-action="select-mode"]');
+          const grid = bar ? Array.from(bar.querySelectorAll('.sb-grid .btn')).map(b => ({ action: b.dataset.action || '', text: b.textContent.trim(), disabled: b.disabled })) : [];
+          return {
+            bar: !!bar,
+            count: (bar ? (bar.querySelector('.sb-count') || {}).textContent || '' : '').trim(),
+            selIds: selRows.map(e => e.getAttribute('data-id') || e.getAttribute('data-txn-id') || ''),
+            pressed: selRows.map(e => e.getAttribute('aria-pressed')),
+            selectable: selRows.map(e => e.classList.contains('tx-selectable')),
+            modeBtn: btn ? btn.textContent.trim() : '',
+            grid,
+            modal: document.querySelectorAll('#txEditModal').length,
+            modalHead: (document.querySelector('#txEditModal .modal-head') || {}).innerText || '',
+            overflow: document.documentElement.scrollWidth - window.innerWidth
+          };
+        }""", scope_sel)
+
+    first = rows.first
+    rid = first.get_attribute("data-id")
+    bx, by = center(first)
+
+    # --- 1) 짧은 탭(<200ms) → 기존대로 내역 수정 팝업만 열림 · '선택 중' 미진입 ---
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(120); page.mouse.up()
+    page.wait_for_timeout(260)
+    st = sel_state("#dayPanel")
+    r.check("짧은 탭(120ms < 200ms) — 내역 수정 팝업(#txEditModal) 정상 오픈",
+            st["modal"] == 1 and "내역 수정" in st["modalHead"], str(st)[:220])
+    r.check("짧은 탭 — '선택 중' 미진입(선택 바 없음 · 선택 행 0 · 버튼 '선택')",
+            not st["bar"] and not st["selIds"] and st["modeBtn"] == "선택", str(st)[:220])
+    page.click("#txEditModal .modal-close"); page.wait_for_timeout(200)
+    r.check("수정 팝업 닫기 → 선택 모드 아님", page.locator("#txEditModal").count() == 0 and page.locator("#selectBar").count() == 0)
+
+    # --- 2) 길게 누름(>=500ms) → '선택 중' 진입 · 누른 거래 1건 체크 · 바 버튼 활성 ---
+    row = page.locator(f'#dayPanel .tx-item[data-id="{rid}"]')
+    bx, by = center(row)
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(560)
+    held = sel_state("#dayPanel")
+    r.check("길게 누름 560ms(손 떼기 전) — '선택 중' 즉시 진입 · 누른 거래 1건 체크 · '1건 선택'",
+            held["bar"] and held["count"] == "1건 선택" and held["selIds"] == [rid] and held["modeBtn"] == "선택 중",
+            str(held)[:260])
+    gmap = {g["action"]: g for g in held["grid"]}
+    r.check("길게 누름 직후 선택 바 — '복사'·'복제'·'이동' 포함 6버튼 즉시 활성(disabled=false)",
+            len(held["grid"]) == 6 and all(not g["disabled"] for g in held["grid"])
+            and all(k in gmap and not gmap[k]["disabled"] for k in ("select-bulk-copy", "select-bulk-dup", "select-bulk-move")),
+            str([(g["action"], g["disabled"]) for g in held["grid"]]))
+    r.check(f"{width}px 길게 누름 선택 상태 가로 넘침 0", held["overflow"] <= 0, str(held["overflow"]))
+    page.mouse.up(); page.wait_for_timeout(320)
+    after = sel_state("#dayPanel")
+    r.check("길게 누른 뒤 손 떼며 생기는 click 1회 무시 — 수정 팝업 미오픈 · 체크 유지(1건 선택)",
+            after["modal"] == 0 and after["bar"] and after["selIds"] == [rid] and after["count"] == "1건 선택",
+            str(after)[:260])
+    r.check("길게 누른 행 — 선택 스타일(.tx-selectable.sel) · aria-pressed=true",
+            after["selectable"] == [True] and after["pressed"] == ["true"], f"{after['selectable']} {after['pressed']}")
+
+    # --- 3) 이미 '선택 중' — 다른 행 탭은 기존 체크 토글 그대로 ---
+    page.locator('#dayPanel .tx-item.tx-selectable').nth(1).click(); page.wait_for_timeout(180)
+    two = sel_state("#dayPanel")
+    r.check("이미 '선택 중' — 다른 행 짧은 탭 → 기존 체크 토글 동작 유지(2건 선택)",
+            two["count"] == "2건 선택" and len(two["selIds"]) == 2 and rid in two["selIds"] and two["modal"] == 0,
+            str(two)[:200])
+    page.locator('#dayPanel .tx-item.tx-selectable').nth(1).click(); page.wait_for_timeout(180)
+    one = sel_state("#dayPanel")
+    r.check("선택 중 다시 탭 — 체크 해제(1건 선택) · 수정 팝업 0",
+            one["count"] == "1건 선택" and one["selIds"] == [rid] and one["modal"] == 0, str(one)[:200])
+    page.click('#selectBar [data-action="select-mode-off"]'); page.wait_for_timeout(160)
+    off = sel_state("#dayPanel")
+    r.check("'선택 취소' — 선택 모드 종료(선택 바 0 · 버튼 '선택')",
+            (not off["bar"]) and not off["selIds"] and off["modeBtn"] == "선택")
+
+    # --- 4) 누른 채 드래그(>12px) → 타이머 취소 · '선택 중' 미진입 ---
+    row = page.locator(f'#dayPanel .tx-item[data-id="{rid}"]')
+    bx, by = center(row)
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(90)
+    page.mouse.move(bx + 18, by, steps=4); page.wait_for_timeout(560)
+    drag_held = sel_state("#dayPanel")
+    r.check("누른 채 18px(>12px) 드래그 — 길게 누르기 타이머 취소 · '선택 중' 미진입(손 떼기 전)",
+            (not drag_held["bar"]) and not drag_held["selIds"] and drag_held["modeBtn"] != "선택 중", str(drag_held)[:200])
+    page.mouse.up(); page.wait_for_timeout(320)
+    drag_up = sel_state("#dayPanel")
+    r.check("드래그 후 손 뗌 — 여전히 '선택 중' 미진입 · 수정 팝업 미오픈",
+            (not drag_up["bar"]) and drag_up["modal"] == 0 and drag_up["modeBtn"] == "선택", str(drag_up)[:200])
+    if page.locator("#txEditModal").count():
+        page.click("#txEditModal .modal-close"); page.wait_for_timeout(150)
+
+    # --- 5) iOS 말풍선 방지 CSS · contextmenu 차단 ---
+    sty = page.evaluate("""(id) => {
+      const row = document.querySelector('#dayPanel .tx-item[data-id="' + id + '"]');
+      const cs = getComputedStyle(row);
+      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      row.dispatchEvent(ev);
+      const m = document.documentElement.innerHTML.match(/\\.tx-item\\{[^}]*\\}/);
+      return { userSelect: cs.userSelect, webkitUserSelect: cs.webkitUserSelect, prevented: ev.defaultPrevented,
+               touchCallout: !!(m && m[0].includes('-webkit-touch-callout:none')) };
+    }""", rid)
+    r.check("거래 행 터치 말풍선 방지 — user-select:none · -webkit-touch-callout:none 규칙 포함 · contextmenu 차단",
+            sty["userSelect"] == "none" and sty["webkitUserSelect"] == "none" and sty["touchCallout"] and sty["prevented"], str(sty))
+
+    # --- 6) 모바일: 실제 터치(touchStart) 길게 누르기 · 터치 탭 토글 ---
+    if mobile:
+        cdp = ctx.new_cdp_session(page)
+        row = page.locator(f'#dayPanel .tx-item[data-id="{rid}"]')
+        bx, by = center(row)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": bx, "y": by, "id": 1}]})
+        page.wait_for_timeout(580)
+        th = sel_state("#dayPanel")
+        r.check("터치(touchStart) 580ms 유지 — '선택 중' 진입 · 누른 거래 1건 체크 · 수정 팝업 0",
+                th["bar"] and th["count"] == "1건 선택" and th["selIds"] == [rid] and th["modal"] == 0, str(th)[:240])
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(340)
+        te = sel_state("#dayPanel")
+        r.check("터치 손 뗌 후 — click 1회 무시(수정 팝업 0) · 선택 유지(1건 선택)",
+                te["modal"] == 0 and te["selIds"] == [rid] and te["count"] == "1건 선택", str(te)[:240])
+        second = page.locator('#dayPanel .tx-item.tx-selectable').nth(1)
+        sb = second.bounding_box()
+        sx, sy = sb["x"] + sb["width"] / 2, sb["y"] + sb["height"] / 2
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": sx, "y": sy, "id": 1}]})
+        page.wait_for_timeout(70)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(340)
+        t2 = sel_state("#dayPanel")
+        r.check("선택 중 터치 짧은 탭 — 기존 체크 토글 동작 유지(2건 선택)",
+                t2["count"] == "2건 선택" and len(t2["selIds"]) == 2, str(t2)[:200])
+        page.click('#selectBar [data-action="select-mode-off"]'); page.wait_for_timeout(160)
+        r.check("터치 검증 후 선택 취소 — 선택 바 닫힘", page.locator("#selectBar").count() == 0)
+
+    # --- 7) 일일 탭(daily) — 짧은 탭 수정 팝업 유지 · 길게 누르기 선택 진입 · 드래그 취소 ---
+    go_view(page, "daily", width); page.wait_for_timeout(260)
+    drows = page.locator('.daily-day-group .tx-item[data-action="tx-edit"]')
+    r.check("일일 탭 — 월 전체 거래 행 표시(길게 누르기 대상)", drows.count() > 0, f"rows={drows.count()}")
+    drow = drows.first
+    did = drow.get_attribute("data-id")
+    bx, by = center(drow)
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(110); page.mouse.up(); page.wait_for_timeout(260)
+    dshort = sel_state(".daily-day-group")
+    r.check("일일 탭 짧은 탭(110ms) — 내역 수정 팝업 정상 오픈 · '선택 중' 미진입",
+            dshort["modal"] == 1 and not dshort["bar"] and dshort["selIds"] == [], str(dshort)[:200])
+    page.click("#txEditModal .modal-close"); page.wait_for_timeout(200)
+    drow = page.locator(f'.daily-day-group .tx-item[data-id="{did}"]')
+    bx, by = center(drow)
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(560)
+    dheld = sel_state(".daily-day-group")
+    r.check("일일 탭 길게 누름 560ms — '선택 중' 진입(scope=daily) · 누른 거래 1건 체크 · '1건 선택'",
+            dheld["bar"] and dheld["count"] == "1건 선택" and dheld["selIds"] == [did] and dheld["modeBtn"] == "선택 중",
+            str(dheld)[:260])
+    dg = {g["action"]: g for g in dheld["grid"]}
+    r.check("일일 탭 길게 누름 직후 — '복사'·'복제'·'이동' 바 버튼 즉시 활성",
+            all(k in dg and not dg[k]["disabled"] for k in ("select-bulk-copy", "select-bulk-dup", "select-bulk-move")),
+            str([(g["action"], g["disabled"]) for g in dheld["grid"]]))
+    r.check(f"{width}px 일일 탭 선택 상태 가로 넘침 0", dheld["overflow"] <= 0, str(dheld["overflow"]))
+    page.mouse.up(); page.wait_for_timeout(320)
+    dafter = sel_state(".daily-day-group")
+    r.check("일일 탭 길게 누른 뒤 손 뗌 — click 1회 무시(수정 팝업 0) · 선택 유지",
+            dafter["modal"] == 0 and dafter["selIds"] == [did] and dafter["count"] == "1건 선택", str(dafter)[:240])
+    page.click('#selectBar [data-action="select-mode-off"]'); page.wait_for_timeout(160)
+    drow = page.locator(f'.daily-day-group .tx-item[data-id="{did}"]')
+    bx, by = center(drow)
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(90)
+    page.mouse.move(bx + 18, by, steps=4); page.wait_for_timeout(560)
+    ddrag = sel_state(".daily-day-group")
+    r.check("일일 탭 누른 채 18px 드래그 — 타이머 취소 · '선택 중' 미진입",
+            (not ddrag["bar"]) and ddrag["selIds"] == [] and ddrag["modeBtn"] != "선택 중", str(ddrag)[:200])
+    page.mouse.up(); page.wait_for_timeout(320)
+    if page.locator("#txEditModal").count():
+        page.click("#txEditModal .modal-close"); page.wait_for_timeout(150)
+
+    # --- 8) 운영 DB 쓰기 0회 · 콘솔 오류 0 ---
+    r.check("운영 Supabase DB 쓰기 0회 — 데모 검증 중 Supabase 요청 0건", len(supa_reqs) == 0, str(supa_reqs[:3]))
+    r.check("콘솔/JS 오류 0", len([e for e in r.errors if "favicon" not in e]) == 0, str(r.errors[:3]))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -9060,6 +9291,9 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_bulkops_demo(browser, name, w, h))
             runners.append(run_bulkops_supabase_mock(browser))
+        if want("longpress"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_longpress_demo(browser, name, w, h))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

@@ -232,7 +232,7 @@ ul{margin:0;padding:0}
 
 /* ============================== 내역 리스트 ============================== */
 .tx-list{display:flex;flex-direction:column}
-.tx-item{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:9px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--line);min-width:0}
+.tx-item{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:9px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--line);min-width:0;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .tx-item:last-child{border-bottom:0}
 .tx-icon{width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;font-size:17px;background:var(--surface-3);flex:none}
 .tx-main{min-width:0}
@@ -11584,6 +11584,75 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         ev.preventDefault(); ev.stopPropagation();
       }
     }, true);
+
+    // ---- 거래 내역 길게 누르기(long-press) → '선택 중' 모드 진입 + 누른 거래 즉시 체크 ----
+    // 달력 날짜 패널(#dayPanel) · 일일 탭(.daily-day-group) 의 거래 행만 대상(선택 바를 쓰는 두 화면).
+    // 450ms 유지 시 발동 · 10px 넘게 움직이면 취소 · 발동 직후의 click 1회는 무시해 수정 팝업이 같이 열리지 않게 한다.
+    var LP_MS = 450;
+    var LP_MOVE_PX = 10;
+    var lpState = null;
+    var lpSwallowClick = false;
+    function lpCancel() {
+      if (lpState) { clearTimeout(lpState.timer); lpState = null; }
+    }
+    function lpRowOf(target) {
+      if (!target || !target.closest) return null;
+      if (target.closest('button, a, input, select, [data-action="toggle-settle"], [data-action="day-order-up"], [data-action="day-order-down"]')) return null;
+      var row = target.closest('.tx-item');
+      if (!row || !row.closest('#dayPanel, .daily-day-group')) return null;
+      return row;
+    }
+    document.addEventListener('pointerdown', function (ev) {
+      lpSwallowClick = false; // 새 제스처 시작 — 이전 길게 누르기에서 남은 클릭 무시 해제
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      if (ui.select && ui.select.on) return; // 이미 '선택 중' 이면 기존 탭/체크 토글만 그대로 사용
+      var row = lpRowOf(ev.target);
+      if (!row) return;
+      var lpId = row.getAttribute('data-txn-id') || row.getAttribute('data-id');
+      if (!lpId) return;
+      lpCancel();
+      lpState = {
+        id: lpId,
+        scope: row.closest('#dayPanel') ? 'day' : 'daily',
+        pointerId: ev.pointerId,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        timer: setTimeout(function () {
+          if (!lpState) return;
+          var st = lpState; lpState = null;
+          if (ui.select && ui.select.on) return;
+          // '선택 중' 모드로 진입하고 누른 거래 1건을 바로 체크
+          ui.select = { on: true, scope: st.scope, ids: [st.id] };
+          lpSwallowClick = true;
+          try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { /* 미지원 환경 무시 */ }
+          renderApp();
+        }, LP_MS)
+      };
+    });
+    document.addEventListener('pointermove', function (ev) {
+      if (!lpState || ev.pointerId !== lpState.pointerId) return;
+      var dx = ev.clientX - lpState.startX, dy = ev.clientY - lpState.startY;
+      if (dx * dx + dy * dy > LP_MOVE_PX * LP_MOVE_PX) lpCancel();
+    });
+    document.addEventListener('pointerup', function (ev) {
+      if (lpState && ev.pointerId === lpState.pointerId) lpCancel();
+    });
+    document.addEventListener('pointercancel', function (ev) {
+      if (lpState && ev.pointerId === lpState.pointerId) lpCancel();
+    });
+    window.addEventListener('scroll', lpCancel, true);
+    window.addEventListener('blur', lpCancel);
+    // 길게 누르기가 발동한 직후 손을 떼며 생기는 click 1회 차단 → #txEditModal 미오픈(선택 토글 해제도 방지)
+    document.addEventListener('click', function (ev) {
+      if (!lpSwallowClick) return;
+      lpSwallowClick = false;
+      ev.preventDefault(); ev.stopPropagation();
+      if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+    }, true);
+    // iOS 롱프레스 말풍선·컨텍스트 메뉴 방지 (대상 행에서만)
+    document.addEventListener('contextmenu', function (ev) {
+      if (lpRowOf(ev.target)) ev.preventDefault();
+    });
 
     // ---- 달력 그리드 좌우 스와이프 → 이전 달(오른쪽) / 다음 달(왼쪽) ----
     var calSwipe = null;
