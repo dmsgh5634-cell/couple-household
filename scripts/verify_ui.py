@@ -8596,7 +8596,8 @@ def run_notif_supabase_mock(browser):
 
     # --- 9) 운영 DB 쓰기 0회 · 추가 테이블/SQL 없음 ---
     mock_urls = {q["url"] for q in mock.requests}
-    external = [u for u in seen_urls if u.startswith("http") and not u.startswith(SUPA_URL)]
+    target_origin = "{0.scheme}://{0.netloc}".format(urlparse(URL)) if URL.startswith("http") else ""
+    external = [u for u in seen_urls if u.startswith("http") and not u.startswith(SUPA_URL) and not (target_origin and u.startswith(target_origin))]
     writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
     r.check("운영 DB 쓰기 0회 — 모든 Supabase 요청은 브라우저 mock 이 응답(외부 요청 0)",
             len(mock.requests) > 0 and not external and all(u in mock_urls for u in seen_urls if u.startswith(SUPA_URL)), f"external={external[:3]}")
