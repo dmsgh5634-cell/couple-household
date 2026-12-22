@@ -37,9 +37,9 @@
   7) 13차 — 고정 금액 모달 통일 · 제목(가맹점) 자동 전환 · 키워드→분류 자동 지정(데모 + Supabase mock):
      고정 금액 수정/추가 모달 pull-to-close · 지출|수입|이체 세그먼트 탭 · 천단위 쉼표 금액 + 계산기 키패드(사칙연산/OK) · 2열 배치 ·
      분류/자산/카드 2단 팝업 · 자동 반영/사용 중 토글 · 삭제|취소|수정 저장 버튼 바(추가 시 삭제 숨김) · 저장/수정/삭제 ·
-     문자 규칙 모달 치환(제목 변환)·가맹점/제목(merchant) 옵션·예시(12월-**98-0491 → 소이폰비)·예시 채우기 ·
-     키워드→분류 자동 지정 CRUD/우선순위 ↑↓ · 인라인 문자 테스터에서 치환 → 자동 분류 → 자동 가계부 이동 연쇄 미리보기 ·
-     Supabase mock ledger_settings.extra.smsCategoryRules 저장·삭제 · 운영 DB 쓰기 0회
+     문자 자동화 통합 규칙(키워드 + 제목 치환/가계부 이동/분류 자동 지정 한 번에 · 조합 저장 · 검증·수정·토글·우선순위 ↑↓·삭제) ·
+     제외 규칙 별도 섹션 유지 · 인라인 문자 테스터에서 치환 → 자동 분류 → 자동 가계부 이동 연쇄 미리보기 ·
+     Supabase mock ledger_sms_rules + ledger_settings.extra(smsRoutes·smsCategoryRules) 저장·삭제 · 운영 DB 쓰기 0회
 
   8) 2026-12-21 개편(데모 + 로컬/라이브):
      - 분류별 추이(category_trend) 그래프 컴팩트 높이(SVG ≤ 140px · 막대 최대 ≤ 65px · 라벨 겹춌 0)
@@ -69,6 +69,12 @@
        selectstart preventDefault · selectionchange 즉시 해제 가드 · contextmenu 차단 · 수정 모달 input/textarea 무영향 · 터치 세로 스크롤 정상 · 450ms 길게 누름/18px 드래그 취소 유지
      - 하단 바 풀폭(edge-to-edge: left=0·right=viewportWidth·bottom=viewportHeight·border-radius=0·흰 배경·상단 1px 실선·그림자 없음) · 아이콘 줄 60px + padding-bottom: env(safe-area-inset-bottom) ·
        중앙 + 원형(52px·accent) 정렬/돌출 · 본문 padding-bottom calc(84px + env(safe-area-inset-bottom)) · 토스트 bottom calc(76px + ...) · 일일 탭 최하단 스크롤 가림 0 · PC 1280 사이드바 유지
+
+  13) 2026-12-23 개편 — 문자 자동화 통합 규칙(`smsuni`/`demo`/`r13`/`r13mock`/`supa`):
+     - 통합 규칙 카드: 키워드(필수) · 제목 치환 · 가계부 이동(변경 안 함/4개) · 분류 자동 지정(변경 안 함/대분류 > 소분류) · 사용 토글 · ↑↓ · 수정·삭제
+     - 1/2/3개 동작 조합 저장 · 키워드/동작 필수 검증 · 세 저장소(ledger_sms_rules.replace·extra.smsRoutes·extra.smsCategoryRules) 동시 동기화 · priority 10단위 재부여
+     - 역호환 병합(raw 치환은 치환 결과 키워드로 이동·분류 연결 · merchant 치환은 같은 키워드 · 꺼 둔 규칙 유지 · 데이터 손실 0) · 새로고침 유지 · 제외 규칙 별도 섹션 CRUD
+     - 문자 테스터 연쇄(치환 → 자동 분류 → 자동 이동) + 꺼진 규칙 미적용 · 모바일 390 / 데스크탑 1280 가로 넘침 0 · 운영 DB 쓰기 0회
 
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -1735,21 +1741,44 @@ def run_demo_viewport(browser, name, width, height):
     select_book(page, BOOK_SOEUN)
     open_settings_tab(page, "sms"); page.wait_for_timeout(160)
 
-    # ===== 후속 보강 4: 문자 규칙 CRUD =====
-    n_sms = page.locator('#viewRoot [data-action="sms-edit"]').count()
-    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA문자규칙")
-    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "QA패턴")
-    page.fill('form[data-form="sms-rule"] input[name="replacement"]', "QA치환")
-    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace")
-    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(220)
-    r.check("문자 규칙 추가(치환)", page.locator('#viewRoot [data-action="sms-edit"]').count() == n_sms + 1 and "QA문자규칙" in page.inner_text("#viewRoot"))
-    qa_sms_row = page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first
-    qa_sms_row.locator('[data-action="sms-toggle"]').click(); page.wait_for_timeout(200)
-    r.check("문자 규칙 켜기/끄기 토글", "꺼짐" in page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.inner_text())
-    page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    # ===== 후속 보강 4: 문자 자동화 통합 규칙 + 제외 규칙 CRUD =====
+    n_uni = page.locator('#viewRoot .sms-uni-row').count()
+    n_exc = page.locator('#viewRoot .sms-exclude-card [data-action="sms-edit"]').count()
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(150)
+    r.check("문자 자동화 규칙 모달 — 키워드·제목 치환·가계부·분류 4칸 + '변경 안 함' 기본 옵션",
+            page.locator('#smsUnifiedModal form[data-form="sms-unified"] input[name="keyword"]').count() == 1
+            and page.locator('form[data-form="sms-unified"] input[name="replacement"]').count() == 1
+            and page.eval_on_selector('form[data-form="sms-unified"] select[name="bookId"] option', 'e => e.textContent.trim()') == "변경 안 함"
+            and page.eval_on_selector('form[data-form="sms-unified"] select[name="categoryId"] option', 'e => e.textContent.trim()') == "변경 안 함")
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "QA키워드")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "QA치환")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("문자 자동화 규칙 추가(치환만) → 통합 카드 + ledger_sms_rules replace",
+            page.locator('#viewRoot .sms-uni-row').count() == n_uni + 1
+            and page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA키워드"]').count() == 1
+            and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).smsRules.some(r => r.ruleType === 'replace' && r.pattern === 'QA키워드' && r.replacement === 'QA치환' && r.targetField === 'merchant')"))
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA키워드"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(200)
+    r.check("문자 자동화 규칙 켜기/끄기 토글", "꺼짐" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA키워드"]').inner_text()
+            and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).smsRules.find(r => r.pattern === 'QA키워드').active === false"))
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA키워드"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    r.check("문자 규칙 삭제", page.locator('#viewRoot [data-action="sms-edit"]').count() == n_sms)
+    r.check("문자 자동화 규칙 삭제 → 통합 카드 제거", page.locator('#viewRoot .sms-uni-row').count() == n_uni and page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA키워드"]').count() == 0)
+
+    # 제외 규칙 — 별도 섹션 유지
+    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(150)
+    r.check("제외 규칙 모달 — 규칙 유형 선택 없이 제외 전용", page.locator('form[data-form="sms-rule"] select[name="ruleType"]').count() == 0)
+    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA제외규칙")
+    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "QA정수기")
+    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(220)
+    r.check("제외 규칙 추가 → 제외 카드 + ledger_sms_rules exclude",
+            page.locator('#viewRoot .sms-exclude-card [data-action="sms-edit"]').count() == n_exc + 1
+            and "QA제외규칙" in page.inner_text('#viewRoot .sms-exclude-card')
+            and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).smsRules.some(r => r.ruleType === 'exclude' && r.pattern === 'QA정수기')"))
+    page.locator('#viewRoot .settings-row', has_text="QA제외규칙").first.locator('[data-action="sms-toggle"]').click(); page.wait_for_timeout(200)
+    r.check("제외 규칙 켜기/끄기 토글", "꺼짐" in page.locator('#viewRoot .settings-row', has_text="QA제외규칙").first.inner_text())
+    page.locator('#viewRoot .settings-row', has_text="QA제외규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("제외 규칙 삭제", page.locator('#viewRoot .sms-exclude-card [data-action="sms-edit"]').count() == n_exc)
 
     # 문자 규칙 테스터
     open_settings_tab(page, "sms")
@@ -1865,109 +1894,144 @@ def run_demo_viewport(browser, name, width, height):
             hv_lg_txt.replace("\n", " ")[:220])
     page.fill('#smsTestOwner', '')
 
-    # ===== 후속 보강 9: 키워드 → 가계부 자동 이동 규칙 UI (등록·수정·삭제·우선순위 ↑↓) + 문자 테스터 미리보기 =====
+    # ===== 후속 보강 9(통합): 문자 자동화 규칙 — 키워드 하나로 제목 치환·가계부 이동·분류 자동 지정 =====
     open_settings_tab(page, "sms"); page.wait_for_timeout(160)
-    r.check("문자 인식 규칙 — 키워드→가계부 자동 이동 카드·추가 버튼 표시",
-            page.locator('#viewRoot .sms-routes-card').count() == 1 and page.locator('#viewRoot [data-action="sms-route-add"]').count() == 1
-            and "키워드 → 가계부 자동 이동" in page.inner_text('#viewRoot'))
-    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
-    route_books = page.eval_on_selector_all('form[data-form="sms-route"] select[name="bookId"] option', 'els => els.map(e => e.textContent.trim())')
-    r.check("자동 이동 규칙 모달 — 키워드 입력·가계부 선택(소은가게부/고정지출/은호/소이)",
-            page.locator('form[data-form="sms-route"] input[name="keyword"]').count() == 1 and route_books == list(BOOK_NAMES), str(route_books))
-    page.fill('form[data-form="sms-route"] input[name="keyword"]', "스타벅스")
-    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_FIXED)
-    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
-    routes_a = demo_sms_routes(page)
-    row_a = page.locator('#viewRoot .sms-route-row[data-route-keyword="스타벅스"]').first
-    r.check("자동 이동 규칙 추가 — '스타벅스' → 고정지출 행 + extra.smsRoutes 저장(priority 10)",
-            page.locator('#viewRoot .sms-route-row').count() == 1 and row_a.count() == 1 and "고정지출" in row_a.inner_text()
-            and len(routes_a) == 1 and routes_a[0].get("keyword") == "스타벅스" and routes_a[0].get("bookId") == BOOK_FIXED and routes_a[0].get("priority") == 10, str(routes_a))
-    route_a_id = routes_a[0].get("id")
-
-    # 두 번째 규칙 + ↑↓ 순서 변경
-    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="sms-route"] input[name="keyword"]', "이마트")
-    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_SOI)
-    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
-    order1 = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword + '>' + e.dataset.routeBook)")
-    routes_b = demo_sms_routes(page)
-    route_b_id = routes_b[-1].get("id") if len(routes_b) == 2 else ""
-    r.check("자동 이동 규칙 두 번째 추가 — 추가 순서대로 우선순위(스타벅스→고정지출, 이마트→소이)",
-            order1 == [f"스타벅스>{BOOK_FIXED}", f"이마트>{BOOK_SOI}"] and [x.get("priority") for x in routes_b] == [10, 20], str(order1))
-    up_disabled_first = page.locator('#viewRoot .sms-route-row').first.locator('[data-action="sms-route-up"]').is_disabled()
-    down_disabled_last = page.locator('#viewRoot .sms-route-row').last.locator('[data-action="sms-route-down"]').is_disabled()
-    page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_b_id}"] [data-action="sms-route-up"]').click(); page.wait_for_timeout(220)
-    order2 = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword)")
-    routes2 = demo_sms_routes(page)
-    r.check("자동 이동 규칙 ↑ 정렬 — 이마트가 맨 위로 이동 + 우선순위 재부여(10/20) · 첫 행 ↑/마지막 행 ↓ 비활성",
-            order2 == ["이마트", "스타벅스"] and [x.get("keyword") for x in routes2] == ["이마트", "스타벅스"]
-            and [x.get("priority") for x in routes2] == [10, 20] and up_disabled_first and down_disabled_last,
-            str([order2, [x.get('priority') for x in routes2], up_disabled_first, down_disabled_last]))
-    page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_b_id}"] [data-action="sms-route-down"]').click(); page.wait_for_timeout(220)
-    order3 = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword)")
-    r.check("자동 이동 규칙 ↓ 정렬 — 원래 순서로 복귀", order3 == ["스타벅스", "이마트"], str(order3))
-
-    # 수정 — 스타벅스 규칙의 이동 가계부를 은호로 변경
-    page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_a_id}"] [data-action="sms-route-edit"]').click(); page.wait_for_timeout(150)
-    r.check("자동 이동 규칙 수정 모달 — 기존 키워드·가계부 값 채워짐",
-            page.input_value('form[data-form="sms-route"] input[name="keyword"]') == "스타벅스"
-            and page.input_value('form[data-form="sms-route"] select[name="bookId"]') == BOOK_FIXED)
-    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_EUNHO)
-    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
-    routes3 = demo_sms_routes(page)
-    row_a3 = page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_a_id}"]').inner_text()
-    r.check("자동 이동 규칙 수정 — '스타벅스' → 은호 반영·저장",
-            len(routes3) == 2 and routes3[0].get("bookId") == BOOK_EUNHO and "은호" in row_a3
-            and page.locator('#viewRoot .sms-route-row').count() == 2, str(routes3))
-
-    # 문자 테스터 — 매칭된 자동 이동 가계부 미리보기
-    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 (주)스타벅스')
+    r.check("문자 자동화 통합 규칙 카드·추가 버튼 표시(데모 기본 치환 3건이 통합 카드로 표시·제외 카드 유지)",
+            page.locator('#viewRoot .sms-unified-card').count() == 1 and page.locator('#viewRoot [data-action="sms-unified-add"]').count() == 1
+            and page.locator('#viewRoot .sms-uni-row').count() == 3
+            and page.locator('#viewRoot .sms-exclude-card').count() == 1)
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(150)
+    uni_books = page.eval_on_selector_all('form[data-form="sms-unified"] select[name="bookId"] option', 'els => els.map(e => e.textContent.trim())')
+    uni_cats = page.eval_on_selector_all('form[data-form="sms-unified"] select[name="categoryId"] option', 'els => els.map(e => e.textContent.trim())')
+    r.check("통합 규칙 모달 — 키워드·제목 치환·가계부(변경 안 함+4개)·분류(변경 안 함+대분류 > 소분류)",
+            page.locator('#smsUnifiedModal').count() == 1
+            and page.locator('form[data-form="sms-unified"] input[name="keyword"]').count() == 1
+            and page.locator('form[data-form="sms-unified"] input[name="replacement"]').count() == 1
+            and uni_books == ["변경 안 함"] + list(BOOK_NAMES)
+            and uni_cats[0] == "변경 안 함" and any(" > " in c for c in uni_cats) and any(c.startswith("교통 > ") for c in uni_cats),
+            str(uni_books) + " / " + str(uni_cats[:8]))
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(120)
+    err_kw = page.inner_text('form[data-form="sms-unified"] .form-error')
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "에버온")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(120)
+    err_act = page.inner_text('form[data-form="sms-unified"] .form-error')
+    r.check("통합 규칙 저장 검증 — 키워드 필수 + 동작(치환/가계부/분류) 1개 이상 필수",
+            "키워드" in err_kw and "하나 이상" in err_act, f"{err_kw!r} / {err_act!r}")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "전기차 충전")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_SOEUN)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_18")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(240)
+    uni_after1 = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace' && r.pattern === '에버온').map(r => ({rep: r.replacement, tf: r.targetField})),
+      routes: (ex.smsRoutes || []).filter(r => r.keyword === '에버온'),
+      cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '에버온')}; }""")
+    ever_row = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').first
+    r.check("통합 규칙 추가 — 에버온 → 제목 전기차 충전 · 소은가게부 · 교통 > 주유 (세 저장소 동시 저장)",
+            page.locator('#viewRoot .sms-uni-row').count() == 4 and ever_row.count() == 1
+            and "전기차 충전" in ever_row.inner_text() and "소은가게부" in ever_row.inner_text() and "교통 > 주유" in ever_row.inner_text()
+            and len(uni_after1["rep"]) == 1 and uni_after1["rep"][0]["rep"] == "전기차 충전" and uni_after1["rep"][0]["tf"] == "merchant"
+            and len(uni_after1["routes"]) == 1 and uni_after1["routes"][0]["bookId"] == BOOK_SOEUN and uni_after1["routes"][0]["priority"] == 40
+            and len(uni_after1["cats"]) == 1 and uni_after1["cats"][0]["categoryId"] == "cat_18" and uni_after1["cats"][0]["priority"] == 40,
+            str(uni_after1)[:300])
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 30,000원 일시불 12/19 14:32 (주)에버온')
     page.fill('#smsTestOwner', '')
-    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
-    route_kv = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
-    book_kv = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
-    test_txt = page.inner_text('#smsTestResult')
-    r.check("문자 테스터 — 자동 이동 규칙 미리보기(스타벅스 → 은호) + 귀속 가계부에 자동 이동 반영",
-            "인식 성공" in test_txt and "스타벅스" in route_kv and "은호" in route_kv and "은호" in book_kv and "자동 이동 규칙" in book_kv,
-            f"route={route_kv!r} book={book_kv!r}")
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(180)
+    t_chain = page.inner_text('#smsTestResult')
+    kv_merchant = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat = page.locator('#smsTestResult .kv.sms-test-category').inner_text() if page.locator('#smsTestResult .kv.sms-test-category').count() else ''
+    kv_route = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
+    kv_book = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
+    r.check("문자 테스터 연쇄 — 에버온 → 제목 전기차 충전 · 자동 분류 교통 · 주유 · 자동 이동 소은가게부",
+            "인식 성공" in t_chain and "전기차 충전" in kv_merchant and "에버온" in kv_cat and "교통 · 주유" in kv_cat
+            and "에버온" in kv_route and "소은가게부" in kv_route and "소은가게부" in kv_book and "자동 이동 규칙" in kv_book,
+            f"merchant={kv_merchant!r} cat={kv_cat!r} route={kv_route!r} book={kv_book!r}")
 
-    # 우선순위 규칙이 테스터 결과에도 우선 적용되는지 (세 번째 규칙: 스타벅스 → 소이, 맨 위로 이동)
-    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="sms-route"] input[name="keyword"]', "스타벅스")
-    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_SOI)
-    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(220)
-    routes4 = demo_sms_routes(page)
-    route_c_id = routes4[-1].get("id") if len(routes4) == 3 else ""
-    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
-    kv_before_up = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
-    for _ in range(2):
-        page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_c_id}"] [data-action="sms-route-up"]').click(); page.wait_for_timeout(200)
-    order_c = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeId)")
-    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
-    kv_after_up = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
-    r.check("문자 테스터 — 우선순위(↑)상 먼저 일치하는 규칙의 가계부(은호 → 소이) 미리보기",
-            "은호" in kv_before_up and "소이" in kv_after_up and len(order_c) == 3 and order_c[0] == route_c_id,
-            f"before={kv_before_up!r} after={kv_after_up!r} order={order_c}")
-    for _ in range(2):
-        page.locator(f'#viewRoot .sms-route-row[data-route-id="{route_c_id}"] [data-action="sms-route-down"]').click(); page.wait_for_timeout(200)
-    order_d = page.eval_on_selector_all('#viewRoot .sms-route-row', "els => els.map(e => e.dataset.routeKeyword)")
-    r.check("자동 이동 규칙 ↓ 정렬 — 원래 순서(스타벅스→은호, 이마트→소이, 스타벅스→소이) 복귀",
-            order_d == ["스타벅스", "이마트", "스타벅스"], str(order_d))
-    r.check("문자 인식 규칙 화면(자동 이동 규칙 포함) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    # 두 번째 통합 규칙 — 12월-**98-0491 → 소이폰비 / 은호 / 생활 · 통신비(cat_10)
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "12월-**98-0491")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "소이폰비")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_10")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(240)
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 9,900원 일시불 12/19 14:32 12월-**98-0491')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(180)
+    t_phone = page.inner_text('#smsTestResult')
+    kv_mer_phone = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat_phone = page.locator('#smsTestResult .kv.sms-test-category').inner_text() if page.locator('#smsTestResult .kv.sms-test-category').count() else ''
+    kv_route_phone = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
+    r.check("문자 테스터 연쇄2 — 12월-**98-0491 → 소이폰비 · 생활 · 통신비 · 은호 자동 이동",
+            "인식 성공" in t_phone and "소이폰비" in kv_mer_phone and "통신비" in kv_cat_phone and "은호" in kv_route_phone,
+            f"merchant={kv_mer_phone!r} cat={kv_cat_phone!r} route={kv_route_phone!r}")
 
-    # 삭제 — 확인 대화상자 후 3개 모두 제거
-    delete_confirm_ok = True
-    for rid in [route_c_id, route_b_id, route_a_id]:
-        row_del = page.locator(f'#viewRoot .sms-route-row[data-route-id="{rid}"]')
-        if row_del.count():
-            row_del.locator('[data-action="sms-route-delete"]').click(); page.wait_for_timeout(150)
-            if page.locator('[data-action="confirm-ok"]').count() != 1:
-                delete_confirm_ok = False
-                break
-            page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    routes_after = demo_sms_routes(page)
-    r.check("자동 이동 규칙 삭제 — 확인 대화상자 후 모두 제거 + extra.smsRoutes 비움",
-            delete_confirm_ok and len(routes_after) == 0 and page.locator('#viewRoot .sms-route-row').count() == 0, str(routes_after))
+    orders1 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    for _ in range(4):
+        page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"]').first.locator('[data-action="sms-unified-up"]').click(); page.wait_for_timeout(160)
+    orders2 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    prio2 = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => r.priority),
+      routes: (ex.smsRoutes || []).map(r => r.priority), cats: (ex.smsCategoryRules || []).map(r => r.priority)}; }""")
+    r.check("통합 규칙 ↑ 이동 — 맨 위로 + 세 저장소 priority 10~50 재부여",
+            orders1[-1] == "12월-**98-0491" and orders2[0] == "12월-**98-0491"
+            and sorted(prio2["rep"]) == [10, 20, 30, 40, 50] and prio2["routes"] == [10, 50] and prio2["cats"] == [10, 50],
+            str([orders2, prio2]))
+    for _ in range(4):
+        page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"]').first.locator('[data-action="sms-unified-down"]').click(); page.wait_for_timeout(160)
+    orders3 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    r.check("통합 규칙 ↓ 이동 — 원래 순서 복귀", orders3[-1] == "12월-**98-0491", str(orders3))
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-edit"]').click(); page.wait_for_timeout(180)
+    r.check("통합 규칙 수정 모달 — 기존 키워드·제목 치환·가계부·분류 값 채워짐",
+            page.input_value('form[data-form="sms-unified"] input[name="keyword"]') == "에버온"
+            and page.input_value('form[data-form="sms-unified"] input[name="replacement"]') == "전기차 충전"
+            and page.input_value('form[data-form="sms-unified"] select[name="bookId"]') == BOOK_SOEUN
+            and page.input_value('form[data-form="sms-unified"] select[name="categoryId"]') == "cat_18")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "EV 충전")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_6")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(240)
+    uni_edit = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.pattern === '에버온').map(r => r.replacement),
+      routes: (ex.smsRoutes || []).filter(r => r.keyword === '에버온').map(r => r.bookId),
+      cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '에버온').map(r => r.categoryId)}; }""")
+    r.check("통합 규칙 수정 — 제목 EV 충전 · 은호 · 식비 · 마트·장보기 반영(중복 없이 1건)",
+            uni_edit["rep"] == ["EV 충전"] and uni_edit["routes"] == [BOOK_EUNHO] and uni_edit["cats"] == ["cat_6"]
+            and "EV 충전" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').inner_text(),
+            str(uni_edit))
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(220)
+    off_state = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.find(r => r.pattern === '에버온').active,
+      route: (ex.smsRoutes || []).find(r => r.keyword === '에버온').active,
+      cat: (ex.smsCategoryRules || []).find(r => r.keyword === '에버온').active}; }""")
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 30,000원 일시불 12/19 14:32 (주)에버온')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
+    t_off = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    r.check("통합 규칙 끄기 — 카드 꺼짐 표시 · 세 저장소 active:false · 테스터에서 제목 치환 미적용",
+            "꺼짐" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').inner_text()
+            and off_state["rep"] is False and off_state["route"] is False and off_state["cat"] is False
+            and "EV 충전" not in t_off and "전기차 충전" not in t_off,
+            str(off_state) + " / " + t_off)
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(220)
+    r.check("통합 규칙 다시 켜기", "사용 중" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').inner_text())
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
+    del_confirm = page.locator('[data-action="confirm-ok"]').count() == 1 and "문자 자동화 규칙 삭제" in page.inner_text('#modalRoot')
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    del_state = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.pattern === '에버온').length,
+      routes: (ex.smsRoutes || []).filter(r => r.keyword === '에버온').length,
+      cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '에버온').length}; }""")
+    r.check("통합 규칙 삭제 — 확인 후 치환·이동·분류 연결 설정 모두 제거",
+            del_confirm and del_state == {"rep": 0, "routes": 0, "cats": 0}
+            and page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').count() == 0,
+            str(del_state))
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    r.check("정리 — 추가했던 통합 규칙 삭제 후 통합 카드 3건(데모 기본) · 가로 넘침 0",
+            page.locator('#viewRoot .sms-uni-row').count() == 3 and r.overflow(page) <= 0 and len(demo_sms_routes(page)) == 0,
+            f"{page.locator('#viewRoot .sms-uni-row').count()} / overflow={r.overflow(page)}")
 
     # --- Excel 백업 내보내기 ---
     open_settings_tab(page, "excel")
@@ -2604,34 +2668,48 @@ def run_supabase_mock(browser):
     r.check("mock 고정 금액 반영 취소 → 거래 삭제", not any(t.get("merchant") == "월세" for t in mock.rows["ledger_transactions"]))
     open_settings_tab(page, "sms"); page.wait_for_timeout(180)
     n_sms_m = len(mock.rows["ledger_sms_rules"])
+    # 제외 규칙 — 별도 섹션 그대로 동작 (ledger_sms_rules exclude)
     page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA문자규칙")
-    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace")
-    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "QA패턴")
-    page.fill('form[data-form="sms-rule"] input[name="replacement"]', "QA치환")
+    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA제외규칙")
+    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "QA정수기")
     page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(750)
-    r.check("mock 문자 규칙 추가 → ledger_sms_rules INSERT", len(mock.rows["ledger_sms_rules"]) == n_sms_m + 1 and any(r0.get("name") == "QA문자규칙" and r0.get("rule_type") == "replace" for r0 in mock.rows["ledger_sms_rules"]))
-    page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-toggle"]').click(); page.wait_for_timeout(700)
-    r.check("mock 문자 규칙 켜기/끄기 UPDATE", any(r0.get("name") == "QA문자규칙" and r0.get("is_active") is False for r0 in mock.rows["ledger_sms_rules"]))
-    page.locator('#viewRoot .settings-row', has_text="QA문자규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
+    r.check("mock 제외 규칙 추가 → ledger_sms_rules INSERT(exclude)",
+            len(mock.rows["ledger_sms_rules"]) == n_sms_m + 1 and any(r0.get("name") == "QA제외규칙" and r0.get("rule_type") == "exclude" and r0.get("pattern") == "QA정수기" for r0 in mock.rows["ledger_sms_rules"]))
+    page.locator('#viewRoot .settings-row', has_text="QA제외규칙").first.locator('[data-action="sms-toggle"]').click(); page.wait_for_timeout(700)
+    r.check("mock 제외 규칙 켜기/끄기 UPDATE", any(r0.get("name") == "QA제외규칙" and r0.get("is_active") is False for r0 in mock.rows["ledger_sms_rules"]))
+    page.locator('#viewRoot .settings-row', has_text="QA제외규칙").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
-    r.check("mock 문자 규칙 삭제 → DELETE", len(mock.rows["ledger_sms_rules"]) == n_sms_m)
+    r.check("mock 제외 규칙 삭제 → DELETE", len(mock.rows["ledger_sms_rules"]) == n_sms_m)
 
-    # 자동 이동 규칙 — 추가 SQL 없이 ledger_settings.extra.smsRoutes 저장(POST upsert)
-    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(150)
-    page.fill('form[data-form="sms-route"] input[name="keyword"]', "QA자동이동")
-    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_SOI)
-    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(750)
-    route_posts = [q for q in mock.rest("ledger_settings", "POST") if isinstance(q["body"], list) and (q["body"][0].get("extra") or {}).get("smsRoutes")]
-    saved_routes = (route_posts[-1]["body"][0]["extra"]["smsRoutes"] if route_posts else [])
-    r.check("mock 자동 이동 규칙 추가 → ledger_settings.extra.smsRoutes 저장(추가 SQL 없음)",
-            any(x.get("keyword") == "QA자동이동" and x.get("bookId") == BOOK_SOI for x in saved_routes)
-            and "QA자동이동" in page.inner_text('#viewRoot'), str(saved_routes)[:200])
-    page.locator('#viewRoot .sms-route-row', has_text="QA자동이동").first.locator('[data-action="sms-route-delete"]').click(); page.wait_for_timeout(150)
+    # 통합 문자 자동화 규칙 — 치환은 ledger_sms_rules, 이동·분류는 ledger_settings.extra(POST upsert) 로 동시 저장
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(150)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "QA자동이동")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "QA자동이동치환")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_SOI)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value=mock.cat_mart)
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(750)
+    mock_extra1 = (mock.rows["ledger_settings"][0].get("extra") or {})
+    mock_routes1 = mock_extra1.get("smsRoutes") or []
+    mock_cats1 = mock_extra1.get("smsCategoryRules") or []
+    r.check("mock 통합 규칙 추가 — ledger_sms_rules replace INSERT + extra.smsRoutes·smsCategoryRules 저장(추가 SQL 없음)",
+            len(mock.rows["ledger_sms_rules"]) == n_sms_m + 1
+            and any(r0.get("rule_type") == "replace" and r0.get("pattern") == "QA자동이동" and r0.get("replacement") == "QA자동이동치환" and r0.get("target_field") == "merchant" for r0 in mock.rows["ledger_sms_rules"])
+            and any(x.get("keyword") == "QA자동이동" and x.get("bookId") == BOOK_SOI for x in mock_routes1)
+            and any(x.get("keyword") == "QA자동이동" and x.get("categoryId") == mock.cat_mart and "마트·장보기" in x.get("categoryName", "") for x in mock_cats1)
+            and "QA자동이동" in page.inner_text('#viewRoot'), str(mock_routes1)[:200] + " / " + str(mock_cats1)[:200])
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA자동이동"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(700)
+    mock_extra2 = (mock.rows["ledger_settings"][0].get("extra") or {})
+    r.check("mock 통합 규칙 끄기 — ledger_sms_rules is_active:false + extra 규칙 active:false",
+            any(r0.get("pattern") == "QA자동이동" and r0.get("is_active") is False for r0 in mock.rows["ledger_sms_rules"])
+            and all(x.get("active") is False for x in (mock_extra2.get("smsRoutes") or []) if x.get("keyword") == "QA자동이동")
+            and all(x.get("active") is False for x in (mock_extra2.get("smsCategoryRules") or []) if x.get("keyword") == "QA자동이동"))
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="QA자동이동"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(750)
-    set_posts = [q for q in mock.rest("ledger_settings", "POST") if isinstance(q["body"], list)]
-    last_extra = (set_posts[-1]["body"][0].get("extra") or {}) if set_posts else {}
-    r.check("mock 자동 이동 규칙 삭제 → ledger_settings.extra.smsRoutes 비움", not (last_extra.get("smsRoutes") or []), str(last_extra.get("smsRoutes")))
+    mock_extra3 = (mock.rows["ledger_settings"][0].get("extra") or {})
+    r.check("mock 통합 규칙 삭제 — ledger_sms_rules DELETE + extra.smsRoutes·smsCategoryRules 비움",
+            len(mock.rows["ledger_sms_rules"]) == n_sms_m
+            and not (mock_extra3.get("smsRoutes") or []) and not (mock_extra3.get("smsCategoryRules") or []),
+            str(mock_extra3)[:200])
 
     # 6) 내역 선택 모드 — 실DB 일괄 upsert/delete
     select_book(page, BOOK_SOI)
@@ -6238,118 +6316,54 @@ def run_round13_demo(browser, name, width, height):
             del_confirm and page.evaluate("(id) => !JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).recurring.some(x => x.id === id)", added_id)
             and "QA고정모달수정" not in page.inner_text('#viewRoot'))
 
-    # ================= 3) 문자 인식 규칙 — 제목 변환 + 키워드→분류 자동 지정 =================
+    # ================= 3) 문자 자동화 통합 규칙 — 제목 치환·가계부 이동·분류 자동 지정 한 번에 =================
     open_settings_tab(page, "sms"); page.wait_for_timeout(220)
-    r.check("문자 인식 규칙 — 키워드 → 분류 자동 지정 카드·추가 버튼 표시",
-            page.locator('#viewRoot .sms-categories-card').count() == 1 and page.locator('#viewRoot [data-action="sms-cat-add"]').count() == 1
-            and "키워드 → 분류 자동 지정" in page.inner_text('#viewRoot'))
+    r.check("문자 자동화 통합 규칙 카드·추가 버튼 + 제외 규칙 카드 표시(데모 치환 3건이 통합 카드 3건으로 병합)",
+            page.locator('#viewRoot .sms-unified-card').count() == 1 and page.locator('#viewRoot [data-action="sms-unified-add"]').count() == 1
+            and page.locator('#viewRoot .sms-uni-row').count() == 3 and page.locator('#viewRoot .sms-exclude-card').count() == 1)
 
-    # 치환(제목 변환) 규칙 모달 — 직관적 옵션/예시/예시 채우기
-    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(180)
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(180)
     rule_ui = page.evaluate("""() => {
-      const f = document.querySelector('form[data-form="sms-rule"]');
-      const o = sel => Array.from(f.querySelectorAll(sel + ' option')).map(e => [e.value, e.textContent.trim()]);
-      return { types: o('select[name="ruleType"]'), targets: o('select[name="targetField"]'),
-        phPattern: f.querySelector('input[name="pattern"]').placeholder, phRepl: f.querySelector('input[name="replacement"]').placeholder, sampleBtn: f.querySelectorAll('[data-action="sms-rule-sample"]').length };
+      const f = document.querySelector('form[data-form="sms-unified"]');
+      const o = sel => Array.from(f.querySelectorAll(sel + ' option')).map(e => e.textContent.trim());
+      return { kw: f.querySelector('input[name="keyword"]') ? 1 : 0, rep: f.querySelector('input[name="replacement"]') ? 1 : 0,
+        phKw: f.querySelector('input[name="keyword"]').placeholder, phRep: f.querySelector('input[name="replacement"]').placeholder,
+        books: o('select[name="bookId"]'), cats: o('select[name="categoryId"]'), active: f.querySelector('input[name="active"]').checked };
     }""")
-    r.check("문자 규칙 모달 — 규칙 유형 '치환 (제목 변환)' · 대상 '가맹점/제목 (merchant)' 옵션",
-            ["replace", "치환 (제목 변환)"] in rule_ui["types"] and any(v == "merchant" and "가맹점/제목" in t for v, t in rule_ui["targets"]), str(rule_ui))
-    r.check("문자 규칙 모달 — 예시 플레이스홀더(12월-**98-0491 → 소이폰비) · 예시 채우기 버튼",
-            "12월-**98-0491" in rule_ui["phPattern"] and "소이폰비" in rule_ui["phRepl"] and rule_ui["sampleBtn"] == 1, str(rule_ui))
-    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace"); page.wait_for_timeout(120)
-    r.check("규칙 유형 '치환' 선택 시 대상 기본값 자동으로 가맹점/제목(merchant) 설정",
-            page.input_value('form[data-form="sms-rule"] select[name="targetField"]') == "merchant")
-    page.click('form[data-form="sms-rule"] [data-action="sms-rule-sample"]'); page.wait_for_timeout(150)
-    sampled = page.evaluate("""() => { const f = document.querySelector('form[data-form="sms-rule"]'); const g = n => f.querySelector('[name="' + n + '"]').value; return {ruleType: g('ruleType'), matchMode: g('matchMode'), pattern: g('pattern'), replacement: g('replacement'), targetField: g('targetField'), name: g('name')}; }""")
-    r.check("'제목 변환 예시 채우기' → 패턴 12월-**98-0491 · 치환 값 소이폰비 · 대상 merchant · 규칙 유형 replace",
-            sampled["ruleType"] == "replace" and sampled["matchMode"] == "contains" and sampled["pattern"] == "12월-**98-0491" and sampled["replacement"] == "소이폰비" and sampled["targetField"] == "merchant" and bool(sampled["name"]), str(sampled))
-    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(280)
-    saved_rule = page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-demo-v1')).smsRules.find(x => x.pattern === '12월-**98-0491') || null")
-    rule_row = page.locator('#viewRoot .settings-row', has_text="소이폰비").first
-    r.check("제목 변환 규칙 저장 — 대상 가맹점/제목 · 목록 행에 '대상 가맹점/제목' 표시",
-            bool(saved_rule) and saved_rule.get("ruleType") == "replace" and saved_rule.get("targetField") == "merchant" and saved_rule.get("replacement") == "소이폰비"
-            and rule_row.count() == 1 and "가맹점/제목" in rule_row.inner_text(), str(saved_rule)[:200])
+    r.check("통합 규칙 모달 — 키워드·제목 치환 입력 + 가계부 드롭다운(변경 안 함+4개)",
+            rule_ui["kw"] == 1 and rule_ui["rep"] == 1 and "에버온" in rule_ui["phKw"] and "전기차 충전" in rule_ui["phRep"]
+            and rule_ui["books"] == ["변경 안 함"] + list(BOOK_NAMES) and rule_ui["active"] is True, str(rule_ui)[:260])
+    r.check("통합 규칙 모달 — 분류 드롭다운 '변경 안 함' + '대분류 > 소분류' 형식",
+            rule_ui["cats"][0] == "변경 안 함" and any(c == "식비 > 마트·장보기" for c in rule_ui["cats"])
+            and any(c == "생활 > 통신비" for c in rule_ui["cats"]) and any(c == "교통 > 주유" for c in rule_ui["cats"]),
+            str(rule_ui["cats"][:6]))
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(120)
+    err_kw = page.inner_text('form[data-form="sms-unified"] .form-error')
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "빈동작")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(120)
+    err_act = page.inner_text('form[data-form="sms-unified"] .form-error')
+    r.check("통합 규칙 저장 검증 — 키워드 필수 · 치환/가계부/분류 중 1개 이상 필수",
+            "키워드" in err_kw and "하나 이상" in err_act, f"{err_kw!r} / {err_act!r}")
 
-    # 분류 자동 지정 규칙 추가 — 코스트코 → 식비 · 마트·장보기
-    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(180)
-    r.check("분류 자동 지정 규칙 모달 — 키워드 입력 + 분류 2단 선택 버튼",
-            page.locator('#smsCatModal').count() == 1 and page.locator('form[data-form="sms-category"] input[name="keyword"]').count() == 1
-            and page.locator('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]').count() == 1)
-    page.fill('form[data-form="sms-category"] input[name="keyword"]', "코스트코")
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="마트·장보기").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(260)
-    cats1 = demo_sms_category_rules(page)
-    row1 = page.locator('#viewRoot .sms-category-row[data-cat-rule-keyword="코스트코"]').first
-    r.check("분류 규칙 추가 — '코스트코' → 식비 · 마트·장보기(cat_6) · extra.smsCategoryRules priority 10",
-            len(cats1) == 1 and cats1[0].get("keyword") == "코스트코" and cats1[0].get("categoryId") == "cat_6" and cats1[0].get("priority") == 10
-            and "마트·장보기" in cats1[0].get("categoryName", "") and row1.count() == 1 and "마트·장보기" in row1.inner_text(), str(cats1))
-    # 두 번째 규칙 — 소이폰비 → 생활 · 통신비(cat_10)
-    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(160)
-    page.fill('form[data-form="sms-category"] input[name="keyword"]', "소이폰비")
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="생활").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="통신비").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(260)
-    # 세 번째 규칙 — 스타벅스 → 식비 · 카페·간식(cat_9)
-    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(160)
-    page.fill('form[data-form="sms-category"] input[name="keyword"]', "스타벅스")
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="카페·간식").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(260)
-    cats3 = demo_sms_category_rules(page)
-    order1 = page.eval_on_selector_all('#viewRoot .sms-category-row', "els => els.map(e => e.dataset.catRuleKeyword + '>' + e.dataset.catRuleCategory)")
-    r.check("분류 규칙 3개 추가 — 추가 순서대로 우선순위 10/20/30 · 소이폰비 cat_10 · 스타벅스 cat_9",
-            len(cats3) == 3 and [c.get("priority") for c in cats3] == [10, 20, 30]
-            and order1 == ["코스트코>cat_6", "소이폰비>cat_10", "스타벅스>cat_9"], str(order1))
-    up_dis = page.locator('#viewRoot .sms-category-row').first.locator('[data-action="sms-cat-up"]').is_disabled()
-    down_dis = page.locator('#viewRoot .sms-category-row').last.locator('[data-action="sms-cat-down"]').is_disabled()
-    star_id = cats3[2]["id"]
-    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-up"]').click(); page.wait_for_timeout(220)
-    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-up"]').click(); page.wait_for_timeout(220)
-    order2 = page.eval_on_selector_all('#viewRoot .sms-category-row', "els => els.map(e => e.dataset.catRuleKeyword)")
-    cats_up = demo_sms_category_rules(page)
-    r.check("분류 규칙 ↑ 정렬 — 스타벅스가 맨 위로 · 우선순위 재부여(10/20/30) · 첫 행 ↑/마지막 행 ↓ 비활성",
-            order2 == ["스타벅스", "코스트코", "소이폰비"] and [c.get("priority") for c in cats_up] == [10, 20, 30] and up_dis and down_dis, str([order2, [c.get('priority') for c in cats_up], up_dis, down_dis]))
-    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-down"]').click(); page.wait_for_timeout(200)
-    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star_id}"] [data-action="sms-cat-down"]').click(); page.wait_for_timeout(200)
-    order3 = page.eval_on_selector_all('#viewRoot .sms-category-row', "els => els.map(e => e.dataset.catRuleKeyword)")
-    r.check("분류 규칙 ↓ 정렬 — 원래 순서 복귀", order3 == ["코스트코", "소이폰비", "스타벅스"], str(order3))
+    # 규칙 A: 12월-**98-0491 → 소이폰비 / 은호 / 생활 · 통신비(cat_10) — 세 동작 한 번에
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "12월-**98-0491")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "소이폰비")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_10")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(280)
+    saved_a = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace' && r.pattern === '12월-**98-0491'),
+      routes: (ex.smsRoutes || []).filter(r => r.keyword === '12월-**98-0491'),
+      cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '12월-**98-0491')}; }""")
+    row_a = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"]').first
+    r.check("통합 규칙 A 저장 — 제목 소이폰비(merchant) · 은호 가계부 · 생활 > 통신비(cat_10) · priority 40",
+            len(saved_a["rep"]) == 1 and saved_a["rep"][0].get("replacement") == "소이폰비" and saved_a["rep"][0].get("targetField") == "merchant" and saved_a["rep"][0].get("priority") == 40
+            and len(saved_a["routes"]) == 1 and saved_a["routes"][0].get("bookId") == BOOK_EUNHO and saved_a["routes"][0].get("priority") == 40
+            and len(saved_a["cats"]) == 1 and saved_a["cats"][0].get("categoryId") == "cat_10" and saved_a["cats"][0].get("priority") == 40
+            and row_a.count() == 1 and "소이폰비" in row_a.inner_text() and "은호" in row_a.inner_text() and "생활 > 통신비" in row_a.inner_text(),
+            str(saved_a)[:320])
 
-    # 수정 — 코스트코 규칙 분류를 외식으로 바꿨다가 되돌리기
-    costco_id = cats3[0]["id"]
-    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{costco_id}"] [data-action="sms-cat-edit"]').click(); page.wait_for_timeout(180)
-    r.check("분류 규칙 수정 모달 — 기존 키워드·분류 라벨 채워짐",
-            page.input_value('form[data-form="sms-category"] input[name="keyword"]') == "코스트코"
-            and "마트·장보기" in page.inner_text('form[data-form="sms-category"] [data-picker="category"] .tx-pick-label'))
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="외식").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(250)
-    cats_edit = demo_sms_category_rules(page)
-    r.check("분류 규칙 수정 — 코스트코 → 식비 · 외식(cat_7) 반영·저장",
-            cats_edit[0].get("categoryId") == "cat_7" and "외식" in cats_edit[0].get("categoryName", "") and "외식" in page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{costco_id}"]').inner_text(), str(cats_edit[0]))
-    page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{costco_id}"] [data-action="sms-cat-edit"]').click(); page.wait_for_timeout(180)
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="마트·장보기").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(250)
-    r.check("분류 규칙 수정 되돌림 — 코스트코 → 마트·장보기(cat_6)", demo_sms_category_rules(page)[0].get("categoryId") == "cat_6")
-
-    # 가계부 자동 이동 규칙 — 소이폰비 → 은호
-    page.click('#viewRoot [data-action="sms-route-add"]'); page.wait_for_timeout(160)
-    page.fill('form[data-form="sms-route"] input[name="keyword"]', "소이폰비")
-    page.select_option('form[data-form="sms-route"] select[name="bookId"]', value=BOOK_EUNHO)
-    page.click('form[data-form="sms-route"] button[type="submit"]'); page.wait_for_timeout(240)
-
-    # ================= 문자 테스터: 치환(제목) → 자동 분류 → 자동 이동 연쇄 =================
+    # 문자 테스터: 치환(제목) → 자동 분류 → 자동 이동 연쇄
     page.fill('#smsTestInput', '[신한카드] 승인 홍*동 9,900원 일시불 12/19 14:32 12월-**98-0491')
     page.fill('#smsTestOwner', '')
     page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
@@ -6359,74 +6373,114 @@ def run_round13_demo(browser, name, width, height):
     kv_route = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
     kv_book = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
     r.check("문자 테스터 연쇄 — 제목 치환(12월-**98-0491 → 소이폰비) → 자동 분류(생활 · 통신비) → 자동 이동(은호)",
-            "인식 성공" in t_chain and "소이폰비" in kv_merchant and "소이폰비" in kv_cat and "통신비" in kv_cat
-            and "소이폰비" in kv_route and "은호" in kv_route and "은호" in kv_book and "자동 이동 규칙" in kv_book,
+            "인식 성공" in t_chain and "소이폰비" in kv_merchant and "통신비" in kv_cat and "은호" in kv_route and "은호" in kv_book,
             f"merchant={kv_merchant!r} cat={kv_cat!r} route={kv_route!r} book={kv_book!r}")
 
-    # 자동 분류 — 키워드 매칭(원문/가맹점) + 대소문자 무시(치환된 제목에서도)
+    # 규칙 B: 분류만 — 코스트코 → 식비 > 마트·장보기(cat_6)
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "코스트코")
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_6")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(250)
+    saved_b = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => r.pattern),
+      routes: (ex.smsRoutes || []).filter(r => r.keyword === '코스트코'),
+      cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '코스트코')}; }""")
+    row_b = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="코스트코"]').first
+    r.check("통합 규칙 B(분류만) 저장 — extra.smsCategoryRules만 생성(치환·이동 없음) · priority 50",
+            "코스트코" not in saved_b["rep"] and len(saved_b["routes"]) == 0 and len(saved_b["cats"]) == 1
+            and saved_b["cats"][0].get("categoryId") == "cat_6" and saved_b["cats"][0].get("priority") == 50
+            and row_b.count() == 1 and "교통" not in row_b.inner_text() and "우선순위 5" in row_b.inner_text(),
+            str(saved_b)[:300])
     page.fill('#smsTestInput', '[신한카드] 승인 홍*동 85,000원 일시불 12/19 14:32 (주)코스트코 강남점')
     page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(180)
     kv_cat2 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
-    r.check("문자 테스터 — 키워드 '코스트코' → 자동 분류 식비 · 마트·장보기 미리보기", "코스트코" in kv_cat2 and "마트·장보기" in kv_cat2, kv_cat2)
-    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 6,100원 일시불 12/19 14:32 STARBUCKS 강남')
-    # 영문 대소문자 무시 원문 치환 규칙 추가(starbucks → 스타벅스) — contains 는 공백·대소문자 무시
-    page.click('#viewRoot [data-action="sms-add"]'); page.wait_for_timeout(160)
-    page.fill('form[data-form="sms-rule"] input[name="name"]', "QA영문 표기")
-    page.select_option('form[data-form="sms-rule"] select[name="ruleType"]', value="replace"); page.wait_for_timeout(100)
-    page.fill('form[data-form="sms-rule"] input[name="pattern"]', "starbucks")
-    page.fill('form[data-form="sms-rule"] input[name="replacement"]', "스타벅스")
-    page.fill('form[data-form="sms-rule"] input[name="priority"]', "5")
-    page.select_option('form[data-form="sms-rule"] select[name="targetField"]', value="raw")
-    page.click('form[data-form="sms-rule"] button[type="submit"]'); page.wait_for_timeout(250)
+    r.check("문자 테스터 — 키워드 '코스트코' → 자동 분류 식비 · 마트·장보기", "코스트코" in kv_cat2 and "마트·장보기" in kv_cat2, kv_cat2)
+
+    # 규칙 B 수정 — 분류를 식비 > 외식(cat_7)으로 바꿨다가 되돌리기
+    row_b.locator('[data-action="sms-unified-edit"]').click(); page.wait_for_timeout(180)
+    r.check("통합 규칙 수정 모달 — 기존 키워드·분류 값 채워짐(제목 치환·가계부는 비어 있음)",
+            page.input_value('form[data-form="sms-unified"] input[name="keyword"]') == "코스트코"
+            and page.input_value('form[data-form="sms-unified"] input[name="replacement"]') == ""
+            and page.input_value('form[data-form="sms-unified"] select[name="bookId"]') == ""
+            and page.input_value('form[data-form="sms-unified"] select[name="categoryId"]') == "cat_6")
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_7")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(250)
+    cats_edit = demo_sms_category_rules(page)
+    r.check("통합 규칙 수정 — 코스트코 → 식비 · 외식(cat_7) 반영(1건 유지)",
+            len(cats_edit) == 2 and any(c.get("keyword") == "코스트코" and c.get("categoryId") == "cat_7" and "외식" in c.get("categoryName", "") for c in cats_edit)
+            and "외식" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="코스트코"]').inner_text(), str(cats_edit)[:260])
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="코스트코"] [data-action="sms-unified-edit"]').click(); page.wait_for_timeout(180)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_6")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(250)
+    r.check("통합 규칙 수정 되돌림 — 코스트코 → 마트·장보기(cat_6)", any(c.get("keyword") == "코스트코" and c.get("categoryId") == "cat_6" for c in demo_sms_category_rules(page)))
+
+    # 규칙 C: 가계부만 — 이마트 → 소이
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "이마트")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_SOI)
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(250)
+    saved_c = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => r.pattern),
+      routes: (ex.smsRoutes || []).filter(r => r.keyword === '이마트'),
+      cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '이마트')}; }""")
+    r.check("통합 규칙 C(가계부만) 저장 — extra.smsRoutes만 생성(치환·분류 없음) · priority 60",
+            "이마트" not in saved_c["rep"] and len(saved_c["routes"]) == 1 and saved_c["routes"][0].get("bookId") == BOOK_SOI and saved_c["routes"][0].get("priority") == 60
+            and len(saved_c["cats"]) == 0 and page.locator('#viewRoot .sms-uni-row[data-uni-keyword="이마트"]').count() == 1,
+            str(saved_c)[:300])
+
+    # ↑↓ 우선순위 — 이마트 규칙을 한 칸 위로: 통합 순서 + 세 저장소 priority 재부여
+    order1 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="이마트"] [data-action="sms-unified-up"]').click(); page.wait_for_timeout(220)
+    order2 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    prio_m = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => r.priority),
+      routes: (ex.smsRoutes || []).map(r => r.priority), cats: (ex.smsCategoryRules || []).map(r => r.priority)}; }""")
+    r.check("통합 규칙 ↑ 이동 — 이마트가 코스트코 위로 + priority 10~60 재부여",
+            order1 == ["스타벅스", "GS\\d{2}", "쿠팡", "12월-**98-0491", "코스트코", "이마트"]
+            and order2 == ["스타벅스", "GS\\d{2}", "쿠팡", "12월-**98-0491", "이마트", "코스트코"]
+            and prio_m["rep"] == [10, 20, 30, 40] and prio_m["routes"] == [40, 50] and prio_m["cats"] == [40, 60],
+            str([order2, prio_m]))
+    up_first_dis = page.locator('#viewRoot .sms-uni-row').first.locator('[data-action="sms-unified-up"]').is_disabled()
+    down_last_dis = page.locator('#viewRoot .sms-uni-row').last.locator('[data-action="sms-unified-down"]').is_disabled()
+    r.check("통합 규칙 첫 행 ↑ · 마지막 행 ↓ 비활성", up_first_dis and down_last_dis, f"{up_first_dis}/{down_last_dis}")
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="이마트"] [data-action="sms-unified-down"]').click(); page.wait_for_timeout(220)
+    order3 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    r.check("통합 규칙 ↓ 이동 — 원래 순서 복귀", order3 == order1, str(order3))
+
+    # 끄기 — 세 저장소 active:false + 테스터 미적용 + 카드 꺼짐
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(220)
+    off_a = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.find(r => r.pattern === '12월-**98-0491').active,
+      route: (ex.smsRoutes || []).find(r => r.keyword === '12월-**98-0491').active,
+      cat: (ex.smsCategoryRules || []).find(r => r.keyword === '12월-**98-0491').active}; }""")
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 9,900원 일시불 12/19 14:32 12월-**98-0491')
     page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(180)
-    t_star = page.inner_text('#smsTestResult')
-    kv_mer_star = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
-    kv_cat3 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
-    r.check("문자 테스터 — 영문 대소문자 무시 치환('STARBUCKS'→'스타벅스') 후 자동 분류(카페·간식)",
-            "스타벅스" in kv_mer_star and "스타벅스" in kv_cat3 and "카페·간식" in kv_cat3, f"merchant={kv_mer_star!r} cat={kv_cat3!r}")
+    t_off_mer = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    t_off_cat = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("통합 규칙 끄기 — 카드 꺼짐 · 세 저장소 active:false · 테스터 제목 치환·자동 분류 미적용",
+            "꺼짐" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"]').inner_text()
+            and off_a["rep"] is False and off_a["route"] is False and off_a["cat"] is False
+            and "소이폰비" not in t_off_mer and "매칭 없음" in t_off_cat,
+            str(off_a) + " / " + t_off_mer + " / " + t_off_cat)
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="12월-**98-0491"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(220)
 
-    # 우선순위 적용 — 스타벅스 → 외식 규칙을 추가하고 맨 위로 올리면 테스터 자동 분류가 바뀜
-    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(160)
-    page.fill('form[data-form="sms-category"] input[name="keyword"]', "스타벅스")
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="외식").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(250)
-    cats4 = demo_sms_category_rules(page)
-    star2_id = cats4[-1]["id"]
-    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
-    kv_before_up = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
-    for _ in range(3):
-        page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{star2_id}"] [data-action="sms-cat-up"]').click(); page.wait_for_timeout(200)
-    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(150)
-    kv_after_up = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
-    r.check("문자 테스터 — 자동 분류 우선순위(↑)상 먼저 일치하는 규칙(카페·간식 → 외식) 미리보기",
-            "카페·간식" in kv_before_up and "외식" in kv_after_up and "카페·간식" not in kv_after_up, f"before={kv_before_up!r} after={kv_after_up!r}")
-    r.check("문자 인식 규칙 화면(분류 자동 지정 포함) 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
-
-    # 삭제 — 확인 대화상자 후 모두 제거 + extra.smsCategoryRules 비움
+    # 삭제 — 규칙 A/B/C 각각 확인 대화상자 후 세 저장소에서 연결 설정 정리
     del_ok = True
-    for cid in [c["id"] for c in demo_sms_category_rules(page)]:
-        row_del = page.locator(f'#viewRoot .sms-category-row[data-cat-rule-id="{cid}"]')
-        if row_del.count():
-            row_del.locator('[data-action="sms-cat-delete"]').click(); page.wait_for_timeout(140)
-            if page.locator('[data-action="confirm-ok"]').count() != 1:
-                del_ok = False; break
-            page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    cats_after = demo_sms_category_rules(page)
-    r.check("분류 자동 지정 규칙 삭제 — 확인 대화상자 후 모두 제거 + extra.smsCategoryRules 비움",
-            del_ok and len(cats_after) == 0 and page.locator('#viewRoot .sms-category-row').count() == 0, str(cats_after))
-    # 정리: 추가했던 제목 변환 규칙·영문 규칙·자동 이동 규칙 삭제
-    page.locator('#viewRoot .settings-row', has_text="소이폰비").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    page.locator('#viewRoot .settings-row', has_text="QA영문 표기").first.locator('[data-action="sms-delete"]').click(); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    page.locator('#viewRoot .sms-route-row', has_text="소이폰비").first.locator('[data-action="sms-route-delete"]').click(); page.wait_for_timeout(150)
-    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
-    r.check("정리 — 제목 변환 규칙·영문 규칙·자동 이동 규칙 삭제 후 잔여 0",
-            page.locator('#viewRoot .settings-row', has_text="소이폰비").count() == 0 and page.locator('#viewRoot .settings-row', has_text="QA영문 표기").count() == 0
-            and page.locator('#viewRoot .sms-route-row').count() == 0)
+    for kw in ["12월-**98-0491", "코스트코", "이마트"]:
+        row_del = page.locator(f'#viewRoot .sms-uni-row[data-uni-keyword="{kw}"]')
+        row_del.locator('[data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
+        if page.locator('[data-action="confirm-ok"]').count() != 1:
+            del_ok = False; break
+        page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(220)
+    after_del = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => r.pattern),
+      routes: ex.smsRoutes || [], cats: ex.smsCategoryRules || []}; }""")
+    r.check("통합 규칙 삭제 — 추가한 A/B/C 모두 제거 · 데모 기본 치환 3건만 남음 · extra 비움",
+            del_ok and sorted(after_del["rep"]) == sorted(["스타벅스", "GS\\d{2}", "쿠팡"])
+            and after_del["routes"] == [] and after_del["cats"] == []
+            and page.locator('#viewRoot .sms-uni-row').count() == 3,
+            str(after_del)[:260])
+    r.check("문자 자동화 통합 규칙 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
     ctx.close()
     return r
 
@@ -6454,35 +6508,124 @@ def run_round13_supabase_mock(browser):
     page.wait_for_timeout(400)
     page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
     open_settings_tab(page, "sms"); page.wait_for_timeout(200)
-    page.click('#viewRoot [data-action="sms-cat-add"]'); page.wait_for_timeout(180)
-    page.fill('form[data-form="sms-category"] input[name="keyword"]', "코스트코")
-    page.click('form[data-form="sms-category"] [data-action="open-picker"][data-picker="category"]'); page.wait_for_timeout(200)
-    page.locator('#txPickerModal .picker-group-btn', has_text="식비").first.click(); page.wait_for_timeout(120)
-    page.locator('#txPickerModal .pick-card', has_text="마트·장보기").first.click(); page.wait_for_timeout(90)
-    page.click('#txPickerModal [data-action="picker-done"]'); page.wait_for_timeout(130)
-    page.click('form[data-form="sms-category"] button[type="submit"]'); page.wait_for_timeout(800)
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(180)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "코스트코")
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value=mock.cat_mart)
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(800)
     set_posts = [q for q in mock.rest("ledger_settings", "POST") if isinstance(q["body"], list) and q["body"] and (q["body"][0].get("extra") or {}).get("smsCategoryRules")]
     saved_extra = (mock.rows["ledger_settings"][0].get("extra") or {})
     saved_rules = saved_extra.get("smsCategoryRules") or []
-    r.check("mock 분류 규칙 추가 → ledger_settings.extra.smsCategoryRules 저장(추가 SQL 없음)",
+    r.check("mock 통합 규칙(분류만) 추가 → ledger_settings.extra.smsCategoryRules 저장(추가 SQL 없음)",
             len(set_posts) >= 1 and len(saved_rules) == 1 and saved_rules[0].get("keyword") == "코스트코"
             and saved_rules[0].get("categoryId") == mock.cat_mart and "마트·장보기" in saved_rules[0].get("categoryName", "")
             and saved_rules[0].get("priority") == 10 and set_posts[-1]["body"][0].get("id") == 1,
             str(saved_rules))
-    r.check("mock 분류 규칙 — UI 행 표시('코스트코' → 식비 · 마트·장보기) · 가로 넘침 0",
-            page.locator('#viewRoot .sms-category-row[data-cat-rule-keyword="코스트코"]').count() == 1
-            and "마트·장보기" in page.locator('#viewRoot .sms-category-row[data-cat-rule-keyword="코스트코"]').inner_text()
+    r.check("mock 통합 규칙(분류만) — UI 행 표시('코스트코' → 식비 > 마트·장보기) · 가로 넘침 0",
+            page.locator('#viewRoot .sms-uni-row[data-uni-keyword="코스트코"]').count() == 1
+            and "마트·장보기" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="코스트코"]').inner_text()
             and r.overflow(page) <= 0)
     # 삭제 → extra.smsCategoryRules 비움 + DELETE 없이 ledger_settings upsert 1건
-    page.locator('#viewRoot .sms-category-row').first.locator('[data-action="sms-cat-delete"]').click(); page.wait_for_timeout(150)
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="코스트코"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(800)
     saved_extra2 = (mock.rows["ledger_settings"][0].get("extra") or {})
-    r.check("mock 분류 규칙 삭제 → ledger_settings.extra.smsCategoryRules 비움",
-            not (saved_extra2.get("smsCategoryRules") or []) and page.locator('#viewRoot .sms-category-row').count() == 0,
+    r.check("mock 통합 규칙 삭제 → ledger_settings.extra.smsCategoryRules 비움",
+            not (saved_extra2.get("smsCategoryRules") or []) and page.locator('#viewRoot .sms-uni-row').count() == 0,
             str(saved_extra2.get("smsCategoryRules")))
     writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "DELETE") and q["path"].startswith("/rest/v1/")]
     r.check("mock 분류 규칙 저장·삭제 — REST 쓰기는 ledger_settings upsert 뿐 · 운영 DB 쓰기 0회(mock 응답)",
             len(writes) >= 2 and all(q["path"].endswith("/ledger_settings") for q in writes), str([q["path"] for q in writes]))
+    ctx.close()
+    return r
+
+
+def run_sms_unified_legacy(browser, name, width, height):
+    """문자 자동화 통합 규칙 — 기존 저장소 3곳(치환·가계부 이동·분류)의 역호환 병합 + raw 치환 실효 키워드 (데모 390/1280)."""
+    r = Runner(f"smsuni-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"smsuni-{name}")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page)
+    page.evaluate("""(ids) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      s.smsRules = [
+        { id: 'lg_ex1', name: '정수기 렌탈 제외', ruleType: 'exclude', matchMode: 'contains', pattern: '정수기', replacement: '', targetField: 'raw', priority: 10, active: true, note: '' },
+        { id: 'lg_r1', name: '에버온 전기차', ruleType: 'replace', matchMode: 'contains', pattern: '에버온', replacement: '전기차 충전', targetField: 'raw', priority: 20, active: true, note: '' },
+        { id: 'lg_r2', name: '쿠팡 표기', ruleType: 'replace', matchMode: 'contains', pattern: '쿠팡', replacement: '온라인쇼핑 쿠팡', targetField: 'merchant', priority: 30, active: true, note: '' },
+        { id: 'lg_r3', name: '지하철', ruleType: 'replace', matchMode: 'contains', pattern: '지하철', replacement: '대중교통', targetField: 'merchant', priority: 60, active: false, note: '' },
+      ];
+      s.settings.extra = {
+        smsRoutes: [
+          { id: 'lg_rt1', keyword: '전기차 충전', bookId: ids.eunho, priority: 20 },
+          { id: 'lg_rt2', keyword: '쿠팡', bookId: ids.eunho, priority: 30 },
+          { id: 'lg_rt3', keyword: '이마트', bookId: ids.eunho, priority: 40 },
+        ],
+        smsCategoryRules: [
+          { id: 'lg_c1', keyword: '전기차 충전', categoryId: 'cat_6', categoryName: '식비 · 마트·장보기', priority: 20 },
+          { id: 'lg_c2', keyword: '쿠팡', categoryId: 'cat_6', categoryName: '식비 · 마트·장보기', priority: 30 },
+          { id: 'lg_c3', keyword: '이마트', categoryId: 'cat_6', categoryName: '식비 · 마트·장보기', priority: 40 },
+          { id: 'lg_c4', keyword: '스타벅스', categoryId: 'cat_9', categoryName: '식비 · 카페·간식', priority: 50 },
+        ],
+      };
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""", {"eunho": BOOK_EUNHO})
+    page.reload(wait_until="load"); page.wait_for_timeout(400)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+
+    rows = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => [e.dataset.uniKeyword, e.dataset.uniBook, e.dataset.uniCategory, e.dataset.uniActive])")
+    r.check("역호환 병합 — 치환(raw)+이동/분류(치환 결과 키워드) → 에버온 카드 1건 (키워드 에버온·가계부 은호·분류 cat_6)",
+            len(rows) == 5 and rows[0][0] == "에버온" and rows[0][1] == BOOK_EUNHO and rows[0][2] == "cat_6" and rows[0][3] == "1", str(rows))
+    r.check("역호환 병합 — 치환(merchant)+이동+분류(같은 키워드) → 쿠팡 카드 · 남는 이동+분류 → 이마트 카드 · 분류만 → 스타벅스 카드",
+            rows[1][0] == "쿠팡" and rows[1][1] == BOOK_EUNHO and rows[1][2] == "cat_6"
+            and rows[2][0] == "이마트" and rows[2][1] == BOOK_EUNHO and rows[2][2] == "cat_6"
+            and rows[3][0] == "스타벅스" and rows[3][1] == "" and rows[3][2] == "cat_9",
+            str(rows))
+    r.check("역호환 병합 — 꺼 둔 치환 규칙(지하철)은 꺼짐 카드로 유지 · 제외 규칙은 별도 섹션(통합 카드 아님)",
+            len(rows) == 5 and rows[4][0] == "지하철" and rows[4][3] == "0"
+            and "꺼짐" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="지하철"]').inner_text()
+            and page.locator('#viewRoot .sms-uni-row[data-uni-keyword="정수기"]').count() == 0
+            and page.locator('#viewRoot .sms-exclude-card [data-action="sms-edit"]').count() == 1,
+            str(rows))
+    loss_state = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').length, routes: (ex.smsRoutes || []).length, cats: (ex.smsCategoryRules || []).length }; }""")
+    r.check("역호환 병합 — 데이터 손실 0 (치환 3·이동 3·분류 4 저장소 그대로)",
+            loss_state == {"rep": 3, "routes": 3, "cats": 4}, str(loss_state))
+
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 30,000원 일시불 12/19 14:32 (주)에버온')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    t1 = page.inner_text('#smsTestResult')
+    kv_mer1 = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat1 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    kv_route1 = page.locator('#smsTestResult .kv.sms-test-route').inner_text()
+    r.check("raw 치환 규칙 — 테스터: 가맹점 전기차 충전 · 자동 분류 cat_6 · 자동 이동 은호 (실효 키워드 매칭)",
+            "인식 성공" in t1 and "전기차 충전" in kv_mer1 and "마트·장보기" in kv_cat1 and "전기차 충전" in kv_cat1
+            and "은호" in kv_route1 and "전기차 충전" in kv_route1,
+            f"mer={kv_mer1!r} cat={kv_cat1!r} route={kv_route1!r}")
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-edit"]').click(); page.wait_for_timeout(180)
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_SOEUN)
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(250)
+    after_edit = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => [r.pattern, r.replacement, r.targetField]),
+      routeKeywords: (ex.smsRoutes || []).map(r => [r.keyword, r.bookId]),
+      catKeywords: (ex.smsCategoryRules || []).map(r => [r.keyword, r.categoryId])}; }""")
+    rows2 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => [e.dataset.uniKeyword, e.dataset.uniBook, e.dataset.uniCategory])")
+    r.check("raw 치환 규칙 수정 — 카드 키워드 에버온 유지 · 이동/분류 키워드는 실효 키워드 '전기차 충전' 유지 · 가계부만 소은가게부로 변경",
+            len(rows2) == 5 and rows2[0][0] == "에버온" and rows2[0][1] == BOOK_SOEUN and rows2[0][2] == "cat_6"
+            and ["에버온", "전기차 충전", "raw"] in after_edit["rep"]
+            and ["전기차 충전", BOOK_SOEUN] in after_edit["routeKeywords"]
+            and ["전기차 충전", "cat_6"] in after_edit["catKeywords"],
+            str(after_edit)[:320])
+
+    page.reload(wait_until="load"); page.wait_for_timeout(450)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+    rows3 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => [e.dataset.uniKeyword, e.dataset.uniBook, e.dataset.uniCategory])")
+    r.check("새로고침 후 역호환 병합 유지 — 5건 · 에버온 행 소은가게부·cat_6 · 가로 넘침 0",
+            rows3 == rows2 and r.overflow(page) <= 0,
+            str(rows3) + " / overflow=" + str(r.overflow(page)))
     ctx.close()
     return r
 
@@ -9346,6 +9489,9 @@ def main() -> int:
             r_supa.check("운영 DB 쓰기 0회 (모든 REST 쓰기는 브라우저 mock 이 응답)", blocked_writes, f"mock writes={len(real_writes)}")
         if want("r13mock"):
             runners.append(run_round13_supabase_mock(browser))
+        if want("smsuni"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_sms_unified_legacy(browser, name, w, h))
         if want("supa"):
             runners.append(run_recurring_supabase_mock(browser))
             runners.append(run_settle_summary_supabase_mock(browser))

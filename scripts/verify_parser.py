@@ -144,6 +144,49 @@ def main() -> int:
         print("[FAIL] hardcoded secret")
         failed += 1
 
+    # --- 파이프라인 시나리오: 통합 규칙(제목 치환 + 가계부 이동 + 분류)이 이미 배포된 bright-function 순서에서 함께 동작하는지 ---
+    scen_ctx = quickjs.Context()
+    scen_ctx.eval("var module = {exports:{}}; var exports = module.exports;")
+    scen_ctx.eval(TS_JS.read_text(encoding="utf-8"))
+    pres = transpile(scen_ctx, parser_src, "parser.ts")
+    scen_ctx.eval("var __mods = {}; var __cache = {};")
+    scen_ctx.eval("function __require(n){ if (__cache[n]) return __cache[n]; var e = {}; __cache[n] = e; __mods[n](e, __require); return e; }")
+    scen_ctx.eval("__mods['./parser.ts'] = function(exports, require){ " + pres["code"] + "\n};")
+    scen_ctx.eval("var P = __require('./parser.ts');")
+    sms_text = "[신한카드] 승인 홍*동 30,000원 일시불 12/19 14:32 (주)에버온"
+
+    def _run_scen(rules, routes, cats):
+        scen_ctx.set("__sms", sms_text)
+        scen_ctx.set("__rules", json.dumps(rules))
+        scen_ctx.set("__rts", json.dumps(routes))
+        scen_ctx.set("__cats", json.dumps(cats))
+        out = scen_ctx.eval("JSON.stringify(P.processSms({text: __sms, receivedAt: new Date('2026-12-20T05:32:00Z')}, {rules: JSON.parse(__rules), cards: [], routes: JSON.parse(__rts), categoryRules: JSON.parse(__cats)}))")
+        return json.loads(out)
+
+    route_orig = [{"id": "rt", "keyword": "에버온", "bookId": "book_soeun", "priority": 10, "active": True}]
+    cat_orig = [{"id": "ct", "keyword": "에버온", "categoryId": "cat_ev", "categoryName": "교통 · 전기차 충전비", "priority": 10, "active": True}]
+    rule_merchant = [{"id": "rp", "name": "에버온 → 전기차 충전", "rule_type": "replace", "match_mode": "contains", "pattern": "에버온", "replacement": "전기차 충전", "target_field": "merchant", "priority": 10, "is_active": True}]
+    res_m = _run_scen(rule_merchant, route_orig, cat_orig)
+    ok_m = (res_m.get("status") == "ok" and res_m["parsed"]["merchant"] == "전기차 충전"
+            and res_m.get("route_book_id") == "book_soeun" and res_m.get("category_id") == "cat_ev")
+    print(f"[{'OK' if ok_m else 'FAIL'}] 파이프라인(가맹점 치환): 제목만 바뀌고 원문에 키워드가 남아 같은 키워드로 가계부 이동·분류도 함께 매칭(재배포 불필요)")
+    if not ok_m:
+        print("   ", json.dumps(res_m, ensure_ascii=False)[:300])
+        failed += 1
+
+    rule_raw = [dict(rule_merchant[0], target_field="raw")]
+    res_raw_bad = _run_scen(rule_raw, route_orig, cat_orig)
+    route_rep = [{"id": "rt", "keyword": "전기차 충전", "bookId": "book_soeun", "priority": 10, "active": True}]
+    cat_rep = [{"id": "ct", "keyword": "전기차 충전", "categoryId": "cat_ev", "categoryName": "교통 · 전기차 충전비", "priority": 10, "active": True}]
+    res_raw_fixed = _run_scen(rule_raw, route_rep, cat_rep)
+    ok_raw = (res_raw_bad.get("route_book_id") is None and res_raw_bad.get("category_id") is None
+              and res_raw_fixed.get("route_book_id") == "book_soeun" and res_raw_fixed.get("category_id") == "cat_ev"
+              and res_raw_fixed["parsed"]["merchant"] == "전기차 충전")
+    print(f"[{'OK' if ok_raw else 'FAIL'}] 파이프라인(원문 치환): 원래 키워드는 사라지므로 이동·분류 키워드는 치환 결과(전기차 충전)를 써야 매칭 — 앱의 실효 키워드 규칙과 일치")
+    if not ok_raw:
+        print("   ", json.dumps([res_raw_bad, res_raw_fixed], ensure_ascii=False)[:300])
+        failed += 1
+
     print("\nRESULT:", "ALL PASS" if failed == 0 else f"{failed} FAILED")
     return 1 if failed else 0
 

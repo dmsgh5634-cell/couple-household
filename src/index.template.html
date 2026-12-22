@@ -353,6 +353,16 @@ ul{margin:0;padding:0}
 .settings-row.rec-row.rec-inactive{box-shadow:inset 3px 0 0 var(--line-strong);padding-left:9px;opacity:.66;background:var(--surface-2)}
 .settings-row.rec-row.rec-inactive .rec-name{color:var(--ink-2)}
 .master-list{display:flex;flex-direction:column}
+/* 문자 자동화 통합 규칙 카드 — 1줄 키워드+배지(wrap) / 2줄 요약 / 3줄 하단 액션 */
+.settings-row.sms-uni-row{display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;gap:5px}
+.settings-row.sms-uni-row .sr-main{flex:none;width:100%;min-width:0}
+.settings-row.sms-uni-row .sr-title{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;white-space:normal;overflow:visible;text-overflow:clip;line-height:1.5}
+.settings-row.sms-uni-row .sr-title .uni-kw{font-weight:800;overflow-wrap:anywhere;min-width:0}
+.settings-row.sms-uni-row .sr-title .badge{flex:none;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.sms-uni-row .uni-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;min-width:0;width:100%}
+.settings-row.sms-uni-row .uni-bottom .sr-actions{margin-left:auto;margin-top:0}
+.settings-row.sms-uni-row.uni-active{box-shadow:inset 3px 0 0 var(--accent);padding-left:9px}
+.settings-row.sms-uni-row.uni-inactive{box-shadow:inset 3px 0 0 var(--line-strong);padding-left:9px;opacity:.66;background:var(--surface-2)}
 .kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
 .kv:last-child{border-bottom:0}
 .kv .k{color:var(--ink-2);white-space:nowrap}

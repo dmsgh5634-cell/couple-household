@@ -353,6 +353,16 @@ ul{margin:0;padding:0}
 .settings-row.rec-row.rec-inactive{box-shadow:inset 3px 0 0 var(--line-strong);padding-left:9px;opacity:.66;background:var(--surface-2)}
 .settings-row.rec-row.rec-inactive .rec-name{color:var(--ink-2)}
 .master-list{display:flex;flex-direction:column}
+/* 문자 자동화 통합 규칙 카드 — 1줄 키워드+배지(wrap) / 2줄 요약 / 3줄 하단 액션 */
+.settings-row.sms-uni-row{display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;gap:5px}
+.settings-row.sms-uni-row .sr-main{flex:none;width:100%;min-width:0}
+.settings-row.sms-uni-row .sr-title{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;white-space:normal;overflow:visible;text-overflow:clip;line-height:1.5}
+.settings-row.sms-uni-row .sr-title .uni-kw{font-weight:800;overflow-wrap:anywhere;min-width:0}
+.settings-row.sms-uni-row .sr-title .badge{flex:none;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.sms-uni-row .uni-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;min-width:0;width:100%}
+.settings-row.sms-uni-row .uni-bottom .sr-actions{margin-left:auto;margin-top:0}
+.settings-row.sms-uni-row.uni-active{box-shadow:inset 3px 0 0 var(--accent);padding-left:9px}
+.settings-row.sms-uni-row.uni-inactive{box-shadow:inset 3px 0 0 var(--line-strong);padding-left:9px;opacity:.66;background:var(--surface-2)}
 .kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
 .kv:last-child{border-bottom:0}
 .kv .k{color:var(--ink-2);white-space:nowrap}
@@ -1505,6 +1515,128 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (c) return c.parent + ' · ' + c.name;
     }
     return String(rule.categoryName || rule.category_name || '').trim() || '분류';
+  }
+  // ---- 문자 자동화 통합 규칙: 제목 치환(ledger_sms_rules) + 가계부 이동(extra.smsRoutes) + 분류(extra.smsCategoryRules) 를 키워드로 묶는다 ----
+  function smsNormKeyword(s) { return String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ''); }
+  function smsReplaceRules() {
+    return (store && store.smsRules ? store.smsRules : []).filter(function (r) { return r && r.ruleType === 'replace'; });
+  }
+  function smsResolveBookId(rule) {
+    if (!rule) return '';
+    var bid = smsRouteBookIdOf(rule);
+    if (bid && store && store.books && store.books.some(function (b) { return b.id === bid; })) return bid;
+    var bn = String(rule.bookName || rule.book_name || '').trim();
+    if (bn && store && store.books) {
+      var hit = store.books.filter(function (b) { return b.name === bn; })[0];
+      if (hit) return hit.id;
+    }
+    return '';
+  }
+  function smsResolveCategoryId(rule) {
+    if (!rule) return '';
+    var cid = smsCategoryIdOf(rule);
+    if (cid && store && store.categories && store.categories.some(function (c) { return c.id === cid; })) return cid;
+    var cn = String(rule.categoryName || rule.category_name || '').trim();
+    if (cn && store && store.categories) {
+      var hit = store.categories.filter(function (c) { return (c.parent + ' · ' + c.name) === cn || (c.parent + ' > ' + c.name) === cn || c.name === cn; })[0];
+      if (hit) return hit.id;
+    }
+    return '';
+  }
+  // 가계부 이동·분류 규칙이 실제 bright-function 파이프라인에서 매칭될 키워드.
+  //  - 치환 대상이 merchant: 파싱 후 가맹점만 바뀌고 치환된 원문(transformed_text)에는 원래 키워드가 남아 있어 그대로 매칭된다.
+  //  - 치환 대상이 raw: 파싱 전 원문이 치환되므로, 치환 결과에 원래 키워드가 남으면 원래 키워드를, 아니면 치환 결과를 키워드로 쓴다.
+  function smsEffectiveMatchKeyword(keyword, replacement, targetField) {
+    var k = String(keyword == null ? '' : keyword).trim();
+    var rep = String(replacement == null ? '' : replacement).trim();
+    if (!rep) return k;
+    if ((targetField || 'raw') === 'merchant') return k;
+    var nk = smsNormKeyword(k), nr = smsNormKeyword(rep);
+    if (nk && nr.indexOf(nk) >= 0) return k;
+    return rep || k;
+  }
+  function smsUnifiedGroups() {
+    var reps = smsReplaceRules().map(function (r, i) { return { r: r, i: i }; })
+      .sort(function (a, b) { return (Number(a.r.priority) || 100) - (Number(b.r.priority) || 100) || (a.i - b.i); })
+      .map(function (x) { return x.r; });
+    var routes = sortedSmsRoutes();
+    var cats = sortedSmsCategoryRules();
+    var usedRoute = {}, usedCat = {};
+    var groups = [];
+    var seq = 0;
+    var routeKey = function (x, i) { return x && x.id != null && x.id !== '' ? String(x.id) : ('__r' + i); };
+    var catKey = function (x, i) { return x && x.id != null && x.id !== '' ? String(x.id) : ('__c' + i); };
+    var takeRoute = function (matchFn) {
+      for (var i = 0; i < routes.length; i++) {
+        var k = routeKey(routes[i], i);
+        if (usedRoute[k]) continue;
+        if (matchFn(routes[i])) { usedRoute[k] = true; return routes[i]; }
+      }
+      return null;
+    };
+    var takeCat = function (matchFn) {
+      for (var i = 0; i < cats.length; i++) {
+        var k = catKey(cats[i], i);
+        if (usedCat[k]) continue;
+        if (matchFn(cats[i])) { usedCat[k] = true; return cats[i]; }
+      }
+      return null;
+    };
+    reps.forEach(function (r) {
+      var pattern = String(r.pattern || '').trim();
+      var repl = String(r.replacement || '').trim();
+      var tf = r.targetField || 'raw';
+      var nk = smsNormKeyword(pattern), nr = smsNormKeyword(repl);
+      var route = takeRoute(function (x) { return !!nk && smsNormKeyword(smsRouteKeywordOf(x)) === nk; });
+      if (!route && tf !== 'merchant' && repl) route = takeRoute(function (x) { return !!nr && smsNormKeyword(smsRouteKeywordOf(x)) === nr; });
+      var cat = takeCat(function (x) { return !!nk && smsNormKeyword(smsCategoryKeywordOf(x)) === nk; });
+      if (!cat && tf !== 'merchant' && repl) cat = takeCat(function (x) { return !!nr && smsNormKeyword(smsCategoryKeywordOf(x)) === nr; });
+      groups.push({ replaceRule: r, route: route, catRule: cat, keyword: pattern, replace: repl, targetField: tf, order: seq++ });
+    });
+    routes.forEach(function (x, i) {
+      var k = routeKey(x, i);
+      if (usedRoute[k]) return;
+      usedRoute[k] = true;
+      var nk = smsNormKeyword(smsRouteKeywordOf(x));
+      var cat = takeCat(function (c) { return !!nk && smsNormKeyword(smsCategoryKeywordOf(c)) === nk; });
+      groups.push({ replaceRule: null, route: x, catRule: cat, keyword: smsRouteKeywordOf(x), replace: '', targetField: 'merchant', order: seq++ });
+    });
+    cats.forEach(function (x, i) {
+      var k = catKey(x, i);
+      if (usedCat[k]) return;
+      usedCat[k] = true;
+      groups.push({ replaceRule: null, route: null, catRule: x, keyword: smsCategoryKeywordOf(x), replace: '', targetField: 'merchant', order: seq++ });
+    });
+    groups.forEach(function (g) {
+      g.bookId = smsResolveBookId(g.route);
+      g.categoryId = smsResolveCategoryId(g.catRule);
+      var parts = [g.replaceRule, g.route, g.catRule].filter(Boolean);
+      g.active = parts.every(function (p) { return p.active !== false && p.is_active !== false; });
+      var primary = g.replaceRule || g.route || g.catRule;
+      var pn = primary ? Number(primary.priority) : 100;
+      g.primaryPriority = isFinite(pn) && pn > 0 ? pn : 100;
+      g.uid = g.replaceRule ? ('r:' + String(g.replaceRule.id || '')) : g.route ? ('t:' + String(g.route.id || '')) : ('c:' + String(g.catRule ? g.catRule.id || '' : ''));
+    });
+    groups.sort(function (a, b) { return (a.primaryPriority - b.primaryPriority) || (a.order - b.order); });
+    return groups;
+  }
+  // 통합 규칙 순서대로 세 저장소의 priority 를 (i+1)*10 으로 맞추고, extra 배열 순서도 통일한다.
+  function smsApplyUnifiedOrder(groups) {
+    var ex = settingsExtra();
+    var routeOut = [], catOut = [];
+    (groups || []).forEach(function (g, i) {
+      var p = (i + 1) * 10;
+      if (g.replaceRule) g.replaceRule.priority = p;
+      if (g.route) { g.route.priority = p; routeOut.push(g.route); }
+      if (g.catRule) { g.catRule.priority = p; catOut.push(g.catRule); }
+    });
+    ex.smsRoutes = routeOut;
+    ex.smsCategoryRules = catOut;
+  }
+  function smsUnifiedCategoryText(g) {
+    if (!g || !g.categoryId) return '';
+    var c = catById(g.categoryId);
+    return c ? (c.parent + ' > ' + c.name) : '';
   }
   var SMS_TARGET_LABEL = { raw: '원문', merchant: '가맹점/제목', memo: '메모' };
   function tagMeta() {
@@ -6320,14 +6452,52 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
 
   function settingsSmsHtml() {
-    var h = '<div class="card mt8"><div class="between mb8"><div><h3>💬 문자 인식 규칙</h3><p class="note">제외(exclude) 규칙이 항상 먼저 적용되고, 치환(replace) 규칙은 우선순위가 낮은 순서대로 원문/가맹점에 적용됩니다.</p></div>' +
-      '<button type="button" class="btn sm primary" data-action="sms-add">＋ 규칙 추가</button></div><div class="master-list">';
-    if (!store.smsRules.length) h += '<div class="empty">등록된 문자 규칙이 없어요.</div>';
-    store.smsRules.slice().sort(function (a, b) { return (a.priority || 100) - (b.priority || 100); }).forEach(function (r) {
-      var isExclude = r.ruleType === 'exclude';
+    var h = '';
+    // 1) 통합 문자 자동화 규칙 — 제목 치환 · 가계부 이동 · 분류 자동 지정을 키워드 하나로 한 번에
+    var uniGroups = smsUnifiedGroups();
+    h += '<div class="card mt8 sms-unified-card"><div class="between mb8"><div><h3>💬 문자 자동화 규칙</h3><p class="note">키워드 하나로 <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b>을 한 번에 설정합니다. 예: “에버온” → 제목 “전기차 충전” / 소은가게부 / 교통 &gt; 전기차 충전비. 키워드와 함께 세 가지 중 원하는 것만 골라 채워도 됩니다.</p></div>' +
+      '<button type="button" class="btn sm primary" data-action="sms-unified-add">＋ 규칙 추가</button></div><div class="master-list">';
+    if (!uniGroups.length) h += '<div class="empty">등록된 문자 자동화 규칙이 없어요. 예: “에버온” → 전기차 충전 / 소은가게부 / 교통 &gt; 전기차 충전비</div>';
+    uniGroups.forEach(function (g, i) {
+      var bookLabel = g.bookId ? bookName(g.bookId) : '';
+      var catLabel = smsUnifiedCategoryText(g);
+      var badges = '';
+      if (g.replace) badges += '<span class="badge ok">제목 → ' + esc(g.replace) + '</span>';
+      if (bookLabel) badges += '<span class="badge blue">가계부 → ' + esc(bookLabel) + '</span>';
+      if (catLabel) badges += '<span class="badge warn">분류 → ' + esc(catLabel) + '</span>';
+      if (!g.active) badges += '<span class="badge">꺼짐</span>';
+      var parts = [];
+      if (g.replace) parts.push('제목을 “' + esc(g.replace) + '”로 바꿉니다');
+      if (bookLabel) parts.push(esc(bookLabel) + ' 가계부로 이동');
+      if (catLabel) parts.push('분류는 ' + esc(catLabel));
+      var summary = parts.join(' · ');
+      var isRegex = g.replaceRule && g.replaceRule.matchMode === 'regex';
+      var isRawReplace = g.replaceRule && (g.replaceRule.targetField || 'raw') !== 'merchant';
+      h += '<div class="settings-row sms-uni-row' + (g.active ? ' uni-active' : ' uni-inactive') + '" data-uni-uid="' + esc(g.uid) + '" data-uni-keyword="' + esc(g.keyword) + '" data-uni-replace="' + esc(g.replace) + '" data-uni-book="' + esc(g.bookId || '') + '" data-uni-category="' + esc(g.categoryId || '') + '" data-uni-active="' + (g.active ? '1' : '0') + '">' +
+        '<div class="sr-main"><div class="sr-title"><span class="badge accent">키워드</span><span class="uni-kw">“' + esc(g.keyword) + '”</span>' + badges + (isRegex ? '<span class="badge">정규식</span>' : '') + '</div>' +
+        '<div class="sr-sub">우선순위 ' + (i + 1) + ' · ' + (summary || '동작 없음') + (isRawReplace ? ' · 원문 치환' : '') + '</div></div>' +
+        '<div class="uni-bottom">' +
+          '<button type="button" class="btn xs rec-toggle-btn' + (g.active ? ' primary' : '') + '" data-action="sms-unified-toggle" data-uid="' + esc(g.uid) + '" aria-pressed="' + (g.active ? 'true' : 'false') + '">' + (g.active ? '사용 중' : '꺼짐') + '</button>' +
+          '<div class="sr-actions">' +
+            '<button type="button" class="icon-btn" data-action="sms-unified-up" data-uid="' + esc(g.uid) + '" title="위로" aria-label="위로 이동"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-unified-down" data-uid="' + esc(g.uid) + '" title="아래로" aria-label="아래로 이동"' + (i === uniGroups.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-unified-edit" data-uid="' + esc(g.uid) + '" title="수정" aria-label="수정">✏️</button>' +
+            '<button type="button" class="icon-btn" data-action="sms-unified-delete" data-uid="' + esc(g.uid) + '" title="삭제" aria-label="삭제">🗑️</button>' +
+          '</div>' +
+        '</div></div>';
+    });
+    h += '</div><p class="note mt8">기존 저장 형식 그대로 <b>ledger_sms_rules</b>(제목 치환)와 <b>ledger_settings.extra</b>(가계부 이동 · 분류 자동 지정)에 나뉘어 저장됩니다 — 별도 SQL·Edge Function 재배포 없이 bright-function 과 아래 문자 테스터에 바로 적용됩니다.</p></div>';
+
+    // 2) 제외 규칙 — 걸리면 문자를 기록하지 않음 (항상 먼저 적용)
+    var excludes = store.smsRules.filter(function (r) { return r.ruleType !== 'replace'; })
+      .slice().sort(function (a, b) { return (a.priority || 100) - (b.priority || 100); });
+    h += '<div class="card sms-exclude-card"><div class="between mb8"><div><h3>🚫 제외 규칙</h3><p class="note">문자에 패턴(예: 정수기)이 포함되면 가계부에 기록하지 않고 건너뜁니다. 다른 규칙보다 항상 먼저 적용됩니다.</p></div>' +
+      '<button type="button" class="btn sm primary" data-action="sms-add">＋ 제외 규칙</button></div><div class="master-list">';
+    if (!excludes.length) h += '<div class="empty">등록된 제외 규칙이 없어요.</div>';
+    excludes.forEach(function (r) {
       h += '<div class="settings-row">' +
-        '<div class="sr-main"><div class="sr-title"><span class="badge ' + (isExclude ? 'expense' : 'accent') + '">' + (isExclude ? '제외' : '치환') + '</span> ' + esc(r.name || '(이름 없음)') + (r.active === false ? ' <span class="badge">꺼짐</span>' : '') + '</div>' +
-        '<div class="sr-sub"><code>' + esc(r.matchMode) + '</code> “' + esc(r.pattern) + '”' + (isExclude ? '' : ' → “' + esc(r.replacement || '') + '”') + ' · 대상 ' + esc(SMS_TARGET_LABEL[r.targetField || 'raw'] || r.targetField || 'raw') + ' · 우선순위 ' + (r.priority || 100) + '</div></div>' +
+        '<div class="sr-main"><div class="sr-title"><span class="badge expense">제외</span> ' + esc(r.name || '(이름 없음)') + (r.active === false ? ' <span class="badge">꺼짐</span>' : '') + '</div>' +
+        '<div class="sr-sub"><code>' + esc(r.matchMode) + '</code> “' + esc(r.pattern) + '” · 우선순위 ' + (r.priority || 100) + '</div></div>' +
         '<div class="sr-actions">' +
           '<button type="button" class="btn xs" data-action="sms-toggle" data-id="' + esc(r.id) + '">' + (r.active === false ? '켜기' : '끄기') + '</button>' +
           '<button type="button" class="icon-btn" data-action="sms-edit" data-id="' + esc(r.id) + '" title="수정">✏️</button>' +
@@ -6335,54 +6505,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '</div></div>';
     });
     h += '</div></div>';
-
-    // 키워드 → 가계부 자동 이동(라우팅) 규칙 — ledger_settings.extra.smsRoutes (추가 SQL 불필요)
-    var routeList = sortedSmsRoutes();
-    h += '<div class="card sms-routes-card"><div class="between mb8"><div><h3>🔀 키워드 → 가계부 자동 이동</h3><p class="note">문자에 키워드(특정 상호·문구)가 들어 있으면 지정한 가계부로 자동 이동합니다. 위쪽(↑) 규칙이 먼저 적용되며, 요청 book_id·카드 기본 가계부보다 우선합니다.</p></div>' +
-      '<button type="button" class="btn sm primary" data-action="sms-route-add">＋ 자동 이동 규칙</button></div>';
-    if (!routeList.length) h += '<div class="empty">등록된 자동 이동 규칙이 없어요. 예: “스타벅스” → 은호</div>';
-    else {
-      h += '<div class="master-list">';
-      routeList.forEach(function (r, i) {
-        var kw = smsRouteKeywordOf(r);
-        var bname = smsRouteBookName(r);
-        h += '<div class="settings-row sms-route-row" data-route-id="' + esc(r.id || '') + '" data-route-keyword="' + esc(kw) + '" data-route-book="' + esc(smsRouteBookIdOf(r)) + '" data-route-priority="' + smsRoutePriorityOf(r) + '">' +
-          '<div class="sr-main"><div class="sr-title"><span class="badge accent">자동 이동</span> “' + esc(kw) + '” <span class="badge ok">→ ' + esc(bname) + '</span></div>' +
-          '<div class="sr-sub">우선순위 ' + (i + 1) + ' · 제외/치환 적용 뒤 가맹점·문자에서 “' + esc(kw) + '” 포함 시 ' + esc(bname) + ' 가계부로 자동 지정</div></div>' +
-          '<div class="sr-actions">' +
-            '<button type="button" class="icon-btn" data-action="sms-route-up" data-id="' + esc(r.id || '') + '" title="위로" aria-label="위로 이동"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
-            '<button type="button" class="icon-btn" data-action="sms-route-down" data-id="' + esc(r.id || '') + '" title="아래로" aria-label="아래로 이동"' + (i === routeList.length - 1 ? ' disabled' : '') + '>↓</button>' +
-            '<button type="button" class="icon-btn" data-action="sms-route-edit" data-id="' + esc(r.id || '') + '" title="수정" aria-label="수정">✏️</button>' +
-            '<button type="button" class="icon-btn" data-action="sms-route-delete" data-id="' + esc(r.id || '') + '" title="삭제" aria-label="삭제">🗑️</button>' +
-          '</div></div>';
-      });
-      h += '</div>';
-    }
-    h += '<p class="note mt8">설정은 ledger_settings.extra(smsRoutes)에 저장되며 별도 SQL 없이 sms-ingest Edge Function과 아래 문자 테스터가 같은 규칙을 사용합니다.</p></div>';
-
-    // 키워드 → 분류 자동 지정 규칙 — ledger_settings.extra.smsCategoryRules (추가 SQL 불필요)
-    var catRuleList = sortedSmsCategoryRules();
-    h += '<div class="card sms-categories-card"><div class="between mb8"><div><h3>🏷️ 키워드 → 분류 자동 지정</h3><p class="note">문자 원문 또는 치환(제목 변환) 후의 가맹점/제목에 키워드(예: 코스트코)가 포함되면 지정한 분류를 자동으로 채웁니다. 위쪽(↑) 규칙이 먼저 적용되고, 치환된 제목도 다시 매칭됩니다.</p></div>' +
-      '<button type="button" class="btn sm primary" data-action="sms-cat-add">＋ 분류 규칙</button></div>';
-    if (!catRuleList.length) h += '<div class="empty">등록된 분류 자동 지정 규칙이 없어요. 예: “코스트코” → 식비 · 마트·장보기</div>';
-    else {
-      h += '<div class="master-list">';
-      catRuleList.forEach(function (r, i) {
-        var ckw = smsCategoryKeywordOf(r);
-        var cname = smsCategoryLabel(r);
-        h += '<div class="settings-row sms-category-row" data-cat-rule-id="' + esc(r.id || '') + '" data-cat-rule-keyword="' + esc(ckw) + '" data-cat-rule-category="' + esc(smsCategoryIdOf(r)) + '" data-cat-rule-priority="' + smsCategoryPriorityOf(r) + '">' +
-          '<div class="sr-main"><div class="sr-title"><span class="badge accent">자동 분류</span> “' + esc(ckw) + '” <span class="badge ok">→ ' + esc(cname) + '</span></div>' +
-          '<div class="sr-sub">우선순위 ' + (i + 1) + ' · 치환 후 가맹점/제목·문자에서 “' + esc(ckw) + '” 포함 시 ' + esc(cname) + ' 분류로 자동 지정</div></div>' +
-          '<div class="sr-actions">' +
-            '<button type="button" class="icon-btn" data-action="sms-cat-up" data-id="' + esc(r.id || '') + '" title="위로" aria-label="위로 이동"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
-            '<button type="button" class="icon-btn" data-action="sms-cat-down" data-id="' + esc(r.id || '') + '" title="아래로" aria-label="아래로 이동"' + (i === catRuleList.length - 1 ? ' disabled' : '') + '>↓</button>' +
-            '<button type="button" class="icon-btn" data-action="sms-cat-edit" data-id="' + esc(r.id || '') + '" title="수정" aria-label="수정">✏️</button>' +
-            '<button type="button" class="icon-btn" data-action="sms-cat-delete" data-id="' + esc(r.id || '') + '" title="삭제" aria-label="삭제">🗑️</button>' +
-          '</div></div>';
-      });
-      h += '</div>';
-    }
-    h += '<p class="note mt8">설정은 ledger_settings.extra(smsCategoryRules)에 저장되며 별도 SQL 없이 sms-ingest Edge Function과 아래 문자 테스터가 같은 규칙을 사용합니다.</p></div>';
 
     // 문자 인식 테스터
     h += '<div class="card"><h3 class="mb8">🧪 문자 인식 테스터</h3>' +
@@ -8218,20 +8340,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function openSmsRuleModal(id) {
     var r = id ? store.smsRules.filter(function (x) { return x.id === id; })[0] : null;
     var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="smsRuleModal">' +
-      modalHead(r ? '문자 규칙 수정' : '문자 규칙 추가') +
+      modalHead(r ? '제외 규칙 수정' : '제외 규칙 추가') +
       '<form data-form="sms-rule" data-id="' + (r ? esc(r.id) : '') + '">' +
         '<div class="form-grid two">' +
-          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" value="' + esc(r ? r.name : '') + '" placeholder="예: 정수기 렌탈 문자 제외 · 12월 청구서 → 소이폰비"></div>' +
-          '<div class="field"><label>규칙 유형</label><select class="select" name="ruleType">' + optionsHtml([['exclude', '제외 (문자 무시)'], ['replace', '치환 (제목 변환)']], r ? r.ruleType : 'exclude') + '</select></div>' +
+          '<div class="field span2"><label>이름</label><input class="input" name="name" maxlength="80" value="' + esc(r ? r.name : '') + '" placeholder="예: 정수기 렌탈 문자 제외"></div>' +
           '<div class="field"><label>매치 방식</label><select class="select" name="matchMode">' + optionsHtml([['contains', '포함 (contains)'], ['regex', '정규식 (regex)'], ['prefix', '시작 (prefix)']], r ? r.matchMode : 'contains') + '</select></div>' +
-          '<div class="field"><label>패턴 (찾을 문구)</label><input class="input" name="pattern" maxlength="200" required value="' + esc(r ? r.pattern : '') + '" placeholder="예: 정수기 · 12월-**98-0491"></div>' +
-          '<div class="field"><label>치환 값 (제목 변환 결과)</label><input class="input" name="replacement" maxlength="200" value="' + esc(r ? r.replacement : '') + '" placeholder="예: 소이폰비 (정규식은 $1 사용)"></div>' +
-          '<div class="field"><label>대상 (치환 시 적용 위치)</label><select class="select" name="targetField">' + optionsHtml([['raw', '원문 (파싱 전)'], ['merchant', '가맹점/제목 (merchant)'], ['memo', '메모 (memo)']], r ? (r.targetField || 'raw') : 'raw') + '</select></div>' +
+          '<div class="field"><label>패턴 (찾을 문구)</label><input class="input" name="pattern" maxlength="200" required value="' + esc(r ? r.pattern : '') + '" placeholder="예: 정수기"></div>' +
           '<div class="field"><label>우선순위 (낮을수록 먼저)</label><input type="number" class="input" name="priority" min="1" max="999" value="' + esc(r ? r.priority : 100) + '"></div>' +
           '<div class="field span2"><label>메모</label><input class="input" name="note" maxlength="120" value="' + esc(r ? r.note : '') + '"></div>' +
         '</div>' +
-        '<p class="note mt8">제목(가맹점)을 바꾸려면 규칙 유형 <b>치환 (제목 변환)</b> + 대상 <b>가맹점/제목 (merchant)</b> 를 고르세요. 예: 패턴 <code>12월-**98-0491</code> → 치환 값 <code>소이폰비</code>. 특수문자(*, -)는 그대로 매칭하고 공백·대소문자는 무시하며, 치환된 제목으로 자동 분류·가계부 자동 이동 규칙도 다시 매칭됩니다.</p>' +
-        '<div class="row mt8 wrap"><button type="button" class="btn sm" data-action="sms-rule-sample">제목 변환 예시 채우기 (12월-**98-0491 → 소이폰비)</button></div>' +
+        '<p class="note mt8">이 규칙에 걸리는 문자는 가계부에 기록하지 않고 건너뜁니다. <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b>은 위의 <b>문자 자동화 규칙</b>에서 한 번에 설정하세요.</p>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
       '</form>' +
@@ -8239,39 +8357,36 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     openModal(h);
   }
 
-  function openSmsCategoryModal(id) {
-    var r = id ? smsCategoryRules().filter(function (x) { return x.id === id; })[0] : null;
-    var catId = r ? smsCategoryIdOf(r) : '';
-    var c = catId ? catById(catId) : null;
-    var catLbl = c ? ((PARENT_EMOJI[c.parent] || '📌') + ' ' + c.parent + ' · ' + c.name) : '분류 선택';
-    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="smsCatModal">' +
-      modalHead(r ? '분류 자동 지정 규칙 수정' : '분류 자동 지정 규칙 추가') +
-      '<form data-form="sms-category" id="smsCatForm" data-id="' + (r ? esc(r.id) : '') + '">' +
-        '<div class="field"><label>키워드 (문자 원문 또는 치환된 제목에 포함되면 자동 지정)</label><input class="input" name="keyword" maxlength="80" required value="' + esc(r ? smsCategoryKeywordOf(r) : '') + '" placeholder="예: 코스트코"></div>' +
-        '<div class="field mt8"><label>자동 지정할 분류</label>' +
-          '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="category"><span class="tx-pick-label">' + esc(catLbl) + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
-          '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml(catId) + '</select>' +
-        '</div>' +
-        '<p class="note mt8">제외/치환 규칙을 적용한 뒤의 가맹점/제목과 치환된 원문에서 키워드를 찾습니다(대소문자·공백 무시, 포함). 위쪽(↑) 규칙이 먼저 적용되며, 치환(제목 변환)된 제목도 다시 매칭됩니다. 예: “코스트코” → 식비 · 마트·장보기</p>' +
-        '<div class="form-error alert err mt8 hide"></div>' +
-        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
-      '</form>' +
-    '</div></div>';
-    openModal(h);
-    var form = byId('smsCatForm');
-    if (form) syncTxFieldLabels(form);
-  }
-
-  function openSmsRouteModal(id) {
-    var r = id ? smsRoutes().filter(function (x) { return x.id === id; })[0] : null;
-    var books = store.books.filter(function (b) { return b.active !== false; }).slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
-    var curBook = r ? smsRouteBookIdOf(r) : (books.some(function (b) { return b.id === ui.bookId; }) ? ui.bookId : (books[0] ? books[0].id : ''));
-    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true">' +
-      modalHead(r ? '자동 이동 규칙 수정' : '자동 이동 규칙 추가') +
-      '<form data-form="sms-route" data-id="' + (r ? esc(r.id) : '') + '">' +
-        '<div class="field"><label>키워드 (문자에 포함되면 자동 이동)</label><input class="input" name="keyword" maxlength="80" required value="' + esc(r ? smsRouteKeywordOf(r) : '') + '" placeholder="예: 스타벅스"></div>' +
-        '<div class="field mt8"><label>이동할 가계부</label><select class="select" name="bookId">' + optionsHtml(books.map(function (b) { return [b.id, b.name]; }), curBook) + '</select></div>' +
-        '<p class="note mt8">제외/치환 규칙을 적용한 뒤의 가맹점·문자 내용에서 키워드를 찾습니다(대소문자 무시, 포함). 위에 있는 규칙(↑)이 먼저 적용되며, 요청 book_id·카드 기본 가계부보다 우선합니다.</p>' +
+  function openSmsUnifiedModal(uid) {
+    var groups = smsUnifiedGroups();
+    var g = null;
+    for (var i = 0; i < groups.length; i++) { if (groups[i].uid === uid) { g = groups[i]; break; } }
+    var books = (store.books || []).filter(function (b) { return b.active !== false; }).slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+    var cats = (store.categories || []).filter(function (c) { return c && c.id && c.active !== false && c.kind !== 'transfer'; });
+    var byParent = categoryGroupsMap(cats);
+    var parents = categoryParentOrder(cats);
+    var catOpt = '<option value="">변경 안 함</option>';
+    parents.forEach(function (p) {
+      catOpt += '<optgroup label="' + esc(p) + '">';
+      byParent[p].slice().sort(categorySortCmp).forEach(function (c) {
+        catOpt += '<option value="' + esc(c.id) + '"' + (g && g.categoryId === c.id ? ' selected' : '') + '>' + esc(p + ' > ' + c.name) + '</option>';
+      });
+      catOpt += '</optgroup>';
+    });
+    var bookOpt = '<option value="">변경 안 함</option>' + books.map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (g && g.bookId === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+    }).join('');
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="smsUnifiedModal">' +
+      modalHead(g ? '문자 자동화 규칙 수정' : '문자 자동화 규칙 추가') +
+      '<form data-form="sms-unified" id="smsUnifiedForm" data-uid="' + esc(g ? g.uid : '') + '" novalidate>' +
+        '<div class="field"><label>키워드 (문자에 이 단어가 오면 — 필수)</label><input class="input" name="keyword" maxlength="200" required value="' + esc(g ? g.keyword : '') + '" placeholder="예: 에버온"></div>' +
+        '<div class="field mt8"><label>제목 치환 (선택 — 가맹점/제목을 이렇게 바꿔 표시)</label><input class="input" name="replacement" maxlength="200" value="' + esc(g ? g.replace : '') + '" placeholder="예: 전기차 충전 (비우면 제목 변경 안 함)"></div>' +
+        '<div class="field mt8"><label>가계부 이동 (선택)</label><select class="select" name="bookId">' + bookOpt + '</select></div>' +
+        '<div class="field mt8"><label>분류 자동 지정 (선택)</label><select class="select" name="categoryId">' + catOpt + '</select></div>' +
+        '<label class="row small bold mt8" style="cursor:pointer"><input type="checkbox" name="active"' + (!g || g.active ? ' checked' : '') + '> 사용 (끄면 이 규칙을 건너뜁니다)</label>' +
+        '<p class="note mt8">키워드와 함께 <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b> 중 <b>하나 이상</b>만 채워도 됩니다. 예: <code>에버온</code> → 제목 <code>전기차 충전</code> / <code>소은가게부</code> / <code>교통 &gt; 전기차 충전비</code>. 제목을 바꿔도 같은 키워드로 가계부 이동·분류가 함께 매칭됩니다.</p>' +
+        (g && g.replaceRule && (g.replaceRule.matchMode === 'regex' || (g.replaceRule.targetField || 'raw') !== 'merchant')
+          ? '<p class="note mt4">고급 설정 유지: 매치 방식 <code>' + esc(g.replaceRule.matchMode || 'contains') + '</code> · 치환 대상 <code>' + esc(SMS_TARGET_LABEL[g.replaceRule.targetField || 'raw'] || g.replaceRule.targetField || 'raw') + '</code></p>' : '') +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
       '</form>' +
@@ -8866,7 +8981,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var hit = bn ? store.books.filter(function (b) { return b.name === bn; })[0] : null;
         if (hit) bid = hit.id;
       }
-      return bid && activeBookIds[bid] ? { id: r.id, keyword: smsRouteKeywordOf(r), bookId: bid, priority: smsRoutePriorityOf(r), active: true } : null;
+      return bid && activeBookIds[bid] ? { id: r.id, keyword: smsRouteKeywordOf(r), bookId: bid, priority: smsRoutePriorityOf(r), active: r.active !== false && r.is_active !== false } : null;
     }).filter(Boolean);
     // 자동 분류 규칙도 활성 분류를 가리키는 것만 사용(Edge Function extractCategoryRules 와 동일)
     var activeCatIds = {};
@@ -8879,7 +8994,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         if (hitCat) cid = hitCat.id;
       }
       return cid && activeCatIds[cid]
-        ? { id: r.id, keyword: smsCategoryKeywordOf(r), categoryId: cid, categoryName: smsCategoryLabel(r), priority: smsCategoryPriorityOf(r), active: true }
+        ? { id: r.id, keyword: smsCategoryKeywordOf(r), categoryId: cid, categoryName: smsCategoryLabel(r), priority: smsCategoryPriorityOf(r), active: r.active !== false && r.is_active !== false }
         : null;
     }).filter(Boolean);
     var res = SmsJs.processText(text, store.smsRules, store.cards, new Date(), ownerInput ? ownerInput.value : '', testRoutes, testCategoryRules);
@@ -10672,74 +10787,56 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
       case 'sms-add': openSmsRuleModal(); break;
       case 'sms-edit': openSmsRuleModal(el.dataset.id); break;
-      case 'sms-route-add': openSmsRouteModal(); break;
-      case 'sms-route-edit': openSmsRouteModal(el.dataset.id); break;
-      case 'sms-route-up':
-      case 'sms-route-down': {
-        var routeArr = normalizeSmsRoutesOrder();
-        var rIdx = -1;
-        for (var ri = 0; ri < routeArr.length; ri++) { if (routeArr[ri].id === el.dataset.id) { rIdx = ri; break; } }
-        var rNext = rIdx + (el.dataset.action === 'sms-route-up' ? -1 : 1);
-        if (rIdx >= 0 && rNext >= 0 && rNext < routeArr.length) {
-          var rTmp = routeArr[rIdx]; routeArr[rIdx] = routeArr[rNext]; routeArr[rNext] = rTmp;
-          routeArr.forEach(function (rr, i) { rr.priority = (i + 1) * 10; });
-          settingsExtra().smsRoutes = routeArr;
+      case 'sms-unified-add': openSmsUnifiedModal(); break;
+      case 'sms-unified-edit': openSmsUnifiedModal(el.dataset.uid); break;
+      case 'sms-unified-up':
+      case 'sms-unified-down': {
+        var uniGroups = smsUnifiedGroups();
+        var uIdx = -1;
+        for (var ugi2 = 0; ugi2 < uniGroups.length; ugi2++) { if (uniGroups[ugi2].uid === el.dataset.uid) { uIdx = ugi2; break; } }
+        var uNext = uIdx + (el.dataset.action === 'sms-unified-up' ? -1 : 1);
+        if (uIdx >= 0 && uNext >= 0 && uNext < uniGroups.length) {
+          var uTmp = uniGroups[uIdx]; uniGroups[uIdx] = uniGroups[uNext]; uniGroups[uNext] = uTmp;
+          smsApplyUnifiedOrder(uniGroups);
           saveSettingsExtra(); persist(); renderApp();
-          toast('자동 이동 규칙 순서를 바꿨습니다', 'ok');
+          toast('문자 자동화 규칙 순서를 바꿨습니다', 'ok');
         }
         break;
       }
-      case 'sms-route-delete': {
-        var rdelId = el.dataset.id;
-        var rdel = smsRoutes().filter(function (x) { return x.id === rdelId; })[0];
-        confirmDialog('자동 이동 규칙 삭제', '“' + esc(smsRouteKeywordOf(rdel)) + '” → ' + esc(smsRouteBookName(rdel)) + ' 규칙을 삭제할까요?', '삭제', function () {
-          var nextArr = normalizeSmsRoutesOrder().filter(function (x) { return x.id !== rdelId; });
-          nextArr.forEach(function (rr, i) { rr.priority = (i + 1) * 10; });
-          settingsExtra().smsRoutes = nextArr;
-          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('자동 이동 규칙을 삭제했습니다', 'ok');
+      case 'sms-unified-toggle': {
+        var uniTogGroups = smsUnifiedGroups();
+        var uniTg = null;
+        for (var uti = 0; uti < uniTogGroups.length; uti++) { if (uniTogGroups[uti].uid === el.dataset.uid) { uniTg = uniTogGroups[uti]; break; } }
+        if (!uniTg) break;
+        var uniNextActive = !uniTg.active;
+        [uniTg.replaceRule, uniTg.route, uniTg.catRule].forEach(function (rec) {
+          if (!rec) return;
+          rec.active = uniNextActive;
+          if (rec.is_active != null) delete rec.is_active;
+        });
+        saveSettingsExtra(); persist(); renderApp();
+        toast('“' + uniTg.keyword + '” 규칙을 ' + (uniNextActive ? '켰습니다' : '껐습니다'), 'ok');
+        break;
+      }
+      case 'sms-unified-delete': {
+        var uniDelUid = el.dataset.uid;
+        var uniDelGroups = smsUnifiedGroups();
+        var uniDg = null;
+        for (var udi = 0; udi < uniDelGroups.length; udi++) { if (uniDelGroups[udi].uid === uniDelUid) { uniDg = uniDelGroups[udi]; break; } }
+        if (!uniDg) break;
+        var uniDelDesc = '“' + esc(uniDg.keyword) + '”' + (uniDg.replace ? ' → 제목 “' + esc(uniDg.replace) + '”' : '') + (uniDg.bookId ? ' · ' + esc(bookName(uniDg.bookId)) : '') + (uniDg.categoryId ? ' · ' + esc(smsUnifiedCategoryText(uniDg)) : '');
+        confirmDialog('문자 자동화 규칙 삭제', uniDelDesc + ' 규칙을 삭제할까요? (제목 치환 · 가계부 이동 · 분류 자동 지정 연결 설정이 함께 정리됩니다)', '삭제', function () {
+          var curGroups = smsUnifiedGroups();
+          var curG = null;
+          for (var cgi = 0; cgi < curGroups.length; cgi++) { if (curGroups[cgi].uid === uniDelUid) { curG = curGroups[cgi]; break; } }
+          if (curG) {
+            if (curG.replaceRule) store.smsRules = store.smsRules.filter(function (x) { return x.id !== curG.replaceRule.id; });
+            if (curG.route) settingsExtra().smsRoutes = smsRoutes().filter(function (x) { return x.id !== curG.route.id; });
+            if (curG.catRule) settingsExtra().smsCategoryRules = smsCategoryRules().filter(function (x) { return x.id !== curG.catRule.id; });
+          }
+          smsApplyUnifiedOrder(smsUnifiedGroups());
+          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('문자 자동화 규칙을 삭제했습니다', 'ok');
         }, true);
-        break;
-      }
-      case 'sms-cat-add': openSmsCategoryModal(); break;
-      case 'sms-cat-edit': openSmsCategoryModal(el.dataset.id); break;
-      case 'sms-cat-up':
-      case 'sms-cat-down': {
-        var catArr = normalizeSmsCategoryRulesOrder();
-        var cIdx = -1;
-        for (var ci = 0; ci < catArr.length; ci++) { if (catArr[ci].id === el.dataset.id) { cIdx = ci; break; } }
-        var cNext = cIdx + (el.dataset.action === 'sms-cat-up' ? -1 : 1);
-        if (cIdx >= 0 && cNext >= 0 && cNext < catArr.length) {
-          var cTmp = catArr[cIdx]; catArr[cIdx] = catArr[cNext]; catArr[cNext] = cTmp;
-          catArr.forEach(function (cr, i) { cr.priority = (i + 1) * 10; });
-          settingsExtra().smsCategoryRules = catArr;
-          saveSettingsExtra(); persist(); renderApp();
-          toast('분류 자동 지정 규칙 순서를 바꿨습니다', 'ok');
-        }
-        break;
-      }
-      case 'sms-cat-delete': {
-        var cdelId = el.dataset.id;
-        var cdel = smsCategoryRules().filter(function (x) { return x.id === cdelId; })[0];
-        confirmDialog('분류 자동 지정 규칙 삭제', '“' + esc(smsCategoryKeywordOf(cdel)) + '” → ' + esc(smsCategoryLabel(cdel)) + ' 규칙을 삭제할까요?', '삭제', function () {
-          var nextCatArr = normalizeSmsCategoryRulesOrder().filter(function (x) { return x.id !== cdelId; });
-          nextCatArr.forEach(function (cr, i) { cr.priority = (i + 1) * 10; });
-          settingsExtra().smsCategoryRules = nextCatArr;
-          saveSettingsExtra(); persist(); closeModal(); renderApp(); toast('분류 자동 지정 규칙을 삭제했습니다', 'ok');
-        }, true);
-        break;
-      }
-      case 'sms-rule-sample': {
-        var srf = el.closest('form');
-        if (!srf) break;
-        var setF = function (name, val) { var f = srf.querySelector('[name="' + name + '"]'); if (f) f.value = val; };
-        setF('name', '12월 청구서 → 소이폰비');
-        setF('ruleType', 'replace');
-        setF('matchMode', 'contains');
-        setF('pattern', '12월-**98-0491');
-        setF('replacement', '소이폰비');
-        setF('targetField', 'merchant');
-        if (!srf.querySelector('[name="priority"]').value) setF('priority', '10');
-        toast('제목 변환 예시를 채웠습니다 · 저장을 누르면 적용됩니다', 'ok');
         break;
       }
       case 'sms-toggle': {
@@ -10974,49 +11071,84 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       triggerAutoPostRecurring(ui.month, 'rule-save');
       return;
     }
-    if (kind === 'sms-category') {
-      var f7c = new FormData(form);
-      var ckw = String(f7c.get('keyword') || '').trim();
-      if (!ckw) { showFormError(form, '키워드를 입력해 주세요.'); return; }
-      var cCatId = String(f7c.get('categoryId') || '');
-      var cCatObj = cCatId ? catById(cCatId) : null;
-      if (!cCatObj) { showFormError(form, '분류를 선택해 주세요.'); return; }
-      var catRuleId = form.getAttribute('data-id');
-      var existingC = catRuleId ? smsCategoryRules().filter(function (x) { return x.id === catRuleId; })[0] : null;
-      var cNameTxt = cCatObj.parent + ' · ' + cCatObj.name;
-      if (existingC) {
-        existingC.keyword = ckw; existingC.categoryId = cCatId; existingC.categoryName = cNameTxt;
-        delete existingC.category_id; delete existingC.category_name;
-      } else {
-        var cArr = normalizeSmsCategoryRulesOrder();
-        var maxCP = cArr.reduce(function (m, x) { return Math.max(m, Number(x.priority) || 0); }, 0);
-        cArr.push({ id: uid('scat'), keyword: ckw, categoryId: cCatId, categoryName: cNameTxt, priority: maxCP + 10 });
-        settingsExtra().smsCategoryRules = cArr;
+    if (kind === 'sms-unified') {
+      var f7u = new FormData(form);
+      var uk = String(f7u.get('keyword') || '').trim();
+      var urep = String(f7u.get('replacement') || '').trim();
+      var ubook = String(f7u.get('bookId') || '').trim();
+      var ucat = String(f7u.get('categoryId') || '').trim();
+      var uactive = !!f7u.get('active');
+      if (!uk) { showFormError(form, '키워드를 입력해 주세요.'); return; }
+      if (!urep && !ubook && !ucat) { showFormError(form, '제목 치환 · 가계부 이동 · 분류 자동 지정 중 하나 이상을 입력해 주세요.'); return; }
+      var uBookObj = ubook ? bookById(ubook) : null;
+      if (ubook && !uBookObj) { showFormError(form, '가계부를 다시 선택해 주세요.'); return; }
+      var uCatObj = ucat ? catById(ucat) : null;
+      if (ucat && !uCatObj) { showFormError(form, '분류를 다시 선택해 주세요.'); return; }
+      var uUid = form.getAttribute('data-uid') || '';
+      var uGroups = smsUnifiedGroups();
+      var ug = null;
+      for (var ugi = 0; ugi < uGroups.length; ugi++) { if (uGroups[ugi].uid === uUid) { ug = uGroups[ugi]; break; } }
+      var uIsNew = !ug;
+      var exU = settingsExtra();
+      // 기존 치환 규칙의 매치 방식·치환 대상은 유지하고, 새 규칙은 가맹점/제목(merchant)에 적용한다.
+      var uTargetField = ug && ug.replaceRule ? (ug.replaceRule.targetField || 'raw') : 'merchant';
+      var uMatchMode = ug && ug.replaceRule ? (ug.replaceRule.matchMode || 'contains') : 'contains';
+      if (ug && ug.replaceRule && uMatchMode === 'regex' && String(ug.replaceRule.pattern || '').trim() !== uk) uMatchMode = 'contains';
+      var uEffKw = smsEffectiveMatchKeyword(uk, urep, uTargetField);
+      var uMaxP = 0;
+      uGroups.forEach(function (x) { uMaxP = Math.max(uMaxP, Number(x.primaryPriority) || 0); });
+      // 1) 제목 치환 (ledger_sms_rules · rule_type='replace')
+      if (urep) {
+        if (ug && ug.replaceRule) {
+          var uRr = ug.replaceRule;
+          uRr.pattern = uk; uRr.replacement = urep; uRr.matchMode = uMatchMode; uRr.targetField = uTargetField; uRr.active = uactive;
+          if (!uRr.name) uRr.name = (uk + ' → ' + urep).slice(0, 80);
+        } else {
+          var uNewR = { id: uid('sms'), name: (uk + ' → ' + urep).slice(0, 80), ruleType: 'replace', matchMode: uMatchMode, pattern: uk, replacement: urep, targetField: uTargetField, priority: uMaxP + 10, active: uactive, note: '' };
+          store.smsRules.push(uNewR);
+          if (ug) ug.replaceRule = uNewR;
+        }
+      } else if (ug && ug.replaceRule) {
+        store.smsRules = store.smsRules.filter(function (x) { return x.id !== ug.replaceRule.id; });
+        ug.replaceRule = null;
       }
-      saveSettingsExtra(); persist(); closeModal(); renderApp();
-      toast(existingC ? '분류 자동 지정 규칙을 수정했습니다' : '분류 자동 지정 규칙을 추가했습니다', 'ok');
-      return;
-    }
-    if (kind === 'sms-route') {
-      var f7r = new FormData(form);
-      var rKeyword = String(f7r.get('keyword') || '').trim();
-      if (!rKeyword) { showFormError(form, '키워드를 입력해 주세요.'); return; }
-      var rBookId = String(f7r.get('bookId') || '');
-      if (!rBookId || !store.books.some(function (b) { return b.id === rBookId; })) { showFormError(form, '이동할 가계부를 선택해 주세요.'); return; }
-      var routeId = form.getAttribute('data-id');
-      var existing7r = routeId ? smsRoutes().filter(function (x) { return x.id === routeId; })[0] : null;
-      if (existing7r) {
-        existing7r.keyword = rKeyword;
-        existing7r.bookId = rBookId;
-        delete existing7r.book_id; delete existing7r.book_name; delete existing7r.bookName;
-      } else {
-        var rArr = normalizeSmsRoutesOrder();
-        var maxRP = rArr.reduce(function (m, x) { return Math.max(m, Number(x.priority) || 0); }, 0);
-        rArr.push({ id: uid('route'), keyword: rKeyword, bookId: rBookId, priority: maxRP + 10 });
-        settingsExtra().smsRoutes = rArr;
+      // 2) 가계부 이동 (ledger_settings.extra.smsRoutes)
+      if (ubook) {
+        if (ug && ug.route) {
+          var uRt = ug.route;
+          uRt.keyword = uEffKw; uRt.bookId = ubook; uRt.active = uactive;
+          if (uRt.is_active != null) delete uRt.is_active;
+          delete uRt.book_id; delete uRt.book_name; delete uRt.bookName;
+        } else {
+          var uNewRt = { id: uid('route'), keyword: uEffKw, bookId: ubook, priority: uMaxP + 10, active: uactive };
+          smsRoutes().push(uNewRt);
+          if (ug) ug.route = uNewRt;
+        }
+      } else if (ug && ug.route) {
+        exU.smsRoutes = smsRoutes().filter(function (x) { return x.id !== ug.route.id; });
+        ug.route = null;
       }
+      // 3) 분류 자동 지정 (ledger_settings.extra.smsCategoryRules)
+      if (ucat) {
+        var uCatTxt = uCatObj.parent + ' · ' + uCatObj.name;
+        if (ug && ug.catRule) {
+          var uCt = ug.catRule;
+          uCt.keyword = uEffKw; uCt.categoryId = ucat; uCt.categoryName = uCatTxt; uCt.active = uactive;
+          if (uCt.is_active != null) delete uCt.is_active;
+          delete uCt.category_id; delete uCt.category_name;
+        } else {
+          var uNewCt = { id: uid('scat'), keyword: uEffKw, categoryId: ucat, categoryName: uCatTxt, priority: uMaxP + 10, active: uactive };
+          smsCategoryRules().push(uNewCt);
+          if (ug) ug.catRule = uNewCt;
+        }
+      } else if (ug && ug.catRule) {
+        exU.smsCategoryRules = smsCategoryRules().filter(function (x) { return x.id !== ug.catRule.id; });
+        ug.catRule = null;
+      }
+      // 4) 통합 순서 기준으로 세 저장소 priority·배열 순서 정규화 (새 규칙은 priority 가 가장 커서 맨 뒤에 붙는다)
+      smsApplyUnifiedOrder(smsUnifiedGroups());
       saveSettingsExtra(); persist(); closeModal(); renderApp();
-      toast(existing7r ? '자동 이동 규칙을 수정했습니다' : '자동 이동 규칙을 추가했습니다', 'ok');
+      toast(uIsNew ? '문자 자동화 규칙을 추가했습니다' : '문자 자동화 규칙을 수정했습니다', 'ok');
       return;
     }
     if (kind === 'sms-rule') {
@@ -11030,13 +11162,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var id7 = form.getAttribute('data-id');
       var existing7 = id7 ? store.smsRules.filter(function (x) { return x.id === id7; })[0] : null;
       var obj7 = {
-        name: String(f7.get('name') || '').trim(), ruleType: String(f7.get('ruleType') || 'exclude'), matchMode: matchMode,
-        pattern: pattern, replacement: String(f7.get('replacement') || ''), targetField: String(f7.get('targetField') || 'raw'),
+        name: String(f7.get('name') || '').trim(), ruleType: 'exclude', matchMode: matchMode,
+        pattern: pattern, replacement: '', targetField: 'raw',
         priority: Math.max(1, Number(f7.get('priority')) || 100), active: existing7 ? existing7.active !== false : true, note: String(f7.get('note') || '').trim()
       };
       if (existing7) Object.assign(existing7, obj7);
       else { obj7.id = uid('sms'); store.smsRules.push(obj7); }
-      persist(); closeModal(); renderApp(); toast(existing7 ? '문자 규칙을 수정했습니다' : '문자 규칙을 추가했습니다', 'ok');
+      persist(); closeModal(); renderApp(); toast(existing7 ? '제외 규칙을 수정했습니다' : '제외 규칙을 추가했습니다', 'ok');
       return;
     }
     if (kind === 'budget') {
