@@ -11000,18 +11000,7 @@
       ui.screen = 'login';
       renderLogin();
     }
-    // PWA 매니페스트(초안) — 단일 HTML 파일에서도 설치 가능한 최소 매니페스트를 주입
-    try {
-      var manifest = {
-        name: '우리 가계부', short_name: '우리 가계부', start_url: '.', display: 'standalone',
-        background_color: '#f4f2ed', theme_color: '#ffffff', lang: 'ko'
-      };
-      var blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
-      var link = document.createElement('link');
-      link.rel = 'manifest';
-      link.href = URL.createObjectURL(blob);
-      document.head.appendChild(link);
-    } catch (e) { /* ignore */ }
+    // PWA 매니페스트는 정적 파일(manifest.webmanifest)을 <head>에서 링크한다.
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

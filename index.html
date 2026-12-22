@@ -9,6 +9,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="우리 가계부">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png?v=1">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1">
+<link rel="manifest" href="manifest.webmanifest?v=1">
 <title>우리 가계부 · 부부 전용 가계부</title>
 <style>
 /* ============================== 기본 / 토큰 ============================== */
@@ -12330,18 +12334,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       ui.screen = 'login';
       renderLogin();
     }
-    // PWA 매니페스트(초안) — 단일 HTML 파일에서도 설치 가능한 최소 매니페스트를 주입
-    try {
-      var manifest = {
-        name: '우리 가계부', short_name: '우리 가계부', start_url: '.', display: 'standalone',
-        background_color: '#f4f2ed', theme_color: '#ffffff', lang: 'ko'
-      };
-      var blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
-      var link = document.createElement('link');
-      link.rel = 'manifest';
-      link.href = URL.createObjectURL(blob);
-      document.head.appendChild(link);
-    } catch (e) { /* ignore */ }
+    // PWA 매니페스트는 정적 파일(manifest.webmanifest)을 <head>에서 링크한다.
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
