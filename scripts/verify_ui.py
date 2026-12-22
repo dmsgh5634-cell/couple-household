@@ -62,7 +62,13 @@
      거래 행 450ms 길게 누르기(마우스 · 모바일 터치 touchStart) → '선택 중' 모드 즉시 진입 + 누른 거래 1건 체크 ·
      손 떼며 생기는 click 1회 무시(수정 팝업 미오픈) · 복사/복제/이동 바 버튼 즉시 활성 ·
      짧은 탭(<200ms)은 기존대로 수정 팝업만 오픈 · 누른 채 12px 초과 드래그 시 타이머 취소 ·
-     이미 '선택 중'일 때 탭 토글 유지 · 달력 날짜 패널(day) + 일일 탭(daily) · user-select:none·-webkit-touch-callout:none·contextmenu 차단 · 운영 DB 쓰기 0회
+     이미 '선택 중'일 때 탭 토글 유지 · 달력 날짜 패널(day) + 일일 탭(daily) · 운영 DB 쓰기 0회
+
+  12) 2026-12-22 개편 — iOS 길게 누름 텍스트 선택 완전 차단 + 하단 풀폭 바(`tabbar`/`longpress`/`demo`):
+     - 거래 행·모든 하위 요소(span 포함) computed user-select/-webkit-user-select:none · .tx-item *·.tx-swipe *·[data-txn-id] *·[data-tx-id] * 에 -webkit-touch-callout:none 규칙 ·
+       selectstart preventDefault · selectionchange 즉시 해제 가드 · contextmenu 차단 · 수정 모달 input/textarea 무영향 · 터치 세로 스크롤 정상 · 450ms 길게 누름/18px 드래그 취소 유지
+     - 하단 바 풀폭(edge-to-edge: left=0·right=viewportWidth·bottom=viewportHeight·border-radius=0·흰 배경·상단 1px 실선·그림자 없음) · 아이콘 줄 60px + padding-bottom: env(safe-area-inset-bottom) ·
+       중앙 + 원형(52px·accent) 정렬/돌출 · 본문 padding-bottom calc(84px + env(safe-area-inset-bottom)) · 토스트 bottom calc(76px + ...) · 일일 탭 최하단 스크롤 가림 0 · PC 1280 사이드바 유지
 
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -777,8 +783,8 @@ def run_demo_viewport(browser, name, width, height):
         r.check("하단 5칸 내비 — 홈·통계·보고서·더보기 + 중앙 원형 + · 선형 SVG 아이콘", bn_texts == ["홈", "통계", "보고서", "더보기"] and page.is_visible(".bn-plus") and "＋" in page.inner_text(".bn-plus") and page.locator(".bottom-nav .bn-item .ic svg").count() == 4, str(bn_texts))
         bn_fit = page.evaluate("""() => Array.from(document.querySelectorAll('.bottom-nav .bn-lbl')).map(b => b.scrollWidth <= b.clientWidth + 1)""")
         r.check("하단 탭 라벨 잘림 없음", all(bn_fit), str(bn_fit))
-        bn_style = page.evaluate("""() => { const n = document.querySelector('.bottom-nav'); const p = document.querySelector('.bn-plus'); const cs = getComputedStyle(n); const nr = n.getBoundingClientRect(), pr = p.getBoundingClientRect(); return {pos: cs.position, plusRadius: getComputedStyle(p).borderRadius, protrude: Math.round(nr.top - pr.top), w: Math.round(nr.width), bottom: Math.round(nr.bottom), gap: Math.round(window.innerHeight - nr.bottom), radius: parseFloat(cs.borderTopLeftRadius)}; }""")
-        r.check("하단 내비 고정 + 중앙 + 돌출 원형 버튼 (하단에서 띄운 플로팅 바)", bn_style["pos"] == "fixed" and bn_style["protrude"] > 5 and 350 <= bn_style["w"] <= 380 and bn_style["gap"] >= 10 and bn_style["radius"] >= 16 and ("%" in bn_style["plusRadius"] or bn_style["plusRadius"] == "26px"), str(bn_style))
+        bn_style = page.evaluate("""() => { const n = document.querySelector('.bottom-nav'); const p = document.querySelector('.bn-plus'); const cs = getComputedStyle(n); const nr = n.getBoundingClientRect(), pr = p.getBoundingClientRect(); return {pos: cs.position, plusRadius: getComputedStyle(p).borderRadius, protrude: Math.round(nr.top - pr.top), left: Math.round(nr.left), right: Math.round(nr.right), w: Math.round(nr.width), bottom: Math.round(nr.bottom), vw: window.innerWidth, vh: window.innerHeight, gap: Math.round(window.innerHeight - nr.bottom), radius: parseFloat(cs.borderTopLeftRadius), borderTop: parseFloat(cs.borderTopWidth)}; }""")
+        r.check("하단 내비 고정 풀폭 바(좌우 끝·바닥 밀착·상단 구분선) + 중앙 + 돌출 원형 버튼", bn_style["pos"] == "fixed" and bn_style["protrude"] > 5 and bn_style["left"] == 0 and bn_style["right"] == bn_style["vw"] and bn_style["w"] == bn_style["vw"] and bn_style["bottom"] == bn_style["vh"] and bn_style["gap"] == 0 and bn_style["radius"] == 0 and bn_style["borderTop"] >= 1 and ("%" in bn_style["plusRadius"] or bn_style["plusRadius"] == "26px"), str(bn_style))
         # --- 5. 달력 + 선택 날짜 내역 한 화면 ---
         lm = layout_metrics(page)
         ok_order = (lm["header"] and lm["month"] and lm["subtabs"] and lm["summary"] and lm["cal"] and lm["day"] and lm["bnav"])
@@ -8206,7 +8212,7 @@ def run_desktop_pc(browser):
 
 
 def run_tabbar_icons(browser):
-    """18차 — 하단 탭바 홈 인디케이터 회피(플로팅) + 미니멀 선형 SVG 아이콘."""
+    """22차(2026-12-22) — 하단 탭바 풀폭(edge-to-edge) + 상단 구분선 + safe-area 여백 + 미니멀 선형 SVG 아이콘."""
     r = Runner("tabbar: ")
     # ---------- 모바일 390 ----------
     ctx = browser.new_context(viewport={"width": 390, "height": 844})
@@ -8216,32 +8222,41 @@ def run_tabbar_icons(browser):
     enter_demo(page); page.wait_for_timeout(300)
 
     css_text = page.evaluate("() => Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\\n')")
-    r.check("1) CSS — 하단 탭바 bottom: calc(12px + env(safe-area-inset-bottom, 0px)) · 본문 padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px))",
-            re.search(r"\.bottom-nav\{[^}]*bottom:calc\(12px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None
-            and re.search(r"\.view-root\{[^}]*padding:10px 12px calc\(112px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None,
-            "css patterns")
+    nav_rules = re.findall(r"\.bottom-nav\{([^}]*)\}", css_text)
+    nav_css = next((x for x in nav_rules if "grid-template-columns:1fr 1fr 62px 1fr 1fr" in x and "box-shadow" in x), "")
+    r.check("1) CSS — 풀폭 하단 바(left:0·right:0·bottom:0·border-radius:0·#ffffff 배경·상단 1px 구분선·그림자 없음) + padding-bottom:env(safe-area-inset-bottom, 0px) · 본문 padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)) · 토스트 bottom: calc(76px + env(safe-area-inset-bottom, 0px))",
+            nav_css != "" and all(x in nav_css for x in ("left:0", "right:0", "bottom:0", "border-radius:0", "background:#ffffff", "border-top:1px solid", "padding-bottom:env(safe-area-inset-bottom, 0px)", "box-shadow:none"))
+            and "left:10px" not in nav_css and "border-radius:22px" not in css_text and "bottom:calc(12px" not in css_text
+            and re.search(r"\.view-root\{[^}]*padding:10px 12px calc\(84px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None
+            and re.search(r"\.toast-root\{[^}]*bottom:calc\(76px \+ env\(safe-area-inset-bottom, 0px\)\)", css_text) is not None,
+            nav_css[:260] or "css patterns")
 
     m = page.evaluate("""() => {
       const px = v => Math.round(v * 10) / 10;
       const n = document.querySelector('.bottom-nav'); const ns = getComputedStyle(n); const nr = n.getBoundingClientRect();
       const items = Array.from(n.querySelectorAll('.bn-item'));
-      const plus = document.querySelector('.bn-plus'); const pr = plus.getBoundingClientRect();
+      const plus = document.querySelector('.bn-plus'); const pr = plus.getBoundingClientRect(); const pcs = getComputedStyle(plus);
       const icons = Array.from(n.querySelectorAll('.bn-item .ic svg')).map(sv => {
         const cs = getComputedStyle(sv); const b = sv.getBoundingClientRect();
         return {w: px(b.width), h: px(b.height), fill: cs.fill, stroke: cs.stroke, sw: parseFloat(cs.strokeWidth), kids: sv.children.length,
                 ariaHidden: sv.getAttribute('aria-hidden'), parentColor: getComputedStyle(sv.parentElement).color, cur: getComputedStyle(sv).color};
       });
-      const itemInfo = items.map(it => { const b = it.getBoundingClientRect(); const cs = getComputedStyle(it); return {view: it.dataset.view, label: it.textContent.trim(), color: cs.color, bottom: px(b.bottom), h: px(b.height), icTxt: (it.querySelector('.ic')||{ textContent: '' }).textContent.trim(), active: it.classList.contains('active')}; });
-      return {gap: px(window.innerHeight - nr.bottom), w: px(nr.width), left: px(nr.left), h: px(nr.height), radius: parseFloat(ns.borderTopLeftRadius), bg: ns.backgroundColor,
-              itemBottomGap: px(nr.bottom - Math.min(...items.map(it => it.getBoundingClientRect().bottom))),
-              shadow: ns.boxShadow, icons, itemInfo, plusTop: px(pr.top), plusBottom: px(pr.bottom), navTop: px(nr.top), iconsCount: icons.length};
+      const itemInfo = items.map(it => { const b = it.getBoundingClientRect(); const cs = getComputedStyle(it); const lb = it.querySelector('.bn-lbl').getBoundingClientRect(); return {view: it.dataset.view, label: it.textContent.trim(), color: cs.color, bottom: px(b.bottom), h: px(b.height), lblBottom: px(lb.bottom), icTxt: (it.querySelector('.ic')||{ textContent: '' }).textContent.trim(), active: it.classList.contains('active')}; });
+      return {left: px(nr.left), right: px(nr.right), w: px(nr.width), h: px(nr.height), top: px(nr.top), bottom: px(nr.bottom), vw: window.innerWidth, vh: window.innerHeight, gap: px(window.innerHeight - nr.bottom),
+              radius: parseFloat(ns.borderTopLeftRadius), borderTopW: parseFloat(ns.borderTopWidth), borderTopStyle: ns.borderTopStyle, bg: ns.backgroundColor, shadow: ns.boxShadow, padBottom: ns.paddingBottom, backdrop: ns.backdropFilter || ns.webkitBackdropFilter || 'none',
+              itemBottomGap: px(nr.bottom - Math.max(...items.map(it => it.getBoundingClientRect().bottom))),
+              labelBottomGap: px(nr.bottom - Math.max(...items.map(it => it.querySelector('.bn-lbl').getBoundingClientRect().bottom))),
+              icons, itemInfo, plusTop: px(pr.top), plusBottom: px(pr.bottom), plusW: px(pr.width), plusH: px(pr.height), plusCx: px(pr.left + pr.width / 2), plusRadius: pcs.borderRadius, plusBg: pcs.backgroundColor, navTop: px(nr.top), iconsCount: icons.length};
     }""")
-    r.check("2) 모바일 390 — 탭바가 화면 하단에서 12px 이상 띄워진 플로팅 바(좌우 여백 10px·둥근 모서리) + 탭 내용물이 바닥에 붙지 않음",
-            m["gap"] >= 10 and m["left"] >= 8 and m["w"] <= 374 and m["radius"] >= 16 and m["shadow"] != "none" and m["itemBottomGap"] >= 4,
-            f"gap={m['gap']} left={m['left']} w={m['w']} radius={m['radius']} itemBottomGap={m['itemBottomGap']}")
-    r.check("3) 라벨(탭 아이템) 하단이 화면 바닥에서 ≥ 16px 위 — 홈 인디케이터에 가리지 않음",
-            (m["gap"] + m["itemBottomGap"]) >= 16,
-            f"gap+itemBottomGap={m['gap'] + m['itemBottomGap']}")
+    r.check("2) 모바일 390 — 풀폭(edge-to-edge) 고정 바: left=0 · right=390 · width=390 · bottom=844(=viewportHeight) · border-radius=0 · 흰 배경 · 상단 1px 실선 구분선 · 그림자/블러 없음",
+            m["left"] == 0 and m["right"] == m["vw"] and m["w"] == m["vw"] and m["bottom"] == m["vh"] and m["gap"] == 0 and m["radius"] == 0
+            and m["bg"] == "rgb(255, 255, 255)" and m["shadow"] == "none" and m["borderTopW"] >= 1 and m["borderTopStyle"] == "solid" and m["backdrop"] == "none",
+            f"left={m['left']} right={m['right']} w={m['w']} bottom={m['bottom']} vh={m['vh']} radius={m['radius']} borderTop={m['borderTopW']} {m['borderTopStyle']} bg={m['bg']} shadow={m['shadow']} backdrop={m['backdrop']}")
+    pad_px = float(m["padBottom"].replace("px", ""))
+    r.check("3) 아이콘 줄 높이 60px(바 총 높이 61px=1px 구분선+60px) · safe-area 하단 패딩 적용(CSS env(safe-area-inset-bottom) — 헤드리스 0px, 라벨은 바닥에서 ≥10px 위) · 탭 내용물은 패딩만큼 위에 위치",
+            m["h"] == 61 and all(it["h"] == 60 for it in m["itemInfo"]) and m["padBottom"] == "0px" and "padding-bottom:env(safe-area-inset-bottom, 0px)" in nav_css
+            and m["labelBottomGap"] >= 10 and abs(m["itemBottomGap"] - pad_px) <= 1,
+            f"h={m['h']} padBottom={m['padBottom']} labelBottomGap={m['labelBottomGap']} itemBottomGap={m['itemBottomGap']}")
     r.check("4) 하단 탭 아이콘 4개 모두 미니멀 선형 SVG (fill:none · currentColor stroke · 1.6~2.2px · 18~26px · 단순 도형 ≤4개 · 이모지 0)",
             m["iconsCount"] == 4 and all(i["fill"] == "none" and i["stroke"] != "none" and 1.6 <= i["sw"] <= 2.2 and 18 <= i["w"] <= 26 and 18 <= i["h"] <= 26 and 1 <= i["kids"] <= 4 and i["ariaHidden"] == "true" and i["cur"] == i["parentColor"] for i in m["icons"])
             and all(not re.search(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2300-\u23FF]", it["icTxt"]) for it in m["itemInfo"]),
@@ -8251,16 +8266,20 @@ def run_tabbar_icons(browser):
     r.check("5) 활성 탭 = 포인트 컬러(accent) · 비활성 탭 = 차분한 회색 톤 (아이콘·라벨 동일 currentColor)",
             home_item["active"] and home_item["color"] == "rgb(15, 118, 110)" and (not stats_item["active"]) and stats_item["color"] == "rgb(139, 145, 139)" and stats_item["color"] != home_item["color"],
             f"home={home_item['color']} stats={stats_item['color']}")
-    r.check("6) 라벨 = 홈·통계·보고서·더보기 · 중앙 + 돌출 유지",
-            [it["label"] for it in m["itemInfo"]] == ["홈", "통계", "보고서", "더보기"] and m["plusTop"] < m["navTop"] - 5,
-            f"{[it['label'] for it in m['itemInfo']]} plusTop={m['plusTop']} navTop={m['navTop']}")
+    r.check("6) 라벨 = 홈·통계·보고서·더보기 · 중앙 + 원형(52px·50%·accent) 버튼이 화면 중앙 정렬 + 상단 구분선 위로 살짝 돌출(>5px)",
+            [it["label"] for it in m["itemInfo"]] == ["홈", "통계", "보고서", "더보기"] and m["plusTop"] < m["navTop"] - 5
+            and abs(m["plusCx"] - m["vw"] / 2) <= 1 and abs(m["plusW"] - 52) <= 0.5 and m["plusRadius"] in ("50%", "26px") and m["plusBg"] == "rgb(15, 118, 110)",
+            f"{[it['label'] for it in m['itemInfo']]} plusTop={m['plusTop']} navTop={m['navTop']} plusCx={m['plusCx']} plusW={m['plusW']} plusRadius={m['plusRadius']} plusBg={m['plusBg']}")
 
-    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)"); page.wait_for_timeout(220)
-    sc = page.evaluate("""() => { const n = document.querySelector('.bottom-nav').getBoundingClientRect(); const p = document.querySelector('.bn-plus').getBoundingClientRect(); const last = document.querySelector('#viewRoot').lastElementChild; const lr = last ? last.getBoundingClientRect() : null; const vr = document.querySelector('#viewRoot'); const pb = parseFloat(getComputedStyle(vr).paddingBottom); return {navTop: Math.round(n.top), plusTop: Math.round(p.top), lastBottom: lr ? Math.round(lr.bottom) : null, pb: Math.round(pb), overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
-    r.check("7) 최하단 스크롤 — 본문 마지막 내용이 탭바·돌출 + 버튼 위에 여유롭게 표시(가림 0) · 가로 넘침 0",
-            sc["pb"] >= 100 and sc["lastBottom"] is not None and sc["lastBottom"] <= sc["plusTop"] and sc["overflow"] <= 0,
+    # 일일 탭(긴 목록) 최하단까지 스크롤해 본문 하단 패딩·바 가림 여부 확인
+    page.click('.subtab-btn[data-view="daily"]'); page.wait_for_timeout(280)
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)"); page.wait_for_timeout(240)
+    sc = page.evaluate("""() => { const n = document.querySelector('.bottom-nav').getBoundingClientRect(); const p = document.querySelector('.bn-plus').getBoundingClientRect(); const rows = document.querySelectorAll('#viewRoot .tx-item'); const last = rows[rows.length - 1]; const lr = last ? last.getBoundingClientRect() : null; const vr = document.querySelector('#viewRoot'); const pb = parseFloat(getComputedStyle(vr).paddingBottom); return {scrollY: Math.round(window.scrollY), sh: document.documentElement.scrollHeight, navTop: Math.round(n.top), plusTop: Math.round(p.top), lastBottom: lr ? Math.round(lr.bottom) : null, pb: Math.round(pb), overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
+    r.check("7) 일일 탭 최하단 스크롤 — 본문 padding-bottom 84px · 마지막 거래 행이 하단 바·돌출 + 버튼 위에 여유롭게 표시(가림 0) · 가로 넘침 0",
+            sc["scrollY"] > 0 and sc["pb"] >= 76 and sc["lastBottom"] is not None and sc["lastBottom"] <= sc["plusTop"] and sc["lastBottom"] <= sc["navTop"] and sc["overflow"] <= 0,
             str(sc))
     page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(150)
+    page.click('.subtab-btn[data-view="calendar"]'); page.wait_for_timeout(240)
 
     act = []
     for v in ("stats", "tags", "settings", "calendar"):
@@ -9113,18 +9132,63 @@ def run_longpress_demo(browser, name, width, height):
     if page.locator("#txEditModal").count():
         page.click("#txEditModal .modal-close"); page.wait_for_timeout(150)
 
-    # --- 5) iOS 말풍선 방지 CSS · contextmenu 차단 ---
+    # --- 5) iOS 길게 누름 텍스트 선택 완전 차단 — 행·모든 하위 요소 CSS + selectstart + selectionchange + contextmenu ---
     sty = page.evaluate("""(id) => {
       const row = document.querySelector('#dayPanel .tx-item[data-id="' + id + '"]');
-      const cs = getComputedStyle(row);
-      const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-      row.dispatchEvent(ev);
-      const m = document.documentElement.innerHTML.match(/\\.tx-item\\{[^}]*\\}/);
-      return { userSelect: cs.userSelect, webkitUserSelect: cs.webkitUserSelect, prevented: ev.defaultPrevented,
-               touchCallout: !!(m && m[0].includes('-webkit-touch-callout:none')) };
+      const nodes = [row].concat(Array.from(row.querySelectorAll('*')));
+      const hard = nodes.map(el => { const cs = getComputedStyle(el); return {cls: (typeof el.className === 'string' && el.className) || el.tagName, us: cs.userSelect, wus: cs.webkitUserSelect}; }).filter(x => x.us !== 'none' || x.wus !== 'none');
+      const targets = [row, row.querySelector('.tx-main'), row.querySelector('.tx-title'), row.querySelector('.tx-meta'), row.querySelector('.tx-extra'), row.querySelector('.tx-registrant'), row.querySelector('.tx-amount')].filter(Boolean);
+      const selEv = targets.map(el => { const ev = new MouseEvent('selectstart', {bubbles: true, cancelable: true}); el.dispatchEvent(ev); return ev.defaultPrevented; });
+      const cmTarget = row.querySelector('.tx-extra') || row.querySelector('.tx-title') || row;
+      const cmEv = new MouseEvent('contextmenu', {bubbles: true, cancelable: true}); cmTarget.dispatchEvent(cmEv);
+      const css = Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\\n');
+      const rule = (css.match(/\\.tx-item,\\s*\\.tx-item \\*[^}]*\\}/) || [''])[0];
+      return {nodeCount: nodes.length, hard: hard.slice(0, 6), targets: targets.map(el => el.className || el.tagName), selEv, cmPrevented: cmEv.defaultPrevented, rule,
+              touchAction: getComputedStyle(row).touchAction, spans: row.querySelectorAll('.tx-main span, .tx-meta span, .tx-right span').length};
     }""", rid)
-    r.check("거래 행 터치 말풍선 방지 — user-select:none · -webkit-touch-callout:none 규칙 포함 · contextmenu 차단",
-            sty["userSelect"] == "none" and sty["webkitUserSelect"] == "none" and sty["touchCallout"] and sty["prevented"], str(sty))
+    r.check("5-1) 거래 행·모든 하위 요소(span 포함) computed user-select·-webkit-user-select 모두 none",
+            len(sty["hard"]) == 0 and sty["nodeCount"] >= 8 and sty["spans"] >= 1,
+            f"nodes={sty['nodeCount']} spans={sty['spans']} hard={sty['hard']}")
+    r.check("5-2) CSS 규칙 — .tx-item 과 모든 하위 요소(.tx-item *·.tx-swipe *·[data-txn-id] *·[data-tx-id] *)에 -webkit-touch-callout:none · -webkit-user-select:none · user-select:none",
+            ".tx-item, .tx-item *" in sty["rule"] and ".tx-swipe *" in sty["rule"] and "[data-txn-id] *" in sty["rule"] and "[data-tx-id] *" in sty["rule"]
+            and "-webkit-touch-callout:none" in sty["rule"] and "-webkit-user-select:none" in sty["rule"] and "user-select:none" in sty["rule"],
+            sty["rule"][:220])
+    r.check("5-3) selectstart 기본 동작 차단(행·.tx-main·.tx-title·.tx-meta·.tx-extra·.tx-registrant·.tx-amount) · contextmenu 차단 · 터치 스크롤 허용(touch-action:pan-y)",
+            all(sty["selEv"]) and len(sty["selEv"]) == len(sty["targets"]) and len(sty["targets"]) >= 6 and sty["cmPrevented"] and sty["touchAction"] == "pan-y",
+            f"targets={sty['targets']} selEv={sty['selEv']} cm={sty['cmPrevented']} touchAction={sty['touchAction']}")
+    # JS 백스톱(selectionchange): CSS를 잠깐 무력화해도 거래 행 안 선택은 즉시 해제되는지 확인
+    made = page.evaluate("""(id) => {
+      const row = document.querySelector('#dayPanel .tx-item[data-id="' + id + '"]');
+      const el = row.querySelector('.tx-extra') || row.querySelector('.tx-title') || row;
+      const prev = el.getAttribute('style');
+      el.style.setProperty('user-select', 'text', 'important');
+      el.style.setProperty('-webkit-user-select', 'text', 'important');
+      const r = document.createRange(); r.selectNodeContents(el);
+      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      const len = s.toString().length;
+      el.setAttribute('style', prev || '');
+      return len;
+    }""", rid)
+    page.wait_for_timeout(150)
+    sel_after = page.evaluate("() => (window.getSelection() ? window.getSelection().toString().length : 0)")
+    r.check("5-4) 선택 생성 시도 → 거래 행 안 텍스트 선택 즉시 해제(selectionchange 가드 · CSS 무력화 상태에서도 0)",
+            made > 0 and sel_after == 0, f"created={made} after={sel_after}")
+    # 수정 모달의 실제 편집 필드는 영향 없음
+    row = page.locator(f'#dayPanel .tx-item[data-id="{rid}"]')
+    bx, by = center(row)
+    page.mouse.move(bx, by); page.mouse.down(); page.wait_for_timeout(100); page.mouse.up(); page.wait_for_timeout(280)
+    form = page.evaluate("""() => {
+      const inp = document.querySelector('#txEditModal input[name="merchant"]') || document.querySelector('#txEditModal input');
+      if (!inp) return null;
+      const cs = getComputedStyle(inp);
+      const ev = new MouseEvent('selectstart', {bubbles: true, cancelable: true}); inp.dispatchEvent(ev);
+      const ta = document.querySelector('#txEditModal textarea');
+      const csTa = ta ? getComputedStyle(ta) : null;
+      return {tag: inp.tagName, us: cs.userSelect, wus: cs.webkitUserSelect, prevented: ev.defaultPrevented, taUs: csTa ? csTa.userSelect : null};
+    }""")
+    r.check("5-5) 수정 모달 편집 필드(input·textarea)는 영향 없음 — user-select:none 아님 · selectstart 차단 안 함",
+            form is not None and form["us"] != "none" and (form["taUs"] is None or form["taUs"] != "none") and not form["prevented"], str(form))
+    page.click("#txEditModal .modal-close"); page.wait_for_timeout(200)
 
     # --- 6) 모바일: 실제 터치(touchStart) 길게 누르기 · 터치 탭 토글 ---
     if mobile:
@@ -9154,10 +9218,26 @@ def run_longpress_demo(browser, name, width, height):
         page.click('#selectBar [data-action="select-mode-off"]'); page.wait_for_timeout(160)
         r.check("터치 검증 후 선택 취소 — 선택 바 닫힘", page.locator("#selectBar").count() == 0)
 
-    # --- 7) 일일 탭(daily) — 짧은 탭 수정 팝업 유지 · 길게 누르기 선택 진입 · 드래그 취소 ---
+    # --- 7) 일일 탭(daily) — 터치 세로 스크롤 정상 · 짧은 탭 수정 팝업 유지 · 길게 누르기 선택 진입 · 드래그 취소 ---
     go_view(page, "daily", width); page.wait_for_timeout(260)
     drows = page.locator('.daily-day-group .tx-item[data-action="tx-edit"]')
     r.check("일일 탭 — 월 전체 거래 행 표시(길게 누르기 대상)", drows.count() > 0, f"rows={drows.count()}")
+    if mobile:
+        cdp7 = ctx.new_cdp_session(page)
+        page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(140)
+        sb = drows.first.bounding_box()
+        tx, ty = sb["x"] + sb["width"] / 2, sb["y"] + sb["height"] / 2
+        cdp7.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": tx, "y": ty, "id": 1}]})
+        for i in range(1, 8):
+            cdp7.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": tx, "y": ty - i * 12, "id": 1}]})
+            page.wait_for_timeout(16)
+        cdp7.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(420)
+        tscroll = page.evaluate("() => ({y: Math.round(window.scrollY), sel: window.getSelection().toString().length, bar: !!document.querySelector('#selectBar')})")
+        r.check("일일 탭 터치 세로 스크롤 — 거래 행 위 스와이프로 페이지 스크롤 정상(차단 없음) · '선택 중' 미진입 · 텍스트 선택 0",
+                tscroll["y"] > 20 and tscroll["sel"] == 0 and not tscroll["bar"], str(tscroll))
+        page.evaluate("window.scrollTo(0, 0)"); page.wait_for_timeout(180)
+        drows = page.locator('.daily-day-group .tx-item[data-action="tx-edit"]')
     drow = drows.first
     did = drow.get_attribute("data-id")
     bx, by = center(drow)

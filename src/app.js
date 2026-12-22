@@ -10374,6 +10374,7 @@
           // '선택 중' 모드로 진입하고 누른 거래 1건을 바로 체크
           ui.select = { on: true, scope: st.scope, ids: [st.id] };
           lpSwallowClick = true;
+          clearTxSelection(); // 혹시 남아 있는 iOS 텍스트 선택 핸들/말풍선 제거
           try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) { /* 미지원 환경 무시 */ }
           renderApp();
         }, LP_MS)
@@ -10399,9 +10400,35 @@
       ev.preventDefault(); ev.stopPropagation();
       if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
     }, true);
-    // iOS 롱프레스 말풍선·컨텍스트 메뉴 방지 (대상 행에서만)
+    // ---- iOS Safari 거래 행 길게 누름 텍스트 선택·말풍선 차단 (CSS + selectstart + selectionchange 3중 방어) ----
+    // 실제 편집 필드(input·textarea·select·contenteditable)는 대상에서 제외한다.
+    function txRowForGuard(target) {
+      if (!target || !target.closest) return null;
+      if (target.closest('input, textarea, select, [contenteditable="true"]')) return null;
+      return target.closest('.tx-item, .tx-swipe, .tx-row, [data-txn-id], [data-tx-id]');
+    }
+    function clearTxSelection() {
+      try {
+        var s = window.getSelection ? window.getSelection() : null;
+        if (s && s.rangeCount && !s.isCollapsed) s.removeAllRanges();
+      } catch (e) { /* 미지원 환경 무시 */ }
+    }
+    document.addEventListener('selectstart', function (ev) {
+      if (txRowForGuard(ev.target)) ev.preventDefault();
+    }, true);
+    // iOS 롱프레스 말풍선·컨텍스트 메뉴 방지 (거래 행과 하위 텍스트 요소 전체)
     document.addEventListener('contextmenu', function (ev) {
-      if (lpRowOf(ev.target)) ev.preventDefault();
+      if (txRowForGuard(ev.target)) ev.preventDefault();
+    });
+    // iOS 가 선택을 시작하면(selectionchange) 거래 행 안의 선택은 즉시 해제한다
+    document.addEventListener('selectionchange', function () {
+      var s = window.getSelection ? window.getSelection() : null;
+      if (!s || !s.rangeCount || s.isCollapsed) return;
+      var node = s.anchorNode;
+      var el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+      if (!el || !el.closest) return;
+      if (el.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (el.closest('.tx-item, .tx-swipe, .tx-row, [data-txn-id], [data-tx-id]')) clearTxSelection();
     });
 
     // ---- 달력 그리드 좌우 스와이프 → 이전 달(오른쪽) / 다음 달(왼쪽) ----
