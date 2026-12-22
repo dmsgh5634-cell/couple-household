@@ -1154,6 +1154,42 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
   .day-panel .day-empty{padding:18px 4px 20px}
   .day-panel .day-empty-txt{font-size:12.5px}
 }
+
+/* ============================== 🔔 알림 (2026-12-22) ============================== */
+.notif-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;background:var(--surface);border:1px solid var(--line);color:var(--ink-2);flex:none;transition:background .15s,color .15s}
+.notif-btn:hover{background:var(--surface-2);color:var(--ink)}
+.notif-btn:active{transform:scale(.96)}
+.notif-btn.has-unread{color:var(--ink)}
+.notif-btn .ic{display:inline-flex;align-items:center;justify-content:center;line-height:0;font-size:0}
+.notif-btn .ic svg{width:20px;height:20px;display:block}
+.notif-badge{position:absolute;top:-5px;right:-5px;min-width:17px;height:17px;padding:0 4px;border-radius:999px;background:var(--expense);color:#fff;font-size:9.5px;font-weight:800;line-height:17px;text-align:center;letter-spacing:-.02em;box-shadow:0 0 0 2px #fff;font-variant-numeric:tabular-nums;pointer-events:none}
+.notif-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;position:sticky;top:-16px;background:#fff;padding:2px 0 8px;z-index:2}
+.notif-head-title{display:flex;align-items:center;gap:7px;min-width:0}
+.notif-head-title h2{font-size:16px;font-weight:800;letter-spacing:-.01em}
+.notif-head-count{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:10.5px;font-weight:800;white-space:nowrap}
+.notif-head-count.zero{background:var(--surface-3);color:var(--muted)}
+.notif-head-tools{display:flex;align-items:center;gap:6px;flex:none}
+.notif-list{display:flex;flex-direction:column;gap:2px;margin:0 -4px}
+.notif-item{display:grid;grid-template-columns:14px minmax(0,1fr);gap:7px;align-items:start;width:100%;text-align:left;padding:10px 6px;border-radius:12px;border:1px solid transparent;background:transparent;min-width:0}
+.notif-item:hover,.notif-item:active{background:var(--surface-2)}
+.notif-item.unread{background:var(--accent-soft)}
+.notif-item.unread:hover{background:#d7ece8}
+.notif-dot{width:8px;height:8px;border-radius:50%;margin:5px 0 0 3px;background:transparent;flex:none}
+.notif-item.unread .notif-dot{background:var(--income);box-shadow:0 0 0 3px rgba(37,99,235,.14)}
+.notif-main{min-width:0;display:flex;flex-direction:column;gap:2px}
+.notif-line1{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:wrap;row-gap:2px}
+.notif-actor{font-size:12.5px;font-weight:800;color:var(--ink);white-space:nowrap}
+.notif-kind{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--ink-2);font-size:9.5px;font-weight:800;white-space:nowrap;line-height:1.45}
+.notif-item.unread .notif-kind{background:#fff;color:var(--accent-ink)}
+.notif-times{font-size:10px;color:var(--muted);font-weight:700;white-space:nowrap;margin-left:auto}
+.notif-title-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.notif-title{font-size:13px;font-weight:800;color:var(--ink);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.notif-amount{font-size:12.5px;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums;flex:none}
+.notif-amount.inc{color:var(--income)} .notif-amount.exp{color:var(--expense)}
+.notif-meta{font-size:10.5px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.notif-foot-note{margin:12px 0 0;text-align:center;font-size:10.5px;color:var(--muted);font-weight:600;line-height:1.5}
+.notif-empty{padding:34px 14px 30px}
+@media (max-width:399px){ .book-tabs button{font-size:11px;padding:8px 2px;gap:2px} }
 </style>
 </head>
 <body>

@@ -982,6 +982,7 @@
   function handleAuthExpired(msg) {
     clearSession();
     session = null;
+    notifResetSession();
     lastSynced = null;
     SYNC_STATE.pending = false;
     SYNC_STATE.dirty = false;
@@ -1251,8 +1252,8 @@
   function isEditingNow() {
     var root = byId('modalRoot');
     if (root && root.innerHTML.trim() !== '') {
-      // TODO·메모 목록 시트는 입력 중이 아니면 실시간 공유를 위해 동기화를 막지 않는다
-      if (!(root.querySelector('#todoSheet') || root.querySelector('#memoSheet'))) return true;
+      // TODO·메모·알림 목록 시트는 입력 중이 아니면 실시간 공유를 위해 동기화를 막지 않는다
+      if (!(root.querySelector('#todoSheet') || root.querySelector('#memoSheet') || root.querySelector('#notifSheet'))) return true;
       var ae0 = document.activeElement;
       var tg0 = ae0 ? String(ae0.tagName || '').toLowerCase() : '';
       if (tg0 === 'input' || tg0 === 'textarea' || tg0 === 'select') return true;
@@ -1270,6 +1271,7 @@
     if (!isSupabaseSession()) {
       // 데모 모드: localStorage 데모 상태 재조회 (현재 탭·가계부·날짜·검색어는 ui 에 그대로 유지)
       store = loadStore();
+      notifAfterStoreChange();
       if (!isEditingNow() || opts.force) renderApp();
       SYNC_STATE.lastSyncAt = Date.now();
       triggerAutoPostRecurring(ui.month, 'refresh');
@@ -1282,6 +1284,7 @@
     try {
       var changed = await loadFromSupabase();
       if (changed) {
+        notifAfterStoreChange();
         if (ui.bookId && !bookById(ui.bookId)) {
           var def0 = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
           ui.bookId = def0 ? def0.id : BOOK_SOEUN;
@@ -1289,9 +1292,10 @@
         if (isEditingNow() && !opts.force) { SYNC_STATE.pending = true; }
         else {
           renderApp();
-          // 열린 TODO·메모 목록 시트도 최신 데이터로 다시 그린다 (부부 실시간 공유)
+          // 열린 TODO·메모·알림 시트도 최신 데이터로 다시 그린다 (부부 실시간 공유)
           if (byId('todoSheet')) openTodoSheet();
           else if (byId('memoSheet')) openMemoSheet();
+          else if (byId('notifSheet')) openNotifSheet();
         }
       }
       triggerAutoPostRecurring(ui.month, 'refresh');
@@ -1855,7 +1859,7 @@
       instant: false, settlementStatus: 'none', settledDate: null,
       recurringRuleId: rule.id, source: 'recurring',
       ingestHash: RECUR_INGEST_PREFIX + rule.id + ':' + month,
-      rawSms: null, importBatchId: null, createdAt: new Date().toISOString()
+      rawSms: null, importBatchId: null, createdAt: new Date().toISOString(), createdBy: notifLocalActor()
     };
   }
   // 같은 탭 동시 실행: promise 큐 락 / 같은 브라우저 다른 탭: Web Locks API(있으면)로 직렬화
@@ -2262,6 +2266,8 @@
     if (!store) store = isSupabaseSession() ? { version: 1, settings: { householdName: '우리 가계부', monthStartDay: 1, weekStartDow: 0, currency: 'KRW' }, books: [], categories: [], assets: [], cards: [], transactions: [], budgets: [], recurring: [], smsRules: [], todos: [], memos: [], importBatches: [], members: [] } : loadStore();
     var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
     ui.bookId = b ? b.id : BOOK_SOEUN;
+    notifResetSession();
+    notifEnsureInit();
     renderApp();
     triggerAutoPostRecurring(ui.month, 'enter');
   }
@@ -2277,6 +2283,8 @@
     byId('appRoot').hidden = false;
     var b = bookById(ui.bookId) ? bookById(ui.bookId) : (store.books.filter(function (x) { return x.isDefault; })[0] || store.books[0]);
     ui.bookId = b ? b.id : BOOK_SOEUN;
+    notifResetSession();
+    notifEnsureInit();
     renderApp();
     triggerAutoPostRecurring(ui.month, 'enter');
   }
@@ -2284,6 +2292,7 @@
   function logoutToLogin() {
     clearSession();
     session = null;
+    notifResetSession();
     store = null;
     lastSynced = null;
     stopSyncTimers();
@@ -2317,6 +2326,7 @@
     settings: '<path d="M4 7h8.5M17.5 7H20M4 17h2.5M11.5 17H20"/><circle cx="15" cy="7" r="2.4"/><circle cx="9" cy="17" r="2.4"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>',
     more: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    bell: '<path d="M6.2 16.5h11.6l-1.5-2.3v-4.4a4.3 4.3 0 0 0-8.6 0v4.4z"/><path d="M10.2 19.2a1.9 1.9 0 0 0 3.6 0"/><path d="M12 5.2V3.9"/>',
     book: '<path d="M5 3.8h9.5a3 3 0 0 1 3 3V20a3 3 0 0 0-3-3H5z"/><path d="M5 3.8a2 2 0 0 0-2 2V17a2 2 0 0 1 2-2h11.5"/>'
   };
   function svgIcon(name) {
@@ -2405,6 +2415,7 @@
       '</div>' +
       '<div class="header-tools">' +
         '<button type="button" class="btn sm primary desktop-add" id="desktopQuickAdd" data-action="quick-tx">＋ 내역</button>' +
+        notifBellHtml() +
         '<button type="button" class="icon-btn search-btn' + (ui.view === 'search' ? ' active' : '') + '" id="headerSearchBtn" data-action="search-open" aria-label="검색" title="검색">🔍</button>' +
       '</div>' +
     '</div>';
@@ -5098,6 +5109,368 @@
   }
 
   // ===========================================================================
+  // 16-B. 🔔 알림 — 달력 상단 종 버튼 · 안 읽은 숫자 배지 · 알림 내역 · 실시간
+  // ---------------------------------------------------------------------------
+  //  * 새 SQL/Edge Function 없이 기존 ledger_transactions 를 그대로 알림 피드로 사용한다.
+  //    (수동 입력 · 문자 자동 수신(sms-ingest) · 고정 금액 자동 반영 모두 transactions 에 들어온다)
+  //  * 상대방(소이 ↔ 은호)이 등록한 내역 중 엑셀 대량 가져오기(source='excel_import')를 뺀
+  //    최근 50건이 피드가 된다. 본인이 등록한 내역은 알림 숫자에 넣지 않는다.
+  //  * 등록자 판별: created_by(로그인 계정 UUID → ledger_members) → registrant → ownerOfTxn(카드·계좌·가계부 이름).
+  //  * 읽음 상태: ledger_settings.extra.notifReadState(사용자별 readIds·seedUnreadIds·baselineAt)로
+  //    동기화하고, 데모·오프라인·extra 미지원 환경에서는 localStorage 로 폴백 저장한다.
+  //  * 첫 진입 시 과거 거래가 한꺼번에 안 읽음으로 뜨지 않도록 최근 7일 이내 최신 3건만 초기 안 읽음으로 두고,
+  //    기준선(baselineAt) 이후 새로 들어온 상대방 거래가 안 읽음이 된다.
+  // ===========================================================================
+  var NOTIF_FEED_LIMIT = 50;
+  var NOTIF_INITIAL_UNREAD_MAX = 3;
+  var NOTIF_SEED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+  var NOTIF_READ_IDS_MAX = 300;
+  var NOTIF_LOCAL_KEY = 'couple-ledger-notif-read-v1';
+  var NOTIF_LOCAL_KEY_DEMO = 'couple-ledger-notif-read-demo-v1';
+  var NOTIF_MEM = { root: null, lastExtraJson: null, key: '', known: {}, knownReady: false };
+
+  function notifCurrentUser() {
+    var supabase = isSupabaseSession();
+    var email = (session && session.email) ? String(session.email).toLowerCase() : '';
+    if (store && store.members && store.members.length) {
+      if (session && session.userId) {
+        var m = store.members.filter(function (x) { return x && x.userId === session.userId; })[0];
+        if (m) {
+          var n = memberShortName(m.displayName);
+          if (n === '소이' || n === '은호') return n;
+        }
+      }
+      if (email) {
+        if (/eunho|leeeunho|은호/.test(email)) return '은호';
+        if (/soi|leesoi|소이/.test(email)) return '소이';
+      }
+    } else if (email) {
+      if (/eunho|leeeunho|은호/.test(email)) return '은호';
+      if (/soi|leesoi|소이/.test(email)) return '소이';
+    }
+    if (!supabase) return '소이'; // 데모 샌드박스 기본 사용자
+    return '';
+  }
+  function notifUserKey() { return notifCurrentUser(); }
+  function notifLocalActor() {
+    // 새로 만든 거래에 붙이는 로컬 등록자 표시(DB 의 created_by 는 서버가 auth.uid() 로 채운다)
+    if (isSupabaseSession()) return (session && session.userId) ? session.userId : null;
+    var me = notifCurrentUser();
+    return me ? ('demo:' + me) : null;
+  }
+  function notifActorOf(t) {
+    if (!t) return '공용';
+    if (t.createdBy) {
+      var cb = String(t.createdBy);
+      if (cb.indexOf('demo:') === 0) {
+        var dn = memberShortName(cb.slice(5));
+        if (dn === '소이' || dn === '은호') return dn;
+      }
+      var by = memberShortName(memberNameByUserId(t.createdBy));
+      if (by === '소이' || by === '은호') return by;
+      if (t.createdBy === notifLocalActor()) {
+        var meNow = notifCurrentUser();
+        if (meNow === '소이' || meNow === '은호') return meNow;
+      }
+    }
+    if (t.registrant) {
+      var rg = memberShortName(t.registrant);
+      if (rg === '소이' || rg === '은호') return rg;
+    }
+    var o = ownerOfTxn(t);
+    return (o === '소이' || o === '은호') ? o : '공용';
+  }
+  function notifIsExcluded(t) {
+    if (!t) return true;
+    var s = String(t.source || 'manual');
+    if (s === 'excel_import' || s === 'excel') return true;
+    if (t.importBatchId) return true; // 엑셀 일괄 가져오기 배치
+    return false;
+  }
+  function notifTs(t) {
+    var v = t && t.createdAt ? Date.parse(t.createdAt) : NaN;
+    return isNaN(v) ? 0 : v;
+  }
+  function notifSortNewest(a, b) {
+    var d = notifTs(b) - notifTs(a);
+    if (d) return d;
+    var da = String(a && a.date || ''), db = String(b && b.date || '');
+    if (da !== db) return da < db ? 1 : -1;
+    var ta = String(a && a.time || ''), tb = String(b && b.time || '');
+    if (ta !== tb) return ta < tb ? 1 : -1;
+    var ia = String(a && a.id || ''), ib = String(b && b.id || '');
+    return ia < ib ? 1 : (ia > ib ? -1 : 0);
+  }
+  function notifCandidates() {
+    if (!store || !store.transactions) return [];
+    var me = notifCurrentUser();
+    if (!me) return [];
+    var out = [];
+    store.transactions.forEach(function (t) {
+      if (!t || !t.id || notifIsExcluded(t)) return;
+      var actor = notifActorOf(t);
+      if (actor !== '소이' && actor !== '은호') return; // 공용(등록자 불명)은 알림에서 제외
+      if (actor === me) return; // 본인 등록 건은 알림에 포함하지 않는다
+      out.push(t);
+    });
+    return out;
+  }
+  function notifLocalKey() { return isSupabaseSession() ? NOTIF_LOCAL_KEY : NOTIF_LOCAL_KEY_DEMO; }
+  function notifLocalLoad() {
+    try {
+      var raw = JSON.parse(localStorage.getItem(notifLocalKey()) || 'null');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.users && typeof raw.users === 'object' && !Array.isArray(raw.users)) return raw;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function notifLocalSave(root) {
+    try { localStorage.setItem(notifLocalKey(), JSON.stringify(root || { version: 1, users: {} })); } catch (e) { /* ignore */ }
+  }
+  function notifRootFromExtra() {
+    if (!store || !store.settings || !store.settings.extra) return null;
+    var nr = store.settings.extra.notifReadState;
+    if (nr && typeof nr === 'object' && !Array.isArray(nr) && nr.users && typeof nr.users === 'object' && !Array.isArray(nr.users)) return nr;
+    return null;
+  }
+  function notifRoot() {
+    if (!NOTIF_MEM.root) {
+      var fromExtra = notifRootFromExtra();
+      if (fromExtra) {
+        NOTIF_MEM.root = deepCopy(fromExtra);
+        NOTIF_MEM.lastExtraJson = JSON.stringify(fromExtra);
+        notifLocalSave(NOTIF_MEM.root);
+      } else {
+        var local = notifLocalLoad();
+        NOTIF_MEM.root = local || { version: 1, users: {} };
+        NOTIF_MEM.lastExtraJson = null;
+      }
+    } else {
+      // 다른 기기에서 ledger_settings.extra.notifReadState 를 바꿨으면(읽음 처리 동기화) 그 값을 따른다
+      var fe = notifRootFromExtra();
+      if (fe) {
+        var fj = JSON.stringify(fe);
+        if (fj !== NOTIF_MEM.lastExtraJson) {
+          NOTIF_MEM.root = deepCopy(fe);
+          NOTIF_MEM.lastExtraJson = fj;
+          notifLocalSave(NOTIF_MEM.root);
+        }
+      }
+    }
+    if (!NOTIF_MEM.root.users || typeof NOTIF_MEM.root.users !== 'object' || Array.isArray(NOTIF_MEM.root.users)) NOTIF_MEM.root.users = {};
+    return NOTIF_MEM.root;
+  }
+  function notifUserState(create) {
+    var root = notifRoot();
+    var key = notifUserKey();
+    if (!key) return null;
+    var st = root.users[key];
+    if (!st || typeof st !== 'object' || Array.isArray(st)) {
+      if (!create) return { seeded: false, readIds: [], seedUnreadIds: [], baselineAt: null };
+      st = root.users[key] = { seeded: false, readIds: [], seedUnreadIds: [], baselineAt: null };
+    }
+    if (!Array.isArray(st.readIds)) st.readIds = [];
+    if (!Array.isArray(st.seedUnreadIds)) st.seedUnreadIds = [];
+    return st;
+  }
+  function notifIsUnread(t, st) {
+    if (!t || !t.id || !st || !st.seeded) return false;
+    if ((st.readIds || []).indexOf(t.id) >= 0) return false;
+    if ((st.seedUnreadIds || []).indexOf(t.id) >= 0) return true;
+    if (!st.baselineAt) return true;
+    var base = Date.parse(st.baselineAt);
+    if (isNaN(base)) return true;
+    var ts = notifTs(t);
+    if (!ts) return false;
+    return ts > base;
+  }
+  function notifEnsureInit() {
+    if (!store) return null;
+    var key = notifUserKey();
+    if (!key) return null;
+    var st = notifUserState(true);
+    if (!st) return null;
+    if (!st.seeded) {
+      var cands = notifCandidates().slice().sort(notifSortNewest);
+      var maxTs = 0;
+      cands.forEach(function (t) { var ts = notifTs(t); if (ts > maxTs) maxTs = ts; });
+      var nowTs = Date.now();
+      var recent = cands.filter(function (t) { var ts = notifTs(t); return ts && (nowTs - ts) <= NOTIF_SEED_WINDOW_MS; });
+      st.seedUnreadIds = recent.slice(0, NOTIF_INITIAL_UNREAD_MAX).map(function (t) { return t.id; });
+      st.readIds = [];
+      st.baselineAt = maxTs ? new Date(maxTs).toISOString() : null;
+      st.seeded = true;
+      // 최초 기준선은 기기 로컬에만 조용히 저장한다(불필요한 DB 쓰기·기존 설정 덮어쓰기 방지).
+      // 실제 읽음 처리를 하면 ledger_settings.extra.notifReadState 로 동기화된다.
+      notifLocalSave(notifRoot());
+    }
+    if (!NOTIF_MEM.knownReady || NOTIF_MEM.key !== key) {
+      NOTIF_MEM.known = {};
+      notifCandidates().forEach(function (t) { NOTIF_MEM.known[t.id] = true; });
+      NOTIF_MEM.knownReady = true;
+      NOTIF_MEM.key = key;
+    }
+    return st;
+  }
+  function notifResetSession() {
+    NOTIF_MEM = { root: null, lastExtraJson: null, key: '', known: {}, knownReady: false };
+  }
+  function notifPersistRoot() {
+    var root = notifRoot();
+    if (!root) return;
+    Object.keys(root.users || {}).forEach(function (k) {
+      var s = root.users[k];
+      if (s && Array.isArray(s.readIds) && s.readIds.length > NOTIF_READ_IDS_MAX) {
+        s.readIds = s.readIds.slice(s.readIds.length - NOTIF_READ_IDS_MAX);
+      }
+    });
+    notifLocalSave(root);
+    if (isSupabaseSession() && store && store.settings) {
+      var ex = settingsExtra();
+      ex.notifReadState = deepCopy(root);
+      NOTIF_MEM.lastExtraJson = JSON.stringify(ex.notifReadState);
+      saveSettingsExtra();
+      persist();
+    }
+  }
+  function notifKindLabel(t) {
+    var base = (t && KIND_LABEL[t.kind]) || '내역';
+    if (t && t.source === 'recurring') return '고정 ' + base;
+    if (t && t.source === 'sms') return '문자 ' + base;
+    return base;
+  }
+  function notifTimeLabel(t) {
+    var d = t && t.createdAt ? new Date(t.createdAt) : null;
+    if (!d || isNaN(d.getTime())) {
+      if (t && t.date) { var p = String(t.date).split('-'); return Number(p[1]) + '/' + Number(p[2]); }
+      return '';
+    }
+    var now = new Date();
+    var diff = Math.max(0, now.getTime() - d.getTime());
+    if (diff < 60 * 1000) return '방금 전';
+    if (diff < 60 * 60 * 1000) return Math.floor(diff / 60000) + '분 전';
+    if (ymd(now) === ymd(d)) return '오늘 ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    if (ymd(addDays(now, -1)) === ymd(d)) return '어제 ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    if (d.getFullYear() === now.getFullYear()) return (d.getMonth() + 1) + '/' + d.getDate();
+    return d.getFullYear() + '.' + (d.getMonth() + 1) + '.' + d.getDate();
+  }
+  function notifBadgeText(n) { return n > 99 ? '99+' : String(n); }
+  function notifFeed() {
+    notifEnsureInit();
+    var st = notifUserState(false);
+    return notifCandidates().slice().sort(notifSortNewest).slice(0, NOTIF_FEED_LIMIT).map(function (t) {
+      return { t: t, actor: notifActorOf(t), unread: notifIsUnread(t, st), kindLabel: notifKindLabel(t), timeLabel: notifTimeLabel(t) };
+    });
+  }
+  function notifUnreadCount() {
+    notifEnsureInit();
+    var st = notifUserState(false);
+    if (!st || !st.seeded) return 0;
+    var n = 0;
+    notifCandidates().forEach(function (t) { if (notifIsUnread(t, st)) n += 1; });
+    return n;
+  }
+  function notifBellHtml() {
+    var n = notifUnreadCount();
+    var badge = n ? '<span class="notif-badge" id="notifBadge" data-count="' + n + '">' + notifBadgeText(n) + '</span>' : '';
+    return '<button type="button" class="notif-btn' + (n ? ' has-unread' : '') + '" id="headerNotifBtn" data-action="notif-open" aria-label="알림' + (n ? ' (안 읽음 ' + n + '건)' : '') + '" title="알림">' +
+      '<span class="ic">' + svgIcon('bell') + '</span>' + badge + '</button>';
+  }
+  function notifItemHtml(it) {
+    var t = it.t;
+    var amtCls = t.kind === 'income' ? ' inc' : (t.kind === 'expense' ? ' exp' : '');
+    var amtTxt = (t.kind === 'income' ? '+' : (t.kind === 'expense' ? '−' : '')) + fmtWon(t.amount);
+    var catTxt = t.categoryId ? catLabel(t.categoryId) : '';
+    var meta = bookName(t.bookId) + (catTxt ? ' · ' + catTxt : '');
+    return '<button type="button" class="notif-item' + (it.unread ? ' unread' : '') + '" data-action="notif-item" data-id="' + esc(t.id) + '" data-unread="' + (it.unread ? '1' : '0') + '">' +
+      '<span class="notif-dot" aria-hidden="true"></span>' +
+      '<span class="notif-main">' +
+        '<span class="notif-line1"><span class="notif-actor">' + esc(it.actor) + '</span><span class="notif-kind">' + esc(it.kindLabel) + '</span><span class="notif-times">' + esc(it.timeLabel) + '</span></span>' +
+        '<span class="notif-title-row"><span class="notif-title">' + esc(txnTitle(t)) + '</span><span class="notif-amount' + amtCls + '">' + esc(amtTxt) + '</span></span>' +
+        '<span class="notif-meta">' + esc(meta) + '</span>' +
+      '</span>' +
+    '</button>';
+  }
+  function openNotifSheet() {
+    if (!store) return;
+    notifEnsureInit();
+    var feed = notifFeed();
+    var unread = notifUnreadCount();
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" id="notifSheet" role="dialog" aria-modal="true" aria-label="알림">' +
+      '<div class="notif-head">' +
+        '<div class="notif-head-title"><h2>알림</h2>' +
+          '<span class="notif-head-count' + (unread ? '' : ' zero') + '" id="notifHeadCount">안 읽음 ' + unread + '</span></div>' +
+        '<div class="notif-head-tools">' +
+          '<button type="button" class="btn xs" id="notifReadAllBtn" data-action="notif-read-all"' + (unread ? '' : ' disabled') + '>모두 읽음</button>' +
+          '<button class="modal-close" type="button" data-action="modal-close" aria-label="닫기">✕</button>' +
+        '</div>' +
+      '</div>';
+    if (!feed.length) {
+      h += '<div class="empty notif-empty">새 알림이 없어요.</div>';
+    } else {
+      h += '<div class="notif-list" role="list">';
+      feed.forEach(function (it) { h += notifItemHtml(it); });
+      h += '</div>';
+    }
+    h += '<p class="notif-foot-note">앱을 열어 둔 동안 실시간으로 알림이 업데이트돼요.</p>';
+    h += '</div></div>';
+    openModal(h);
+  }
+  function notifMarkRead(ids) {
+    var st = notifUserState(true);
+    if (!st) return;
+    (ids || []).forEach(function (id) { if (id && st.readIds.indexOf(id) < 0) st.readIds.push(id); });
+    st.seedUnreadIds = (st.seedUnreadIds || []).filter(function (id) { return st.readIds.indexOf(id) < 0; });
+    notifPersistRoot();
+  }
+  function notifReadAll() {
+    var st = notifUserState(true);
+    if (!st) return;
+    notifCandidates().forEach(function (t) {
+      if (notifIsUnread(t, st) && st.readIds.indexOf(t.id) < 0) st.readIds.push(t.id);
+    });
+    st.seedUnreadIds = (st.seedUnreadIds || []).filter(function (id) { return st.readIds.indexOf(id) < 0; });
+    notifPersistRoot();
+  }
+  function notifOpenItem(id) {
+    var t = txnById(id);
+    if (!t) { openNotifSheet(); return; }
+    notifMarkRead([id]);
+    closeModal();
+    if (bookById(t.bookId)) ui.bookId = t.bookId;
+    var dm = String(t.date || '').slice(0, 7);
+    if (dm) ui.month = dm;
+    ui.selectedDate = t.date || ui.selectedDate;
+    ui.dailyDate = ui.selectedDate;
+    ui.dayEdit = false;
+    ui.catDrill = null;
+    ui.settleDrill = null;
+    resetSelection();
+    ui.view = 'calendar';
+    renderApp();
+    window.scrollTo(0, 0);
+    openTxnModal({ txnId: id });
+  }
+  function notifAfterStoreChange() {
+    if (!store || ui.screen !== 'app') return false;
+    var st = notifEnsureInit();
+    if (!st || !NOTIF_MEM.knownReady || NOTIF_MEM.key !== notifUserKey()) return false;
+    var fresh = [];
+    notifCandidates().forEach(function (t) {
+      if (!NOTIF_MEM.known[t.id]) {
+        NOTIF_MEM.known[t.id] = true;
+        fresh.push(t);
+      }
+    });
+    if (!fresh.length) return false;
+    fresh.sort(notifSortNewest);
+    var t0 = fresh[0];
+    var actor = notifActorOf(t0);
+    var amtTxt = (t0.kind === 'income' ? '+' : (t0.kind === 'expense' ? '−' : '')) + fmtWon(t0.amount);
+    toast('🔔 ' + actor + ' 님 새 내역 · ' + notifKindLabel(t0) + ' ' + txnTitle(t0) + ' ' + amtTxt, 'ok');
+    return true;
+  }
+
+  // ===========================================================================
   // 17. 앱 렌더 진입점
   // ===========================================================================
   function renderApp() {
@@ -5813,6 +6186,7 @@
       t.rawSms = null;
       t.importBatchId = null;
       t.createdAt = new Date().toISOString();
+      t.createdBy = notifLocalActor();
       store.transactions.push(t);
     }
     persist();
@@ -8144,6 +8518,14 @@
       case 'search-open': navigate('search'); break;
       case 'quick-todo': openTodoSheet(); break;
       case 'quick-memo': openMemoSheet(); break;
+      case 'notif-open': openNotifSheet(); break;
+      case 'notif-read-all':
+        notifReadAll();
+        renderApp();
+        openNotifSheet();
+        toast('모든 알림을 읽음 처리했어요', 'ok');
+        break;
+      case 'notif-item': notifOpenItem(el.dataset.id); break;
       case 'todo-add': openTodoModal(); break;
       case 'memo-add': openMemoModal(); break;
       case 'todo-toggle': {

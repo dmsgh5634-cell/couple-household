@@ -51,6 +51,13 @@
      건수·합계·목록이 카드 탭 행 금액과 일치 · 내역 클릭 시 내역 수정 모달 연결 · 수정/삭제 후 팝업과 카드 탭 행 즉시 갱신 ·
      즉시결제 카드(은호네이버) · 키보드 Enter 활성화 · 상단 월 이동(이전 달) 기준 일치 · 가로 넘침 0
 
+  10) 🔔 달력 상단 종 모양 알림 버튼 · 안 읽은 숫자 배지 · 알림 내역(`notif`, 데모 390/1280 + Supabase mock/Realtime):
+     상단 바 종 SVG 버튼·배지(3건 · 0건 숨김 · 100건 이상 '99+') · 상단 바 겹침 없음 · 가로 넘침 0 ·
+     알림 시트(제목 '알림' · 안 읽음 수 · 모두 읽음 · Escape 닫기 · 하단 안내) · 상대방(은호) 등록 건만 노출(본인·공용 제외) ·
+     엑셀 임포트 제외 · 단일 항목 탭 → 읽음 처리 + 해당 가계부/날짜 이동 + 수정 팝업 · 모두 읽음 → 배지 숨김 ·
+     ledger_settings.extra.notifReadState 동기화(로컬 폴백) · Realtime 상대방 INSERT → 배지 증가 + 토스트(본인 INSERT 제외) ·
+     문자 자동 수신(created_by 없음 · 카드 소유자 추론) 포함 · 빈 상태 문구 · 운영 DB 쓰기 0회(전부 mock)
+
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
   LD_LIBRARY_PATH=/workspace/.pw-libs/extracted/usr/lib/x86_64-linux-gnu:/workspace/.pw-libs/extracted/lib/x86_64-linux-gnu \
@@ -8280,6 +8287,350 @@ def run_tabbar_icons(browser):
     return r
 
 
+def run_notif_demo(browser, name, width, height):
+    """🔔 달력 상단 종 버튼·안 읽은 배지·알림 내역 (데모 390/1280)."""
+    r = Runner(f"notif-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"notif-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    enter_demo(page)
+
+    today = page.evaluate("() => { const d = new Date(); const p = n => String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()); }")
+
+    # --- 1) 달력 상단 바 종 버튼 + 배지 ---
+    bell = page.evaluate("""() => {
+      const b = document.querySelector('#headerNotifBtn');
+      const topbar = document.querySelector('#topbar');
+      const svg = b ? b.querySelector('svg') : null;
+      const badge = document.querySelector('#notifBadge');
+      const search = document.querySelector('#headerSearchBtn');
+      const tabs = document.querySelector('.book-tabs');
+      if (!b) return null;
+      const br = b.getBoundingClientRect(), sr = search.getBoundingClientRect(), tr = tabs.getBoundingClientRect(), tbr = topbar.getBoundingClientRect();
+      const bgr = badge ? badge.getBoundingClientRect() : null;
+      return {
+        inTopbar: !!b.closest('#topbar'), hasSvg: !!svg, svgStroke: svg ? svg.getAttribute('stroke') : '', svgFill: svg ? svg.getAttribute('fill') : '',
+        btnW: Math.round(br.width), btnH: Math.round(br.height), btnRight: Math.round(br.right), btnLeft: Math.round(br.left), btnTop: Math.round(br.top),
+        searchLeft: Math.round(sr.left), tabsRight: Math.round(tr.right), topbarBottom: Math.round(tbr.bottom), topbarTop: Math.round(tbr.top),
+        badge: badge ? { txt: badge.textContent.trim(), count: badge.getAttribute('data-count'), w: Math.round(bgr.width), h: Math.round(bgr.height), top: Math.round(bgr.top), right: Math.round(bgr.right) } : null,
+        aria: b.getAttribute('aria-label') || ''
+      };
+    }""")
+    r.check("달력 상단 바(topbar)에 종 모양 SVG 버튼 표시(선형 SVG · 이모지 아님)",
+            bool(bell) and bell["inTopbar"] and bell["hasSvg"] and bell["svgStroke"] == "currentColor" and bell["svgFill"] == "none", str(bell))
+    r.check("종 버튼이 헤더 한 줄 안에 들어가고 가계부 칩·검색 버튼과 겹치지 않음",
+            bool(bell) and bell["btnLeft"] >= bell["tabsRight"] and bell["btnRight"] <= bell["searchLeft"] and bell["btnTop"] >= bell["topbarTop"] and bell["btnW"] >= 30 and bell["btnH"] >= 30,
+            str(bell))
+    r.check("데모 초기 안 읽은 알림 배지 3건 표시(상대방 은호 등록 건)",
+            bool(bell) and bell["badge"] is not None and bell["badge"]["txt"] == "3" and bell["badge"]["count"] == "3", str(bell and bell["badge"]))
+    r.check("배지가 종 버튼 위에 붙고(작은 원형) 검색 버튼을 침범하지 않음 · aria-label 에 안 읽음 건수",
+            bool(bell) and bell["badge"] is not None and bell["badge"]["right"] <= bell["searchLeft"] and bell["badge"]["top"] >= bell["topbarTop"] and "3" in bell["aria"], str(bell and {"badge": bell["badge"], "aria": bell["aria"]}))
+    r.check("달력 화면 가로 넘침 0(종 버튼·배지 추가 후)", r.overflow(page) <= 0, str(r.overflow(page)))
+    ov = topbar_overlap_metrics(page)
+    r.check("상단 바 겹침 없음(스크롤 0/120/300 · sticky 불투명 · 카드 z-index 아래)", topbar_overlap_ok(ov), str(ov)[:280])
+
+    # --- 2) 알림 시트 열기: 제목·안 읽음 수·모두 읽음·닫기·하단 안내 ---
+    page.click("#headerNotifBtn"); page.wait_for_timeout(250)
+    sh = page.evaluate("""() => {
+      const el = document.querySelector('#notifSheet');
+      if (!el) return null;
+      const items = Array.from(el.querySelectorAll('.notif-item')).map(e => ({
+        id: e.dataset.id, unread: e.dataset.unread === '1', unreadCls: e.classList.contains('unread'),
+        actor: (e.querySelector('.notif-actor') || {}).textContent || '',
+        kind: (e.querySelector('.notif-kind') || {}).textContent || '',
+        title: (e.querySelector('.notif-title') || {}).textContent || '',
+        amount: (e.querySelector('.notif-amount') || {}).textContent || '',
+        meta: (e.querySelector('.notif-meta') || {}).textContent || '',
+        time: (e.querySelector('.notif-times') || {}).textContent || '',
+        dotBg: (() => { const d = e.querySelector('.notif-dot'); return d ? getComputedStyle(d).backgroundColor : ''; })(),
+        txt: e.innerText.replace(/\\n/g, ' | ')
+      }));
+      return {
+        txt: el.innerText,
+        head: (el.querySelector('.notif-head-title h2') || {}).textContent || '',
+        countTxt: (el.querySelector('#notifHeadCount') || {}).textContent || '',
+        readAllBtn: !!el.querySelector('#notifReadAllBtn'), readAllDisabled: !!(el.querySelector('#notifReadAllBtn') || {}).disabled,
+        closeBtn: !!el.querySelector('.modal-close'), footerNote: (el.querySelector('.notif-foot-note') || {}).textContent || '',
+        items, unreadN: el.querySelectorAll('.notif-item.unread').length, overflow: document.documentElement.scrollWidth - innerWidth
+      };
+    }""")
+    r.check("종 버튼 탭 → 알림 시트 열림 · 제목 '알림' · 안 읽음 3 · 모두 읽음 버튼 · 닫기 버튼",
+            bool(sh) and sh["head"] == "알림" and sh["countTxt"] == "안 읽음 3" and sh["readAllBtn"] and not sh["readAllDisabled"] and sh["closeBtn"], str(sh and {k: sh[k] for k in ("head", "countTxt", "readAllBtn", "readAllDisabled", "closeBtn")}))
+    r.check("알림 시트 하단 안내 문구 — '앱을 열어 둔 동안 실시간으로 알림이 업데이트돼요.'",
+            bool(sh) and sh["footerNote"].strip() == "앱을 열어 둔 동안 실시간으로 알림이 업데이트돼요.", str(sh and sh["footerNote"]))
+    r.check("알림 목록은 상대방(은호) 등록 건만 노출 — 본인(소이) 등록 건 미노출",
+            bool(sh) and len(sh["items"]) > 0 and all(it["actor"] == "은호" for it in sh["items"]) and "파스타집" not in sh["txt"] and "이마트 장보기" not in sh["txt"],
+            str(sh and [it["txt"] for it in sh["items"][:3]]))
+    it0 = (sh["items"][0] if sh and sh["items"] else {})
+    r.check("첫 알림 항목 — 등록자(은호)·종류(지출)·가맹점(분식)·금액(−8,500원)·가계부(은호)·시각('방금 전' 또는 상대 시각) 모두 표시",
+            bool(it0) and it0["actor"] == "은호" and "지출" in it0["kind"] and it0["title"] == "분식" and "8,500원" in it0["amount"] and "은호" in it0["meta"]
+            and (it0["time"] in ("방금 전",) or "전" in it0["time"] or "오늘" in it0["time"] or "/" in it0["time"]), str(it0))
+    r.check("안 읽음 항목 3건에 강조(.unread) + 파란 점 표시, 나머지는 읽음 표시 없음",
+            bool(sh) and sh["unreadN"] == 3 and all(it["unreadCls"] and it["unread"] and it["dotBg"] not in ("rgba(0, 0, 0, 0)", "transparent", "") for it in sh["items"][:3])
+            and all(not it["unreadCls"] for it in sh["items"][3:]), str(sh and [it["unread"] for it in sh["items"][:5]]))
+    r.check("알림 시트 가로 넘침 0", bool(sh) and sh["overflow"] <= 0, str(sh and sh["overflow"]))
+    page.keyboard.press("Escape"); page.wait_for_timeout(200)
+    r.check("Escape 키로 알림 시트 닫힘", page.locator('#notifSheet').count() == 0)
+
+    # --- 3) 최신 상대방 내역 추가 · 엑셀 임포트 제외 · 본인 등록 제외 (데모 새로고침) ---
+    inj = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const pad = n => String(n).padStart(2, '0');
+      const now = new Date();
+      const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const base = { bookId: '11111111-1111-4111-8111-111111111103', date: today, time: '23:10', kind: 'expense', categoryId: null, assetId: null, toAssetId: null, cardId: null, instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, tags: [], memo: '' };
+      const later = new Date(Date.now() + 1000).toISOString();
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qa_notif_partner', merchant: 'QA알림은호', amount: 12345, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdAt: later }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qa_notif_excel', merchant: 'QA엑셀은호', amount: 22222, source: 'excel_import', ingestHash: null, rawSms: null, importBatchId: '00000000-0000-4000-8000-000000000009', createdAt: later }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qa_notif_mine', merchant: 'QA내등록', amount: 33333, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdBy: 'demo:소이', createdAt: later }));
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+      return { today };
+    }""")
+    today = inj["today"]
+    page.reload(wait_until="load"); page.wait_for_timeout(550)
+    r.check("데모 새로고침 후 앱 복귀 · 종 버튼 표시", page.is_visible("#appRoot") and page.locator('#headerNotifBtn').count() == 1)
+    badge_txt = page.locator('#notifBadge').inner_text().strip() if page.locator('#notifBadge').count() else ""
+    badge_cnt = page.locator('#notifBadge').get_attribute('data-count') if page.locator('#notifBadge').count() else None
+    r.check("새 상대방 내역(QA알림은호)만 배지 +1 (3→4) — 엑셀 임포트·본인 등록 제외",
+            badge_txt == "4" and badge_cnt == "4", f"txt={badge_txt!r} cnt={badge_cnt!r}")
+    page.click("#headerNotifBtn"); page.wait_for_timeout(250)
+    sheet_txt = page.inner_text("#notifSheet")
+    r.check("알림 목록에 새 상대방 내역 표시 · 엑셀 임포트(QA엑셀은호)·본인 등록(QA내등록) 미노출",
+            "QA알림은호" in sheet_txt and "QA엑셀은호" not in sheet_txt and "QA내등록" not in sheet_txt, sheet_txt[:220].replace("\n", " | "))
+    first = page.locator('#notifSheet .notif-item').first
+    r.check("최신 알림이 목록 맨 위 + 안 읽음 강조", "QA알림은호" in first.inner_text() and (first.get_attribute("data-unread") == "1") and "unread" in (first.get_attribute("class") or ""))
+
+    # --- 4) 단일 항목 탭 → 읽음 처리 + 모달 닫고 해당 가계부·월·날짜로 이동 + 상세/수정 팝업 ---
+    first.click(); page.wait_for_timeout(350)
+    nav = page.evaluate("""() => {
+      const m = document.querySelector('#txEditModal');
+      const sel = document.querySelector('.cal-cell.sel');
+      const f = m ? m.querySelector('form') : null;
+      return {
+        notifClosed: !document.querySelector('#notifSheet'),
+        modalOpen: !!m,
+        merchantVal: f && f.querySelector('input[name="merchant"]') ? f.querySelector('input[name="merchant"]').value : '',
+        amountVal: f && f.querySelector('input[name="amount"]') ? f.querySelector('input[name="amount"]').value : '',
+        book: (document.querySelector('#bookSelect') || {}).value || '',
+        selDate: sel ? sel.dataset.date : '',
+        dayTxt: (document.querySelector('#dayPanel') || {}).innerText || '',
+        viewCal: document.querySelectorAll('.cal-grid').length > 0,
+        badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').getAttribute('data-count') : null,
+        overflow: document.documentElement.scrollWidth - innerWidth
+      };
+    }""")
+    r.check("항목 탭 → 알림 시트 닫힘 + 해당 거래 상세/수정 팝업(#txEditModal) 열림",
+            nav["notifClosed"] and nav["modalOpen"] and nav["merchantVal"] == "QA알림은호" and "12,345" in nav["amountVal"], str({k: nav[k] for k in ("notifClosed", "modalOpen", "merchantVal", "amountVal")}))
+    r.check("해당 거래의 가계부(은호)·월·날짜(today)로 이동 + 달력 선택 날짜 표시",
+            nav["book"] == BOOK_EUNHO and nav["viewCal"] and nav["selDate"] == today and "QA알림은호" in nav["dayTxt"], str({k: nav[k] for k in ("book", "selDate", "viewCal")}))
+    r.check("단일 항목 읽음 처리 → 배지 4→3으로 감소", nav["badge"] == "3", str(nav["badge"]))
+    r.check("이동 후 가로 넘침 0", nav["overflow"] <= 0, str(nav["overflow"]))
+    page.keyboard.press("Escape"); page.wait_for_timeout(200)
+    r.check("수정 팝업 닫힘 · 달력 선택 날짜 유지", page.locator('#txEditModal').count() == 0 and page.locator(f'.cal-cell.sel[data-date="{today}"]').count() == 1)
+
+    page.click("#headerNotifBtn"); page.wait_for_timeout(250)
+    row_state = page.evaluate("""() => {
+      const el = document.querySelector('#notifSheet');
+      if (!el) return null;
+      const it = Array.from(el.querySelectorAll('.notif-item')).find(e => e.dataset.id === 'tx_qa_notif_partner');
+      return { countTxt: (el.querySelector('#notifHeadCount') || {}).textContent || '', unreadN: el.querySelectorAll('.notif-item.unread').length,
+               partnerUnread: it ? it.dataset.unread : null, partnerCls: it ? it.className : '' };
+    }""")
+    r.check("항목을 읽음 처리한 뒤 시트에서 그 항목은 읽음 상태(강조·점 없음) · 안 읽음 3건",
+            bool(row_state) and row_state["partnerUnread"] == "0" and "unread" not in row_state["partnerCls"] and row_state["unreadN"] == 3 and row_state["countTxt"] == "안 읽음 3", str(row_state))
+
+    # --- 5) 모두 읽음 → 배지 0(숨김) ---
+    page.click('#notifReadAllBtn'); page.wait_for_timeout(300)
+    allread = page.evaluate("""() => {
+      const el = document.querySelector('#notifSheet');
+      return { badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').textContent : null,
+               countTxt: el ? (el.querySelector('#notifHeadCount') || {}).textContent || '' : '',
+               unreadN: el ? el.querySelectorAll('.notif-item.unread').length : -1,
+               disabled: el ? !!(el.querySelector('#notifReadAllBtn') || {}).disabled : false };
+    }""")
+    r.check("'모두 읽음' → 배지 0(숨김) · 안 읽음 0 · 버튼 비활성 · 남은 안 읽음 점 0",
+            allread["badge"] is None and allread["countTxt"] == "안 읽음 0" and allread["unreadN"] == 0 and allread["disabled"], str(allread))
+    page.keyboard.press("Escape"); page.wait_for_timeout(200)
+    page.reload(wait_until="load"); page.wait_for_timeout(550)
+    r.check("새로고침 후에도 읽음 상태 유지 — 배지 숨김(0건)", page.locator('#headerNotifBtn').count() == 1 and page.locator('#notifBadge').count() == 0)
+    page.click("#headerNotifBtn"); page.wait_for_timeout(220)
+    r.check("새로고침 후 알림 시트 안 읽음 0 · 모두 읽음 비활성", "안 읽음 0" in page.inner_text("#notifSheet") and page.is_disabled("#notifReadAllBtn"))
+    page.keyboard.press("Escape"); page.wait_for_timeout(180)
+    r.check("모두 읽음 후 달력 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_notif_supabase_mock(browser):
+    """🔔 알림 — Supabase mock + Realtime INSERT 시뮬레이션 · 운영 DB 쓰기 0회."""
+    r = Runner("notif-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "notif-mock")
+    seen_urls = []
+    page.on("request", lambda req: seen_urls.append(req.url))
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+
+    today = today_iso()
+    # 초기: 상대방(은호) 등록 비엑셀 내역 1건(이마트)만 알림
+    b0 = page.locator("#notifBadge").get_attribute("data-count") if page.locator("#notifBadge").count() else None
+    r.check("mock 로그인 후 초기 안 읽음 배지 1건(은호가 등록한 이마트만 · 본인 등록 건 제외)", b0 == "1" and page.locator("#headerNotifBtn").count() == 1, str(b0))
+    page.click("#headerNotifBtn"); page.wait_for_timeout(250)
+    t0 = page.inner_text("#notifSheet")
+    r.check("mock 알림 목록 — 상대방 등록 '이마트'만 표시, 본인 등록(스타벅스·김밥천국·급여·생활비 이체) 미노출",
+            "이마트" in t0 and "스타벅스" not in t0 and "김밥천국" not in t0 and "급여" not in t0 and "생활비 이체" not in t0,
+            t0[:200].replace("\n", " | "))
+    r.check("mock 알림 항목 — 등록자 은호 · 지출 · 금액 42,000원 · 가계부 소은가게부",
+            "은호" in t0 and "지출" in t0 and "42,000원" in t0 and "소은가게부" in t0)
+    r.check("mock 알림 시트 열린 상태 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # --- 1) Realtime: 상대방 INSERT → 배지 자동 증가 + 토스트 (시트도 자동 갱신) ---
+    partner_row = mock.add_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=7777, merchant="리얼타임알림", category_id=mock.cat_food, created_by=mock.eunho_uid)
+    page.evaluate("() => window.__rtEmit('ledger_transactions', 'INSERT')")
+    page.wait_for_function("() => document.querySelector('#notifBadge') && document.querySelector('#notifBadge').getAttribute('data-count') === '2'", timeout=6000)
+    page.wait_for_timeout(300)
+    rt = page.evaluate("""() => {
+      const el = document.querySelector('#notifSheet');
+      const items = el ? Array.from(el.querySelectorAll('.notif-item')).map(e => ({ id: e.dataset.id, unread: e.dataset.unread, txt: e.innerText.replace(/\\n/g, ' | ') })) : [];
+      return { badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').textContent : '',
+               toast: (document.querySelector('#toastRoot') || {}).innerText || '',
+               countTxt: el ? (el.querySelector('#notifHeadCount') || {}).textContent || '' : '', items: items.slice(0, 3) };
+    }""")
+    r.check("Realtime 상대방 INSERT 수신 → 배지 1→2 즉시 증가 · 열린 알림 시트 자동 갱신(안 읽음 2)",
+            rt["badge"] == "2" and rt["countTxt"] == "안 읽음 2" and len(rt["items"]) >= 2 and rt["items"][0]["unread"] == "1" and "리얼타임알림" in rt["items"][0]["txt"], str(rt)[:300])
+    r.check("Realtime 상대방 INSERT → 인앱 토스트 1회 표시(등록자 은호 · 리얼타임알림)",
+            "은호" in rt["toast"] and "리얼타임알림" in rt["toast"], rt["toast"][:160])
+
+    # --- 2) 본인 INSERT → 알림 증가·토스트 없음 ---
+    mock.add_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=5555, merchant="내가추가알림", category_id=mock.cat_food, created_by=mock.user_id)
+    page.evaluate("() => window.__rtEmit('ledger_transactions', 'INSERT')")
+    page.wait_for_timeout(900)
+    own = page.evaluate("""() => ({ badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').getAttribute('data-count') : null,
+                                       toast: (document.querySelector('#toastRoot') || {}).innerText || '',
+                                       sheet: (document.querySelector('#notifSheet') || {}).innerText || '' })""")
+    r.check("본인 INSERT 수신 → 배지 증가 없음(2 유지) · 알림 목록·토스트에 미노출",
+            own["badge"] == "2" and "내가추가알림" not in own["sheet"] and "내가추가알림" not in own["toast"], str(own)[:220])
+
+    # --- 3) 엑셀 임포트(상대방) INSERT → 알림 제외 ---
+    mock.add_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=9999, merchant="엑셀파트너알림", source="excel_import", created_by=mock.eunho_uid)
+    page.evaluate("() => window.__rtEmit('ledger_transactions', 'INSERT')")
+    page.wait_for_timeout(900)
+    excel = page.evaluate("""() => ({ badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').getAttribute('data-count') : null,
+                                       sheet: (document.querySelector('#notifSheet') || {}).innerText || '' })""")
+    r.check("엑셀 임포트 거래(source='excel_import', 상대방 등록)는 알림 배지·목록에서 제외(배지 2 유지)",
+            excel["badge"] == "2" and "엑셀파트너알림" not in excel["sheet"], str(excel)[:160])
+
+    # --- 4) 문자 자동 수신(sms-ingest)처럼 created_by 없는 상대 카드 거래 → 카드 소유자(은호)로 판별해 포함 ---
+    sms_mid = "eeeeeeee-0000-4000-8000-0000000000a1"
+    sms_row = mock.make_txn(book_id=BOOK_EUNHO, date=today, kind="expense", amount=12000, merchant="문자파트너알림", card_id=mock.card_naver, source="sms", mid=sms_mid)
+    sms_row["created_by"] = None
+    sms_row["registrant"] = None
+    mock.rows["ledger_transactions"].append(sms_row)
+    page.evaluate("() => window.__rtEmit('ledger_transactions', 'INSERT')")
+    page.wait_for_function("() => document.querySelector('#notifBadge') && document.querySelector('#notifBadge').getAttribute('data-count') === '3'", timeout=6000)
+    page.wait_for_timeout(300)
+    sms = page.evaluate("""() => {
+      const el = document.querySelector('#notifSheet');
+      const first = el ? el.querySelector('.notif-item') : null;
+      return { badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').textContent : '',
+               firstTxt: first ? first.innerText.replace(/\\n/g, ' | ') : '', kind: first ? (first.querySelector('.notif-kind') || {}).textContent || '' : '' };
+    }""")
+    r.check("문자 자동 수신 거래(created_by 없음 · 은호네이버 카드) → 등록자 은호로 판별해 알림 포함(배지 3 · '문자 지출')",
+            sms["badge"] == "3" and "문자파트너알림" in sms["firstTxt"] and "문자" in sms["kind"] and "지출" in sms["kind"], str(sms)[:200])
+
+    # --- 5) 항목 탭 → 읽음 처리 · 해당 가계부/날짜 이동 · 수정 팝업 · ledger_settings.extra.notifReadState 동기화 ---
+    posts_before = len(mock.rest("ledger_settings", "POST"))
+    page.locator('#notifSheet .notif-item', has_text="문자파트너알림").first.click()
+    page.wait_for_timeout(450)
+    nav = page.evaluate("""() => {
+      const m = document.querySelector('#txEditModal');
+      const f = m ? m.querySelector('form') : null;
+      return { closed: !document.querySelector('#notifSheet'), modal: !!m,
+               merchantVal: f && f.querySelector('input[name="merchant"]') ? f.querySelector('input[name="merchant"]').value : '',
+               amountVal: f && f.querySelector('input[name="amount"]') ? f.querySelector('input[name="amount"]').value : '',
+               book: (document.querySelector('#bookSelect') || {}).value || '', sel: document.querySelector('.cal-cell.sel') ? document.querySelector('.cal-cell.sel').dataset.date : '',
+               badge: document.querySelector('#notifBadge') ? document.querySelector('#notifBadge').getAttribute('data-count') : null };
+    }""")
+    r.check("mock 항목 탭 → 시트 닫힘 · 수정 팝업 열림 · 은호 가계부·오늘 날짜로 이동 · 배지 3→2",
+            nav["closed"] and nav["modal"] and nav["merchantVal"] == "문자파트너알림" and "12,000" in nav["amountVal"] and nav["book"] == BOOK_EUNHO and nav["sel"] == today and nav["badge"] == "2", str(nav)[:260])
+    ok_sync = _wait_py(lambda: len(mock.rest("ledger_settings", "POST")) > posts_before
+                       and sms_mid in (((mock.rows["ledger_settings"][0].get("extra") or {}).get("notifReadState") or {}).get("users", {}).get("소이", {}).get("readIds", [])), timeout=6.0)
+    nr = ((mock.rows["ledger_settings"][0].get("extra") or {}).get("notifReadState") or {}).get("users", {}).get("소이", {})
+    r.check("읽음 상태 → ledger_settings.extra.notifReadState.users['소이'].readIds 에 저장(POST upsert)",
+            ok_sync and sms_mid in (nr.get("readIds") or []), str(nr)[:220])
+    r.check("mock 읽음 처리 후 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    page.keyboard.press("Escape"); page.wait_for_timeout(200)
+
+    # --- 6) 모두 읽음 → 배지 숨김 + 나머지 id 도 readIds 저장 ---
+    page.click("#headerNotifBtn"); page.wait_for_timeout(250)
+    page.click("#notifReadAllBtn"); page.wait_for_timeout(450)
+    r.check("'모두 읽음' → 배지 숨김 · 안 읽음 0", page.locator("#notifBadge").count() == 0 and "안 읽음 0" in page.inner_text("#notifSheet"))
+    ok_all = _wait_py(lambda: partner_row["id"] in (((mock.rows["ledger_settings"][0].get("extra") or {}).get("notifReadState") or {}).get("users", {}).get("소이", {}).get("readIds", [])), timeout=5.0)
+    r.check("모두 읽음 → 모든 상대방 거래 id 가 ledger_settings.extra.notifReadState.readIds 에 누적 저장",
+            ok_all and all(x in (((mock.rows["ledger_settings"][0].get("extra") or {}).get("notifReadState") or {}).get("users", {}).get("소이", {}).get("readIds", [])) for x in (partner_row["id"], sms_mid)))
+    page.keyboard.press("Escape"); page.wait_for_timeout(200)
+
+    # --- 7) 새로고침 후 읽음 상태 유지 (DB extra 에서 복원) ---
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+    r.check("새로고침 후 DB extra.notifReadState 복원 → 배지 숨김 유지", page.locator("#headerNotifBtn").count() == 1 and page.locator("#notifBadge").count() == 0)
+
+    # --- 8) 100건 이상 안 읽음 → 배지 '99+' ---
+    for i in range(100):
+        mock.add_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=1000 + i, merchant=f"대량알림{i}", category_id=mock.cat_food, created_by=mock.eunho_uid)
+    page.evaluate("() => window.__rtEmit('ledger_transactions', 'INSERT')")
+    page.wait_for_function("() => document.querySelector('#notifBadge') && document.querySelector('#notifBadge').textContent === '99+'", timeout=8000)
+    r.check("안 읽음 100건 이상 → 배지 '99+' 표시", page.inner_text("#notifBadge").strip() == "99+" and page.locator("#notifBadge").get_attribute("data-count") == "100", page.inner_text("#notifBadge").strip())
+
+    # --- 9) 운영 DB 쓰기 0회 · 추가 테이블/SQL 없음 ---
+    mock_urls = {q["url"] for q in mock.requests}
+    external = [u for u in seen_urls if u.startswith("http") and not u.startswith(SUPA_URL)]
+    writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("운영 DB 쓰기 0회 — 모든 Supabase 요청은 브라우저 mock 이 응답(외부 요청 0)",
+            len(mock.requests) > 0 and not external and all(u in mock_urls for u in seen_urls if u.startswith(SUPA_URL)), f"external={external[:3]}")
+    r.check("알림 기능의 REST 쓰기는 ledger_settings.extra.notifReadState 뿐(추가 테이블·SQL·Edge Function 불필요)",
+            len(writes) >= 2 and all(q["path"].endswith("/ledger_settings") for q in writes),
+            str([(q["method"], q["path"]) for q in writes[:5]]))
+    ctx.close()
+
+    # --- 10) 상대방 알림이 없을 때: 배지 숨김 + 빈 상태 문구 ---
+    mock2 = MockSupabase()
+    mock2.rows["ledger_transactions"] = [t for t in mock2.rows["ledger_transactions"] if not (t.get("created_by") == mock2.eunho_uid and t.get("source") != "excel_import")]
+    mock2.add_txn(book_id=BOOK_SOEUN, date=today, kind="expense", amount=9999, merchant="엑셀은호전용", source="excel_import", created_by=mock2.eunho_uid)
+    ctx2 = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx2.route(SUPA_URL + "/**", mock2.handle)
+    install_ws_mock(ctx2)
+    page2 = ctx2.new_page()
+    r.attach(page2, "notif-mock-empty")
+    page2.goto(URL, wait_until="load"); page2.wait_for_timeout(300)
+    page2.fill("#suEmail", "soi@example.test"); page2.fill("#suPw", "correct-password")
+    page2.click('form[data-form="supabase-login"] button[type="submit"]')
+    page2.wait_for_selector("#appRoot:not([hidden])", timeout=15000); page2.wait_for_timeout(600)
+    r.check("상대방 알림이 없으면(엑셀 제외) 배지 숨김", page2.locator("#headerNotifBtn").count() == 1 and page2.locator("#notifBadge").count() == 0)
+    page2.click("#headerNotifBtn"); page2.wait_for_timeout(250)
+    empty_txt = page2.inner_text("#notifSheet")
+    r.check("알림 빈 상태 문구 '새 알림이 없어요.' + 하단 안내 문구 유지 · 엑셀 거래 미노출",
+            "새 알림이 없어요." in empty_txt and "앱을 열어 둔 동안 실시간으로 알림이 업데이트돼요." in empty_txt and "엑셀은호전용" not in empty_txt,
+            empty_txt.replace("\n", " | ")[:200])
+    r.check("빈 상태에서도 가로 넘침 0", r.overflow(page2) <= 0, str(r.overflow(page2)))
+    page2.keyboard.press("Escape"); page2.wait_for_timeout(200)
+    r.check("빈 상태(시트 닫은 뒤) 상단 바 겹침 없음", topbar_overlap_ok(topbar_overlap_metrics(page2)))
+    ctx2.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -8362,6 +8713,10 @@ def main() -> int:
             runners.append(run_reset_all_mock(browser))
         if want("tabbar"):
             runners.append(run_tabbar_icons(browser))
+        if want("notif"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_notif_demo(browser, name, w, h))
+            runners.append(run_notif_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]
