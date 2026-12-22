@@ -116,14 +116,30 @@ ul{margin:0;padding:0}
 .tabs button.active{background:var(--accent);border-color:var(--accent);color:#fff}
 
 /* ============================== 로그인 화면 ============================== */
-.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(1200px 600px at 10% -10%,#dcefe9 0%,rgba(220,239,233,0) 55%),radial-gradient(900px 500px at 110% 110%,#f5e7cf 0%,rgba(245,231,207,0) 55%),var(--bg)}
-.login-card{width:100%;max-width:440px;background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:26px 22px 24px;box-shadow:0 20px 60px -30px rgba(20,40,34,.45)}
-.login-brand{width:52px;height:52px;border-radius:16px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;font-size:26px;margin-bottom:12px}
-.login-card h1{font-size:22px;font-weight:800;letter-spacing:-.02em}
-.login-sub{color:var(--ink-2);font-size:13px;margin-top:4px;line-height:1.55}
-.login-tabs{margin:18px 0 14px}
-.login-list{display:flex;flex-direction:column;gap:7px;margin:12px 0 16px;font-size:12.5px;color:var(--ink-2)}
+.login-wrap{min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(1200px 600px at 10% -10%,#dcefe9 0%,rgba(220,239,233,0) 55%),radial-gradient(900px 500px at 110% 110%,#f5e7cf 0%,rgba(245,231,207,0) 55%),var(--bg)}
+.login-card{width:100%;max-width:400px;background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:32px 24px 22px;box-shadow:0 20px 60px -30px rgba(20,40,34,.45)}
+.login-logo{display:block;width:64px;height:64px;border-radius:18px;box-shadow:0 8px 20px -8px rgba(15,118,110,.45),0 1px 2px rgba(30,36,33,.12);margin-bottom:14px}
+.login-card h1{font-size:23px;font-weight:800;letter-spacing:-.02em}
+.login-loading{color:var(--ink-2);font-size:13px;margin-top:6px;line-height:1.55}
+.login-alerts:empty{display:none}
+.login-alerts{margin-top:14px}
+.login-form{display:flex;flex-direction:column;gap:12px;margin-top:20px}
+.login-form .field>label{font-size:12px}
+.login-form .input{font-size:16px;padding:12px 13px;border-radius:12px}
+.login-submit{padding:12px 14px;border-radius:13px;font-size:14.5px}
+.login-magic{margin-top:-4px;font-size:12.5px;font-weight:600;color:var(--ink-2);padding:8px;border-radius:10px}
+.login-adv{margin-top:6px;border-top:1px solid var(--line);padding-top:12px}
+.login-adv>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px;font-size:11.5px;font-weight:600;color:var(--muted);padding:4px;border-radius:8px;text-align:center;user-select:none;-webkit-user-select:none}
+.login-adv>summary::-webkit-details-marker{display:none}
+.login-adv>summary::after{content:'▾';font-size:10px;line-height:1;transition:transform .15s}
+.login-adv[open]>summary::after{transform:rotate(180deg)}
+.login-adv-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.login-adv-body .field>label{font-size:11.5px}
+.login-adv-body .input{font-size:13px;padding:8px 10px}
+.login-adv-sep{height:1px;background:var(--line);margin:2px 0}
+.login-list{display:flex;flex-direction:column;gap:6px;margin:0;font-size:12px;color:var(--ink-2)}
 .login-list li{display:flex;gap:7px;align-items:flex-start}
+.login-repo{text-align:center;word-break:break-all}
 .alert{border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.5}
 .alert.info{background:var(--accent-soft);color:var(--accent-ink)}
 .alert.warn{background:var(--warn-soft);color:var(--warn)}
@@ -506,7 +522,10 @@ ul{margin:0;padding:0}
 .cal-cell.sel .cal-day{color:var(--accent-ink)}
 .cal-cell.today{background:#cdeae4;border-color:#8bccc3}
 .cal-cell.today .cal-day{background:var(--accent);color:#fff;border-radius:50%;width:19px;height:19px;justify-content:center;line-height:19px}
-.cal-cell .cal-amt{font-size:8.5px;line-height:1.18;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:clip;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+/* 달력 셀 금액 — 지출은 빨간색만으로 구분(음수 부호 없음) · 글씨 확대 + 아주 긴 금액은 long으로 축소 */
+.cal-cell .cal-amt{font-size:10.5px;line-height:1.18;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:clip;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.cal-cell .cal-amt.long{font-size:9px;letter-spacing:-.05em}
+@media (min-width:760px) and (max-width:1023px){ .cal-cell .cal-amt{font-size:11px} .cal-cell .cal-amt.long{font-size:10px} }
 .cal-amt.inc{color:var(--income)} .cal-amt.exp{color:var(--expense-warm)} .cal-amt.net{color:var(--ink-2)}
 .cal-sep{display:flex;align-items:center;justify-content:center;gap:8px;height:12px;margin:0 2px}
 .cal-sep::before,.cal-sep::after{content:"";height:1px;flex:1;background:var(--line)}
@@ -1168,7 +1187,8 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
   .cal-cell:hover{background:var(--surface-3)}
   .cal-cell .cal-day{font-size:13.5px;height:20px;min-width:22px;line-height:20px}
   .cal-cell.today .cal-day{width:22px;height:22px;line-height:22px;border-radius:50%}
-  .cal-cell .cal-amt{font-size:12px;letter-spacing:-.02em;line-height:1.25}
+  .cal-cell .cal-amt{font-size:13.5px;letter-spacing:-.02em;line-height:1.25}
+  .cal-cell .cal-amt.long{font-size:11.5px;letter-spacing:-.03em}
   .cal-cell .cal-items{display:flex;flex-direction:column;gap:1px;margin-top:4px;min-width:0;overflow:hidden}
   .cal-item-line{display:flex;align-items:center;gap:4px;font-size:10px;line-height:1.35;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;min-width:0}
   .cal-item-line .ci-dot{flex:none;width:4px;height:4px;border-radius:50%;background:var(--muted)}

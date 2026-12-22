@@ -2,8 +2,8 @@
 """index.html UI 검증 — Playwright(Chromium) 로 실제로 조작한다.
 
 대상: 로컬 index.html (기본) 또는 LEDGER_URL 로 지정한 라이브 페이지
-  1) 로그인 화면: 기본 연결값 prefill(Project URL / Publishable key) · 이메일+비밀번호 강조 ·
-     매직링크 한도 안내 · 분리된 데모 샌드박스
+  1) 로그인 화면: 지갑 아이콘 · '우리 가계부' · 이메일/비밀번호 입력칸(autocomplete email/current-password) · 전폭 '로그인' 버튼 ·
+     보조 '매직링크 보내기' · 기술 안내·URL/키 입력칸·데모는 접힌 '고급 설정 (서버 연결 · 데모)' 안 · 가로/세로 넘침 0
   2) 데모 모드 · 모바일 홈/탭 레이아웃 개편:
      - 상단 슬림 헤더(가계부 드롭다운 4개·검색) · 연월 바(‹ 26년 12월 › · 기간) ·
        서브 탭(달력·일일·자산·카드·예산 + TODO·메모) · 월 요약 1줄 바(표기옵션)
@@ -81,6 +81,18 @@
      - 생성 기본값=현재 가계부(리포트/그룹 모달의 표시 가계부 select) · 기존 리포트를 고정지출로 바꾸면 소은가게부에서 숨김 · 새로고침 후 유지
      - 숨김 개수 버튼·숨긴 보고서 모달(삭제 아님 안내·그룹 편집 복귀) · 표시할 보고서 0개 빈 상태 카드 + 그룹 추가/숨긴 보고서 보기
      - mock ledger_settings.extra.tagReports 안 bookId 영속(새 컬럼·SQL 변경 0) · 운영 DB 쓰기 0회 · 가로 넘침 0
+
+  15) 2026-12-23 개편 — 로그인 화면 심플 개편(`demo`/`supa` 등 전 그룹 공통):
+     - 지갑 로고(icons/apple-touch-icon.png?v=2 · 64px 둥근 모서리) · 제목 '우리 가계부'만(기술 부제·함쓰 문구 없음)
+     - 메인 화면: 이메일(autocomplete=email · inputmode=email) → 비밀번호(autocomplete=current-password) → 전폭 '로그인' 버튼 · 보조 '매직링크 보내기'
+     - 기술 설명·저장소 안내·Supabase Project URL/Publishable key 입력칸·'데모로 둘러보기'는 접힌 `details.login-adv`('고급 설정 (서버 연결 · 데모)') 안에 유지
+     - 고급 설정을 펼치면 URL/키 기본값 prefill·수정 가능 및 데모 진입 동작 · URL/키 입력 없이(접힌 상태) 이메일+비밀번호 mock 로그인 성공
+     - 로그인 화면에 개인 이메일/비밀번호 하드코딩 없음(입력값 빈 상태) · 모바일 390/데스크탑 1280 세로 스크롤 없음 · 가로 넘침 0
+
+  16) 2026-12-23 개편 — 달력 셀 금액 표기(`demo` 390/1280):
+     - 달력 셀 지출 금액에서 앞의 '-'/'−' 제거(빨간 글씨로 지출 구분) · 수입은 '+' 유지(파랑)
+     - 글씨 확대(모바일 8.5→10.5px · 데스크탑 12→13.5px) · 7자 이상 초긴 금액은 `.long`으로 축소
+     - 123.4만 · 17.4만 · 1234.5만 · +234.5만 셀 안에 한 줄 · 잘림 0 · 가로 넘침 0 (거래 행·합계·통계·CSV 부호는 그대로)
 
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -307,9 +319,16 @@ def open_settings_tab(page, tab):
         page.click(f'#viewRoot .settings-folder-item[data-tab="{tab}"]')
     page.wait_for_timeout(180)
 
+def open_login_advanced(page):
+    """로그인 카드 하단의 접힌 '고급 설정 (서버 연결 · 데모)' 펼치기."""
+    adv = page.locator('#loginRoot details.login-adv')
+    if adv.count() and not adv.first.evaluate("el => el.open"):
+        page.click('#loginRoot details.login-adv > summary')
+        page.wait_for_timeout(120)
+
+
 def enter_demo(page, prefix=""):
-    page.click('[data-action="login-tab"][data-tab="demo"]')
-    page.wait_for_timeout(100)
+    open_login_advanced(page)
     page.click('[data-action="enter-demo"]')
     page.wait_for_timeout(350)
 
@@ -706,19 +725,25 @@ def run_demo_viewport(browser, name, width, height):
     page.goto(URL, wait_until="load")
     page.wait_for_timeout(300)
 
-    # --- 로그인 화면: Supabase 로그인 기본 + prefill + 매직링크 한도 안내 ---
+    # --- 로그인 화면: 지갑 로고 · '우리 가계부' · 이메일+비밀번호 → 로그인 (기술 설정은 접힌 고급 설정) ---
     login_txt = page.inner_text("#loginRoot")
-    r.check("로그인 화면 표시(기본 탭 = Supabase 로그인)", "우리 가계부" in login_txt and page.is_visible("#loginRoot") and page.locator('[data-action="login-tab"][data-tab="supabase"].active').count() == 1)
-    r.check("Project URL 기본값 prefill", page.input_value("#suUrl") == SUPA_URL, page.input_value("#suUrl"))
-    r.check("Publishable key 기본값 prefill", page.input_value("#suKey") == SUPA_KEY, page.input_value("#suKey"))
-    r.check("이메일+비밀번호 로그인 기본 강조(제출 버튼 문구)", "이메일 + 비밀번호" in login_txt)
-    r.check("매직링크 email rate limit exceeded 한도 안내", "email rate limit exceeded" in login_txt and "매직링크" in login_txt)
-    r.check("로그인 화면에 '2차 작업' 등 옛 문구 없음", "2차" not in login_txt and "골격" not in login_txt)
-    r.check("로그인 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    logo = page.evaluate("""() => { const i = document.querySelector('#loginRoot .login-logo'); if (!i) return null; const cs = getComputedStyle(i); const r = i.getBoundingClientRect(); return {src: i.getAttribute('src'), ok: i.complete && i.naturalWidth > 0, w: Math.round(r.width), h: Math.round(r.height), radius: parseFloat(cs.borderRadius)}; }""")
+    r.check("로그인 화면 표시 — 우리 가계부 · 지갑 로고(apple-touch-icon.png?v=2 · 64px 둥근 모서리)", page.is_visible("#loginRoot") and "우리 가계부" in login_txt and logo and logo["src"] == "icons/apple-touch-icon.png?v=2" and logo["ok"] and logo["w"] == 64 and logo["h"] == 64 and logo["radius"] >= 12, str(logo))
+    r.check("메인 화면에 기술 부제·함쓰·탭 전환 없음 (Supabase 설정은 접힌 고급 설정 안)", "Supabase" not in login_txt and "함쓰" not in login_txt and "데모로 둘러보기" not in login_txt and "가계부 4개" not in login_txt and page.locator(".login-tabs").count() == 0 and page.locator("#loginRoot details.login-adv").count() == 1 and page.locator("#loginRoot details.login-adv").first.evaluate("el => el.open") is False)
+    r.check("메인 화면은 이메일 · 비밀번호 · 로그인 버튼뿐 (URL·키 입력칸은 숨김)", page.is_visible("#suEmail") and page.is_visible("#suPw") and page.is_hidden("#suUrl") and page.is_hidden("#suKey") and page.inner_text('form[data-form="supabase-login"] button[type="submit"]').strip() == "로그인")
+    attrs = page.evaluate("""() => { const e = document.querySelector('#suEmail'), p = document.querySelector('#suPw'); return {emailType: e.type, emailAc: e.getAttribute('autocomplete'), emailIm: e.getAttribute('inputmode'), emailVal: e.value, pwAc: p.getAttribute('autocomplete'), pwVal: p.value}; }""")
+    r.check("iOS 키체인 자동완성 속성 — 이메일(autocomplete=email · inputmode=email) / 비밀번호(autocomplete=current-password) · 입력값 비어 있음", attrs == {"emailType": "email", "emailAc": "email", "emailIm": "email", "emailVal": "", "pwAc": "current-password", "pwVal": ""}, str(attrs))
+    r.check("매직링크 보내기 보조 버튼 유지", page.is_visible('[data-action="magic-link"]') and page.inner_text('[data-action="magic-link"]').strip() == "매직링크 보내기")
+    r.check("Project URL 기본값 prefill (고급 설정 안)", page.input_value("#suUrl") == SUPA_URL, page.input_value("#suUrl"))
+    r.check("Publishable key 기본값 prefill (고급 설정 안)", page.input_value("#suKey") == SUPA_KEY, page.input_value("#suKey"))
+    fit = page.evaluate("""() => { const c = document.querySelector('#loginRoot .login-card').getBoundingClientRect(); return {bottom: Math.round(c.bottom), vh: window.innerHeight, sh: document.documentElement.scrollHeight, ih: window.innerHeight}; }""")
+    r.check("로그인 화면 가로 넘침 0 · 메인 카드 한 화면에 들어옴(세로 스크롤 없음)", r.overflow(page) <= 0 and fit["sh"] <= fit["ih"] + 1 and fit["bottom"] <= fit["vh"], str(fit))
+    r.check("로그인 화면에 '2차 작업' 등 옛 문구·장문 안내 없음", "2차" not in login_txt and "골격" not in login_txt and "email rate limit exceeded" not in login_txt and "저장소" not in login_txt)
 
-    # 데모 탭은 분리된 샌드박스
-    page.click('[data-action="login-tab"][data-tab="demo"]')
-    r.check("데모 탭 — 가계부 4개 안내 + 데모 버튼", "가계부 4개" in page.inner_text("#loginRoot") and page.locator('[data-action="enter-demo"]').count() == 1)
+    # 고급 설정을 펼치면 서버 연결 값·기술 안내·데모 샌드박스가 그대로 있다
+    open_login_advanced(page)
+    adv_txt = page.inner_text("#loginRoot")
+    r.check("고급 설정 펼침 — Project URL·Publishable key 입력칸 + 기술 안내 + 데모로 둘러보기", page.is_visible("#suUrl") and page.is_visible("#suKey") and "email rate limit exceeded" in adv_txt and "가계부 4개" in adv_txt and page.locator('[data-action="enter-demo"]').count() == 1)
     enter_demo(page)
     r.check("데모 진입 후 앱 표시", page.is_visible("#appRoot") and page.is_hidden("#loginRoot"))
     r.check("데모 세션은 localStorage 데모 모드", page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1') || 'null')?.mode") == "demo")
@@ -856,6 +881,69 @@ def run_demo_viewport(browser, name, width, height):
     r.check("달력 기본 선택일 = 오늘 + 오늘 강조 배경", page.locator(f'.cal-cell.sel[data-date="{today}"]').count() == 1 and page.locator(f'.cal-cell.today[data-date="{today}"]').count() == 1 and page.evaluate("""() => { const t = document.querySelector('.cal-cell.today'); const o = document.querySelector('.cal-cell:not(.today):not(.sel)'); return t && o && getComputedStyle(t).backgroundColor !== getComputedStyle(o).backgroundColor; }"""))
     r.check("달력 요일 색: 일 파랑 · 토 빨강", page.evaluate("""() => { const sun = getComputedStyle(document.querySelector('.cal-dow.sun')).color; const sat = getComputedStyle(document.querySelector('.cal-dow.sat')).color; const satDay = getComputedStyle(document.querySelector('.cal-cell[data-dow="6"] .cal-day')).color; const sunDay = getComputedStyle(document.querySelector('.cal-cell[data-dow="0"] .cal-day')).color; return sun !== sat && sun === sunDay && sat === satDay; }"""))
     r.check("달력 이전/다음 달 날짜 연하게(out) 표시", page.locator(".cal-cell.out").count() > 0 and page.evaluate("() => parseFloat(getComputedStyle(document.querySelector('.cal-cell.out')).opacity) < 0.8"))
+    # --- 달력 셀 금액: 지출 음수 부호 제거 · 수입/지출 색 구분 · 글자 확대 · 잘림/줄바꿈 0 ---
+    cal_amt = page.evaluate("""() => {
+      const amts = Array.from(document.querySelectorAll('.cal-cell .cal-amt'));
+      const exps = amts.filter(a => a.classList.contains('exp'));
+      const incs = amts.filter(a => a.classList.contains('inc'));
+      const txt = a => a.textContent.trim();
+      const clipped = amts.filter(a => { const r = document.createRange(); r.selectNodeContents(a); return r.getBoundingClientRect().width > a.clientWidth + 0.5; }).map(txt);
+      const multiline = amts.filter(a => { const r = document.createRange(); r.selectNodeContents(a); return r.getClientRects().length > 1; }).map(txt);
+      return {
+        nExp: exps.length, nInc: incs.length,
+        expTxt: exps.map(txt), incTxt: incs.map(txt),
+        expNeg: exps.map(txt).filter(t => /[-−]/.test(t)),
+        incNoPlus: incs.map(txt).filter(t => !t.startsWith('+')),
+        expFs: exps.length ? parseFloat(getComputedStyle(exps[0]).fontSize) : 0,
+        expColor: exps.length ? getComputedStyle(exps[0]).color : '',
+        incColor: incs.length ? getComputedStyle(incs[0]).color : '',
+        clipped, multiline
+      };
+    }""")
+    cal_fs = 10.5 if mobile else 13.5
+    old_fs = "8.5" if mobile else "12"
+    r.check("달력 셀 지출 금액 — 앞의 '-'/'−' 제거(빨간 글씨로 지출 구분)", cal_amt["nExp"] > 0 and not cal_amt["expNeg"], str(cal_amt["expTxt"][:6]))
+    r.check("달력 셀 수입 금액 — '+' 유지 · 지출과 색 구분", cal_amt["nInc"] > 0 and not cal_amt["incNoPlus"] and cal_amt["expColor"] != cal_amt["incColor"], str(cal_amt["incTxt"][:4]) + f" / {cal_amt['expColor']} vs {cal_amt['incColor']}")
+    r.check(f"달력 셀 금액 글씨 확대({cal_fs}px · 기존 {old_fs}px) · 잘림·줄바꿈 0", abs(cal_amt["expFs"] - cal_fs) < 0.01 and not cal_amt["clipped"] and not cal_amt["multiline"], f"fs={cal_amt['expFs']} clipped={cal_amt['clipped'][:3]} multi={cal_amt['multiline'][:3]}")
+    r.check("달력 셀 금액 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    # 긴 금액(123.4만 · 17.4만 · 1234.5만 · +234.5만)을 빈 날짜에 넣어 셀 안에 잘림 없이 한 줄로 들어가는지 확인
+    long_dates = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const empties = Array.from(document.querySelectorAll('.cal-cell:not(.out)')).filter(c => c.dataset.income === '0' && c.dataset.expense === '0').map(c => c.dataset.date);
+      if (empties.length < 4) return null;
+      const cat = s.categories.find(c => c.parent === '식비') || s.categories[0];
+      const bookId = s.books[0].id; const nowIso = new Date().toISOString();
+      s.transactions.push({ id: 'qa-cal-long-exp', bookId, date: empties[0], kind: 'expense', amount: 1234000, categoryId: cat.id, merchant: 'QA긴금액지출', tags: [], createdAt: nowIso });
+      s.transactions.push({ id: 'qa-cal-mid-exp', bookId, date: empties[1], kind: 'expense', amount: 174000, categoryId: cat.id, merchant: 'QA보통금액지출', tags: [], createdAt: nowIso });
+      s.transactions.push({ id: 'qa-cal-long-inc', bookId, date: empties[2], kind: 'income', amount: 2345000, categoryId: cat.id, merchant: 'QA긴금액수입', tags: [], createdAt: nowIso });
+      s.transactions.push({ id: 'qa-cal-longer-exp', bookId, date: empties[3], kind: 'expense', amount: 12345000, categoryId: cat.id, merchant: 'QA초긴금액지출', tags: [], createdAt: nowIso });
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+      return { exp: empties[0], mid: empties[1], inc: empties[2], longer: empties[3] };
+    }""")
+    if long_dates:
+        page.reload(wait_until="load"); page.wait_for_timeout(350)
+        long_fit = page.evaluate("""(ds) => {
+          const info = sel => {
+            const a = document.querySelector('.cal-cell[data-date="' + sel + '"] .cal-amt');
+            if (!a) return null;
+            const r = document.createRange(); r.selectNodeContents(a);
+            const cell = a.closest('.cal-cell');
+            return { txt: a.textContent.trim(), cls: a.className, fs: parseFloat(getComputedStyle(a).fontSize), textW: +r.getBoundingClientRect().width.toFixed(2), boxW: a.clientWidth,
+                     fits: r.getBoundingClientRect().width <= a.clientWidth + 0.5, lines: r.getClientRects().length, cellScroll: cell.scrollWidth, cellClient: cell.clientWidth };
+          };
+          return { exp: info(ds.exp), mid: info(ds.mid), inc: info(ds.inc), longer: info(ds.longer), docOverflow: Math.round(document.documentElement.scrollWidth - window.innerWidth) };
+        }""", long_dates)
+        long_fs = 9 if mobile else 11.5
+        r.check("달력 긴 금액 123.4만 — 확대된 글씨 그대로 한 줄에 잘림 없음", bool(long_fit["exp"]) and long_fit["exp"]["txt"] == "123.4만" and "long" not in long_fit["exp"]["cls"] and abs(long_fit["exp"]["fs"] - cal_fs) < 0.01 and long_fit["exp"]["fits"] and long_fit["exp"]["lines"] == 1 and long_fit["exp"]["cellScroll"] <= long_fit["exp"]["cellClient"] + 1, str(long_fit["exp"]))
+        r.check("달력 보통 금액 17.4만 — 확대된 글씨로 한 줄에 잘림 없음", bool(long_fit["mid"]) and long_fit["mid"]["txt"] == "17.4만" and "long" not in long_fit["mid"]["cls"] and abs(long_fit["mid"]["fs"] - cal_fs) < 0.01 and long_fit["mid"]["fits"] and long_fit["mid"]["lines"] == 1, str(long_fit["mid"]))
+        r.check("달력 초긴 금액 1234.5만(7자) — long 클래스로 축소 · 한 줄에 잘림 없음", bool(long_fit["longer"]) and long_fit["longer"]["txt"] == "1234.5만" and "long" in long_fit["longer"]["cls"] and abs(long_fit["longer"]["fs"] - long_fs) < 0.01 and long_fit["longer"]["fits"] and long_fit["longer"]["lines"] == 1, str(long_fit["longer"]))
+        r.check("달력 긴 수입 +234.5만 — '+' 유지 · long 축소 · 한 줄에 잘림 없음", bool(long_fit["inc"]) and long_fit["inc"]["txt"] == "+234.5만" and "long" in long_fit["inc"]["cls"] and long_fit["inc"]["fits"] and long_fit["inc"]["lines"] == 1, str(long_fit["inc"]))
+        r.check("달력 긴 금액 포함 가로 넘침 0", long_fit["docOverflow"] <= 0, str(long_fit["docOverflow"]))
+        page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); s.transactions = s.transactions.filter(t => ['qa-cal-long-exp','qa-cal-mid-exp','qa-cal-long-inc','qa-cal-longer-exp'].indexOf(t.id) < 0); localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s)); }""")
+        page.reload(wait_until="load"); page.wait_for_timeout(350)
+    else:
+        r.check("달력 긴 금액 테스트 — 빈 날짜 4개 확보", False, "empty cells < 4")
     page.click('.cal-cell[data-date="2026-12-05"]')
     page.wait_for_timeout(180)
     r.check("날짜 선택 → 탭 전환 없이 달력 유지 + 선택 테두리 하이라이트", page.locator('.cal-cell.sel[data-date="2026-12-05"]').count() == 1 and page.locator('.subtab-btn.active[data-view="calendar"]').count() == 1 and page.evaluate("() => { const e = document.querySelector('.cal-cell.sel'); const cs = getComputedStyle(e); return parseFloat(cs.borderTopWidth) >= 1; }"))
@@ -2324,7 +2412,10 @@ def run_supabase_mock(browser):
     page.wait_for_timeout(300)
 
     # --- 로그인 화면 ---
-    r.check("로그인 기본 탭 Supabase · prefill", page.locator('[data-action="login-tab"][data-tab="supabase"].active').count() == 1 and page.input_value("#suUrl") == SUPA_URL and page.input_value("#suKey") == SUPA_KEY)
+    r.check("로그인 화면 — 이메일·비밀번호 입력칸 기본 표시 · URL/키는 접힌 고급 설정에 기본값 prefill",
+            page.is_visible("#suEmail") and page.is_visible("#suPw") and page.is_hidden("#suUrl") and page.is_hidden("#suKey")
+            and page.input_value("#suUrl") == SUPA_URL and page.input_value("#suKey") == SUPA_KEY
+            and "Supabase" not in page.inner_text("#loginRoot"))
 
     # 매직링크 무료 플랜 한도 오류 안내
     page.fill("#suEmail", "soi@example.test")
@@ -2339,7 +2430,8 @@ def run_supabase_mock(browser):
     page.wait_for_timeout(400)
     r.check("잘못된 비밀번호 → 오류 메시지", "비밀번호" in page.inner_text("#supaStatus"))
 
-    # 정상 로그인
+    # 정상 로그인 (URL·키 고급 설정은 접힌 채 기본값만으로)
+    r.check("URL·키 입력 없이(고급 설정 접힌 상태) 이메일+비밀번호만으로 로그인 시도", page.locator('#loginRoot details.login-adv').first.evaluate("el => !el.open") and page.is_hidden("#suUrl") and page.is_hidden("#suKey"))
     page.fill("#suPw", "correct-password")
     page.click('form[data-form="supabase-login"] button[type="submit"]')
     page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)

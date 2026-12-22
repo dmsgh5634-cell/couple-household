@@ -2302,54 +2302,53 @@
   // ===========================================================================
   // 5. 로그인 화면 (Supabase 실제 DB 로그인 + 분리된 데모 샌드박스)
   // ===========================================================================
+  function loginLogoHtml() {
+    return '<img class="login-logo" src="icons/apple-touch-icon.png?v=2" alt="우리 가계부" width="64" height="64">';
+  }
+  function loginLoadingHtml() {
+    return '<div class="login-wrap"><div class="login-card">' + loginLogoHtml() +
+      '<h1>우리 가계부</h1><p class="login-loading">불러오는 중…</p></div></div>';
+  }
   function renderLogin() {
     var root = byId('loginRoot');
     var cfg = loadSupaCfg();
     var saved = loadSession();
-    var tab = ui.loginTab || 'supabase';
-    var body = '';
-    if (tab === 'demo') {
-      body =
-        '<ul class="login-list">' +
-          '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계 요약</span></li>' +
-          '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 보고서</span></li>' +
-          '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
-          '<li><span>📱</span><span>모바일 390px / 데스크탑 1280px 반응형 PWA (단일 HTML 파일)</span></li>' +
-        '</ul>' +
-        '<button type="button" class="btn primary block" data-action="enter-demo">데모 모드로 시작하기</button>' +
-        '<p class="note mt12">데모 데이터는 이 브라우저의 localStorage 샌드박스에만 저장됩니다. 실제 Supabase DB와는 완전히 분리되어 있으며 아무것도 쓰지 않습니다.</p>';
-    } else {
-      var hasSavedTokens = !!(saved && saved.mode === 'supabase' && saved.email && saved.accessToken);
-      body =
-        (SYNC_STATE.loginNotice ? '<div class="alert warn mb12">' + esc(SYNC_STATE.loginNotice) + '</div>' : '') +
-        (hasSavedTokens
-          ? '<div class="alert ok mb12">이전 로그인 세션: <b>' + esc(saved.email) + '</b><div class="mt8"><button type="button" class="btn sm primary" data-action="continue-session">이 세션으로 계속</button> <button type="button" class="btn sm" data-action="logout">로그아웃</button></div></div>'
-          : '') +
-        '<form data-form="supabase-login" class="stack" autocomplete="off">' +
-          '<div class="field"><label for="suUrl">Supabase Project URL</label><input class="input" id="suUrl" name="projectUrl" type="url" placeholder="https://<project-ref>.supabase.co" value="' + esc(cfg.projectUrl || DEFAULT_SUPA_URL) + '" required></div>' +
-          '<div class="field"><label for="suKey">Publishable key (public)</label><input class="input" id="suKey" name="publishableKey" type="text" placeholder="sb_publishable_..." value="' + esc(cfg.publishableKey || cfg.anonKey || DEFAULT_SUPA_KEY) + '" required><span class="hint">공개 클라이언트 키(anon/publishable)만 입력합니다. service_role 키는 넣지 마세요.</span></div>' +
-          '<div class="form-grid two">' +
-            '<div class="field"><label for="suEmail">이메일</label><input class="input" id="suEmail" name="email" type="email" placeholder="you@example.com" autocomplete="username" required></div>' +
-            '<div class="field"><label for="suPw">비밀번호</label><input class="input" id="suPw" name="password" type="password" placeholder="••••••••" autocomplete="current-password" required></div>' +
-          '</div>' +
-          '<div id="supaStatus" class="alert info hide"></div>' +
-          '<button type="submit" class="btn primary block">이메일 + 비밀번호로 로그인</button>' +
-          '<div class="row wrap" style="justify-content:center"><button type="button" class="btn sm" data-action="magic-link">매직링크 보내기</button></div>' +
-          '<p class="note" style="line-height:1.55">💡 평소에는 <b>이메일 + 비밀번호 로그인</b>을 사용하세요. 매직링크·이메일 인증은 Supabase 무료 플랜의 기본 메일 발송 한도 때문에 <b>email rate limit exceeded</b> 오류가 날 수 있습니다.</p>' +
-        '</form>' +
-        '<p class="note mt12">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, Realtime 실시간 반영 + 탭 복귀·포커스 시 즉시 동기화 + 30초 백업 동기화로 최신 상태를 유지합니다.</p>';
-    }
+    var hasSavedTokens = !!(saved && saved.mode === 'supabase' && saved.email && saved.accessToken);
     root.innerHTML =
       '<div class="login-wrap"><div class="login-card">' +
-        '<div class="login-brand">📒</div>' +
+        loginLogoHtml() +
         '<h1>우리 가계부</h1>' +
-        '<p class="login-sub">부부 전용 가계부 · Supabase 실시간 동기화<br>함쓰 가계부를 0원으로 대체하는 우리 집 가계부</p>' +
-        '<div class="seg login-tabs">' +
-          '<button type="button" class="' + (tab === 'supabase' ? 'active' : '') + '" data-action="login-tab" data-tab="supabase">Supabase 로그인</button>' +
-          '<button type="button" class="' + (tab === 'demo' ? 'active' : '') + '" data-action="login-tab" data-tab="demo">데모로 둘러보기</button>' +
+        '<div class="login-alerts">' +
+          (SYNC_STATE.loginNotice ? '<div class="alert warn mb12">' + esc(SYNC_STATE.loginNotice) + '</div>' : '') +
+          (hasSavedTokens
+            ? '<div class="alert ok mb12">이전 로그인 세션: <b>' + esc(saved.email) + '</b><div class="mt8"><button type="button" class="btn sm primary" data-action="continue-session">이 세션으로 계속</button> <button type="button" class="btn sm" data-action="logout">로그아웃</button></div></div>'
+            : '') +
         '</div>' +
-        body +
-        '<p class="note mt12" style="text-align:center">저장소: <b>couple-household</b> · <span style="word-break:break-all">https://dmsgh5634-cell.github.io/couple-household/</span></p>' +
+        '<form data-form="supabase-login" class="login-form" autocomplete="on">' +
+          '<div class="field"><label for="suEmail">이메일</label><input class="input" id="suEmail" name="email" type="email" inputmode="email" placeholder="이메일" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>' +
+          '<div class="field"><label for="suPw">비밀번호</label><input class="input" id="suPw" name="password" type="password" placeholder="비밀번호" autocomplete="current-password" required></div>' +
+          '<div id="supaStatus" class="alert info hide"></div>' +
+          '<button type="submit" class="btn primary block login-submit">로그인</button>' +
+          '<button type="button" class="btn ghost block login-magic" data-action="magic-link">매직링크 보내기</button>' +
+          '<details class="login-adv">' +
+            '<summary>고급 설정 (서버 연결 · 데모)</summary>' +
+            '<div class="login-adv-body">' +
+              '<div class="field"><label for="suUrl">Supabase Project URL</label><input class="input" id="suUrl" name="projectUrl" type="url" placeholder="https://<project-ref>.supabase.co" value="' + esc(cfg.projectUrl || DEFAULT_SUPA_URL) + '" required></div>' +
+              '<div class="field"><label for="suKey">Publishable key (public)</label><input class="input" id="suKey" name="publishableKey" type="text" placeholder="sb_publishable_..." value="' + esc(cfg.publishableKey || cfg.anonKey || DEFAULT_SUPA_KEY) + '" required><span class="hint">공개 클라이언트 키(anon/publishable)만 입력합니다. service_role 키는 넣지 마세요.</span></div>' +
+              '<p class="note">💡 평소에는 <b>이메일 + 비밀번호 로그인</b>을 사용하세요. 매직링크·이메일 인증은 Supabase 무료 플랜의 기본 메일 발송 한도 때문에 <b>email rate limit exceeded</b> 오류가 날 수 있습니다.</p>' +
+              '<p class="note">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, Realtime 실시간 반영 + 탭 복귀·포커스 시 즉시 동기화 + 30초 백업 동기화로 최신 상태를 유지합니다.</p>' +
+              '<div class="login-adv-sep"></div>' +
+              '<ul class="login-list">' +
+                '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계 요약</span></li>' +
+                '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 보고서</span></li>' +
+                '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
+              '</ul>' +
+              '<button type="button" class="btn block" data-action="enter-demo">데모로 둘러보기</button>' +
+              '<p class="note">데모 데이터는 이 브라우저의 localStorage 샌드박스에만 저장됩니다. 실제 Supabase DB와는 완전히 분리되어 있으며 아무것도 쓰지 않습니다.</p>' +
+              '<p class="note login-repo">저장소: <b>couple-household</b> · https://dmsgh5634-cell.github.io/couple-household/</p>' +
+            '</div>' +
+          '</details>' +
+        '</form>' +
       '</div></div>';
     byId('appRoot').hidden = true;
     root.hidden = false;
@@ -2376,8 +2375,9 @@
 
   async function supabaseLogin(form) {
     var fd = new FormData(form);
-    var url = String(fd.get('projectUrl') || '').trim().replace(/\/+$/, '');
-    var key = String(fd.get('publishableKey') || fd.get('anonKey') || '').trim();
+    var cfg0 = loadSupaCfg();
+    var url = String(fd.get('projectUrl') || cfg0.projectUrl || DEFAULT_SUPA_URL || '').trim().replace(/\/+$/, '');
+    var key = String(fd.get('publishableKey') || fd.get('anonKey') || cfg0.publishableKey || cfg0.anonKey || DEFAULT_SUPA_KEY || '').trim();
     var email = String(fd.get('email') || '').trim();
     var password = String(fd.get('password') || '');
     if (!/^https:\/\//i.test(url)) { setSupaStatus('Project URL 은 https:// 로 시작해야 합니다.', 'err'); return; }
@@ -3139,8 +3139,8 @@
       var dayNum = Number(ds.slice(8, 10));
       var dowNum = parseYMD(ds).getDay();
       var amts = '';
-      if (inc > 0) amts += '<span class="cal-amt inc">+' + fmtShort(inc) + '</span>';
-      if (exp > 0) amts += '<span class="cal-amt exp">−' + fmtShort(exp) + '</span>';
+      if (inc > 0) { var incTxt = '+' + fmtShort(inc); amts += '<span class="cal-amt inc' + (incTxt.length >= 7 ? ' long' : '') + '">' + incTxt + '</span>'; }
+      if (exp > 0) { var expTxt = fmtShort(exp); amts += '<span class="cal-amt exp' + (expTxt.length >= 7 ? ' long' : '') + '">' + expTxt + '</span>'; }
       grid += '<button type="button" class="' + cls + '" data-action="cal-day" data-date="' + ds + '" data-dow="' + dowNum + '" data-income="' + inc + '" data-expense="' + exp + '" title="' + ds + '">' +
         '<span class="cal-day">' + dayNum + '</span>' + amts + calCellItemsHtml(list) + '</button>';
       if ((idx + 1) % 7 === 0) {
@@ -8927,7 +8927,7 @@
       case 'continue-session': {
         if (!isSupabaseSession()) { handleAuthExpired('저장된 세션이 없습니다. 다시 로그인해 주세요.'); break; }
         ui.loginTab = 'supabase';
-        byId('loginRoot').innerHTML = '<div class="login-wrap"><div class="login-card"><div class="login-brand">📒</div><h1>우리 가계부</h1><p class="login-sub">Supabase 데이터를 불러오는 중…</p></div></div>';
+        byId('loginRoot').innerHTML = loginLoadingHtml();
         loadFromSupabase().then(function () { enterApp(); startSyncTimers(); }, function (e) {
           if (e && e.auth) return;
           ui.screen = 'login';
@@ -10984,7 +10984,7 @@
     } else if (s && s.mode === 'supabase' && s.accessToken) {
       session = s;
       ui.loginTab = 'supabase';
-      byId('loginRoot').innerHTML = '<div class="login-wrap"><div class="login-card"><div class="login-brand">📒</div><h1>우리 가계부</h1><p class="login-sub">Supabase 데이터를 불러오는 중…</p></div></div>';
+      byId('loginRoot').innerHTML = loginLoadingHtml();
       byId('appRoot').hidden = true;
       byId('loginRoot').hidden = false;
       loadFromSupabase().then(function () { enterApp(); startSyncTimers(); }, function (e) {
