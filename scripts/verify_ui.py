@@ -8632,6 +8632,344 @@ def run_notif_supabase_mock(browser):
     return r
 
 
+# =============================================================================
+# 🗂️ 선택 바 복사·복제·이동 (2026-12-22 · 피클팀 방 요청)
+# =============================================================================
+BULKOPS_BAR_JS = """() => {
+  const bar = document.querySelector('#selectBar');
+  if (!bar) return null;
+  const br = bar.getBoundingClientRect();
+  const r1 = v => Math.round(v * 10) / 10;
+  const btns = Array.from(bar.querySelectorAll('.btn')).map(b => { const r = b.getBoundingClientRect(); return { action: b.dataset.action || '', text: b.textContent.trim(), left: r1(r.left), right: r1(r.right), top: r1(r.top), bottom: r1(r.bottom), w: r1(r.width), h: r1(r.height), disabled: b.disabled }; });
+  const grid = Array.from(bar.querySelectorAll('.sb-grid .btn')).map(b => { const r = b.getBoundingClientRect(); return { action: b.dataset.action || '', text: b.textContent.trim(), left: Math.round(r.left), top: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), disabled: b.disabled }; });
+  const overlaps = [];
+  for (let i = 0; i < btns.length; i++) for (let j = i + 1; j < btns.length; j++) {
+    const a = btns[i], c = btns[j];
+    if (a.left < c.right - 0.5 && c.left < a.right - 0.5 && a.top < c.bottom - 0.5 && c.top < a.bottom - 0.5) overlaps.push([a.action, c.action]);
+  }
+  const outside = btns.filter(b => b.left < br.left - 0.5 || b.right > br.right + 0.5 || b.top < br.top - 0.5 || b.bottom > br.bottom + 0.5).map(b => b.action);
+  const clipped = btns.filter(b => b.right > window.innerWidth + 0.5 || b.left < -0.5).map(b => b.action);
+  return {
+    bar: { left: r1(br.left), right: r1(br.right), w: r1(br.width), h: r1(br.height) },
+    btns, grid, overlaps, outside, clipped,
+    gridRows: Array.from(new Set(grid.map(x => x.top))).length,
+    gridCols: Array.from(new Set(grid.map(x => x.left))).length,
+    barOverflow: bar.scrollWidth - bar.clientWidth,
+    docOverflow: document.documentElement.scrollWidth - window.innerWidth
+  };
+}"""
+
+BULKOPS_BAR_ACTIONS = ["select-bulk-copy", "select-bulk-dup", "select-bulk-move", "select-bulk-cat", "select-bulk-tag", "select-bulk-delete"]
+
+
+def bulkops_bar_metrics(page):
+    return page.evaluate(BULKOPS_BAR_JS)
+
+
+def bulkops_bar_layout_ok(m):
+    if not m:
+        return False
+    acts = [b["action"] for b in m["grid"]]
+    return (acts == BULKOPS_BAR_ACTIONS and len(m["grid"]) == 6 and not m["overlaps"] and not m["outside"]
+            and not m["clipped"] and m["gridRows"] == 2 and m["gridCols"] == 3
+            and m["barOverflow"] <= 0 and m["docOverflow"] <= 0
+            and all(b["w"] >= 60 and b["h"] >= 22 for b in m["grid"]))
+
+
+def run_bulkops_demo(browser, name, width, height):
+    """선택 바 복사·복제·이동 (데모 390/1280) — 레이아웃 겹침/넘침 0 · 복제/복사/이동 저장 확인."""
+    r = Runner(f"bulkops-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"bulkops-{name}")
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    enter_demo(page)
+
+    ym = page.evaluate("() => { const d = new Date(); const p = n => String(n).padStart(2,'0'); return d.getFullYear() + '-' + p(d.getMonth() + 1); }")
+    D1, D2, D3 = ym + "-01", ym + "-15", ym + "-16"
+
+    def demo_txns(date_s, book_id):
+        return page.evaluate("""(a) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return s.transactions.filter(t => t.date === a[0] && t.bookId === a[1]); }""", [date_s, book_id])
+
+    go_view(page, "calendar", width)
+    page.click(f'.cal-cell[data-date="{D1}"]'); page.wait_for_timeout(200)
+    # 원본 1건 생성 — 분류(식비·외식) · 태그 · 메모 · 결제수단(카드 소이신한) 포함
+    page.click('#dayPanel [data-action="tx-add-date"]'); page.wait_for_timeout(200)
+    page.fill('#txEntryForm input[name="merchant"]', "QA복사원본")
+    page.fill('#txEntryForm input[name="tags"]', "장보기, 복제")
+    page.fill('#txEntryForm input[name="memo"]', "원본메모")
+    pick_tx_option(page, '#txEntryForm', 'category', '식비', '외식')
+    pick_tx_option(page, '#txEntryForm', 'card', '소이', '소이신한')
+    page.click("#txEntryForm .entry-amount-display"); page.wait_for_timeout(100)
+    calc_keys(page, ["1", "2", "3", "4", "5"])
+    page.click('.calc-key[data-key="OK"]'); page.wait_for_timeout(120)
+    page.click("#entrySaveBtn"); page.wait_for_timeout(300)
+
+    base_src = demo_txns(D1, BOOK_SOEUN)
+    src = base_src[0] if len(base_src) == 1 else {}
+    r.check("테스트 원본 1건 준비 — 12월 1일 소은가게부(분류·태그·메모·카드 포함)",
+            len(base_src) == 1 and src.get("merchant") == "QA복사원본" and src.get("amount") == 12345
+            and bool(src.get("categoryId")) and bool(src.get("cardId")) and src.get("tags") == ["장보기", "복제"] and src.get("memo") == "원본메모",
+            str(src)[:260])
+
+    # --- 1) 선택 모드 바 — 신규 3버튼 + 3열×2행 그리드 · 390/1280 겹침·넘침 0 ---
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(180)
+    m0 = bulkops_bar_metrics(page)
+    r.check("선택 중 바 — 신규 복사·복제·이동 + 기존 3버튼(분류/태그 일괄 변경·선택 삭제) 총 6버튼",
+            bool(m0) and [b["text"] for b in m0["grid"]] == ["복사", "복제", "이동", "분류 일괄 변경", "태그 일괄 변경", "선택 삭제"],
+            str(m0 and [b["text"] for b in m0["grid"]]))
+    r.check(f"{width}px 선택 바 레이아웃 — 3열×2행 그리드 · 버튼 겹침 0 · 바/가로 넘침 0 · 잘림 0",
+            bulkops_bar_layout_ok(m0), str(m0)[:460] if m0 else "none")
+    r.check("0건 선택 상태 — 복사·복제·이동 포함 모든 일괄 버튼 비활성",
+            bool(m0) and all(b["disabled"] for b in m0["grid"]), str(m0 and [(b["action"], b["disabled"]) for b in m0["grid"]]))
+    page.locator('#dayPanel .tx-item.tx-selectable').first.click(); page.wait_for_timeout(140)
+    m1 = bulkops_bar_metrics(page)
+    r.check("1건 선택 — 모든 일괄 버튼 활성화 + '1건 선택' 표시",
+            bool(m1) and "1건 선택" in page.inner_text("#selectBar") and all(not b["disabled"] for b in m1["grid"]))
+    r.check(f"{width}px 선택 후에도 선택 바 겹침·넘침 0", bulkops_bar_layout_ok(m1) and r.overflow(page) <= 0, str(m1 and m1["overlaps"]) + f" ov={r.overflow(page)}")
+
+    # --- 2) 복제: 같은 가계부·같은 날짜 1건 → 2건 · 원본 유지 · 새 UUID · 중복 방지 키 비움 ---
+    page.click('#selectBar [data-action="select-bulk-dup"]'); page.wait_for_timeout(300)
+    dup_list = demo_txns(D1, BOOK_SOEUN)
+    orig_after = next((t for t in dup_list if t.get("id") == src.get("id")), None)
+    dup_new = next((t for t in dup_list if t.get("id") != src.get("id")), None)
+    r.check("복제 — 같은 가계부·날짜 1건→2건 증가 · 원본 그대로 유지",
+            len(dup_list) == 2 and orig_after is not None and dup_new is not None, f"n={len(dup_list)}")
+    r.check("복제 — 새 UUID id · 금액·분류·태그·가맹점·메모·결제수단(카드) 복사",
+            bool(dup_new) and bool(UUID_RE.match(dup_new.get("id", ""))) and dup_new["id"] != src["id"]
+            and dup_new.get("amount") == 12345 and dup_new.get("categoryId") == src.get("categoryId")
+            and dup_new.get("tags") == src.get("tags") and dup_new.get("merchant") == "QA복사원본"
+            and dup_new.get("memo") == "원본메모" and dup_new.get("cardId") == src.get("cardId") and dup_new.get("assetId") == src.get("assetId"),
+            str(dup_new)[:260])
+    r.check("복제 — source='manual' · ingestHash/rawSms/importBatchId/recurringRuleId 초기화 · createdBy 기록",
+            bool(dup_new) and dup_new.get("source") == "manual" and dup_new.get("ingestHash") is None and dup_new.get("rawSms") is None
+            and dup_new.get("importBatchId") is None and dup_new.get("recurringRuleId") is None and dup_new.get("createdBy") == "demo:소이",
+            str({k: (dup_new or {}).get(k) for k in ("source", "ingestHash", "rawSms", "importBatchId", "recurringRuleId", "createdBy")}))
+    r.check("복제 완료 토스트 + 선택 해제(선택 모드 종료) + 목록 2건 즉시 갱신",
+            "복제했습니다" in page.inner_text("#toastRoot") and page.locator("#selectBar").count() == 0 and page.locator("#dayPanel .tx-item").count() == 2)
+
+    # --- 3) 복사: 전체 선택(2건) → 대상 가계부(소이) + 지정 날짜(D2) → 원본 유지 + 대상에 2건 생성 ---
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(140)
+    page.click('#selectBar [data-action="select-all"]'); page.wait_for_timeout(140)
+    r.check("전체 선택 — 복제된 2건 모두 선택(2건 선택)", page.locator("#dayPanel .tx-item.sel").count() == 2 and "2건 선택" in page.inner_text("#selectBar"))
+    soi_before_ids = [t["id"] for t in demo_txns(D2, BOOK_SOI)]
+    page.click('#selectBar [data-action="select-bulk-copy"]'); page.wait_for_timeout(220)
+    cm = page.evaluate("""() => { const m = document.querySelector('#modalRoot .modal'); const f = m ? m.querySelector('form[data-form="select-bulk-copy"]') : null; const d = f ? f.querySelector('input[name="dateInput"]') : null; const b = f ? f.querySelector('select[name="bookId"]') : null; return m && f ? { head: (m.querySelector('.modal-head h2') || {}).textContent || '', book: b.value, bookOpts: Array.from(b.options).map(o => o.textContent), dateDisabled: d.disabled, dateVal: d.value, radios: Array.from(f.querySelectorAll('input[name="dateMode"]')).map(x => ({ v: x.value, checked: x.checked })), overflow: document.documentElement.scrollWidth - innerWidth } : null; }""")
+    r.check("복사 모달 — '선택 2건 · 복사' · 대상 가계부 4개(소은가게부·고정지출·은호·소이) · 기본값 원래 날짜 유지(날짜 입력 비활성)",
+            bool(cm) and cm["head"] == "선택 2건 · 복사" and cm["bookOpts"] == ["소은가게부", "고정지출", "은호", "소이"]
+            and cm["book"] == BOOK_SOEUN and cm["dateDisabled"] and cm["dateVal"] == D1
+            and cm["radios"] == [{"v": "keep", "checked": True}, {"v": "set", "checked": False}] and cm["overflow"] <= 0, str(cm))
+    page.select_option('form[data-form="select-bulk-copy"] select[name="bookId"]', value=BOOK_SOI)
+    page.check('form[data-form="select-bulk-copy"] input[name="dateMode"][value="set"]'); page.wait_for_timeout(120)
+    r.check("'지정 날짜로 변경' 선택 → 날짜 입력 활성화", page.eval_on_selector('form[data-form="select-bulk-copy"] input[name="dateInput"]', "e => !e.disabled"))
+    page.fill('form[data-form="select-bulk-copy"] input[name="dateInput"]', D2)
+    page.click('form[data-form="select-bulk-copy"] button[type="submit"]'); page.wait_for_timeout(320)
+    src_after_copy = demo_txns(D1, BOOK_SOEUN)
+    dst_after_copy = demo_txns(D2, BOOK_SOI)
+    copied = [t for t in dst_after_copy if t["id"] not in soi_before_ids]
+    r.check("복사 — 원본(소은가게부·12월 1일)은 2건 그대로 유지",
+            len(src_after_copy) == 2 and {t["id"] for t in src_after_copy} == {src["id"], dup_new.get("id")},
+            str([t["id"] for t in src_after_copy]))
+    r.check("복사 — 대상 가계부(소이·지정 날짜)에 2건 새 항목 생성(새 UUID · 원본 내용 복사 · source='manual')",
+            len(copied) == 2 and all(bool(UUID_RE.match(t["id"])) and t["amount"] == 12345 and t["merchant"] == "QA복사원본"
+                                     and t["categoryId"] == src.get("categoryId") and t["cardId"] == src.get("cardId")
+                                     and t["tags"] == src["tags"] and t["memo"] == "원본메모" and t["source"] == "manual"
+                                     and t["bookId"] == BOOK_SOI and t["date"] == D2 for t in copied),
+            str(copied)[:320])
+    r.check("복사 완료 토스트 + 선택 해제",
+            "복사했습니다" in page.inner_text("#toastRoot") and page.locator("#selectBar").count() == 0)
+
+    # --- 4) 이동: 원본 1건 선택 → 대상 가계부(은호) + 지정 날짜(D3) → 원래 가계부에서 제거 · 같은 id 가 대상에 ---
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(140)
+    page.click(f'#dayPanel .tx-item.tx-selectable[data-id="{src["id"]}"]'); page.wait_for_timeout(140)
+    page.click('#selectBar [data-action="select-bulk-move"]'); page.wait_for_timeout(220)
+    mm = page.evaluate("""() => { const m = document.querySelector('#modalRoot .modal'); const f = m ? m.querySelector('form[data-form="select-bulk-move"]') : null; return m && f ? { head: (m.querySelector('.modal-head h2') || {}).textContent || '', overflow: document.documentElement.scrollWidth - innerWidth, radios: f.querySelectorAll('input[name="dateMode"]').length } : null; }""")
+    r.check("이동 모달 — '선택 1건 · 이동' · 대상 가계부/대상 날짜 선택 · 가로 넘침 0",
+            bool(mm) and mm["head"] == "선택 1건 · 이동" and mm["radios"] == 2 and mm["overflow"] <= 0, str(mm))
+    page.select_option('form[data-form="select-bulk-move"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.check('form[data-form="select-bulk-move"] input[name="dateMode"][value="set"]'); page.wait_for_timeout(120)
+    page.fill('form[data-form="select-bulk-move"] input[name="dateInput"]', D3)
+    page.click('form[data-form="select-bulk-move"] button[type="submit"]'); page.wait_for_timeout(320)
+    moved = next((t for t in demo_txns(D3, BOOK_EUNHO) if t["id"] == src["id"]), None)
+    left_d1 = demo_txns(D1, BOOK_SOEUN)
+    r.check("이동 — 원래 가계부·날짜(소은가게부·12월 1일)에서 제거(1건만 남음) · 대상 가계부에 생기지 않음",
+            len(left_d1) == 1 and left_d1[0]["id"] == dup_new.get("id") and not any(t["id"] == src["id"] for t in demo_txns(D1, BOOK_EUNHO)),
+            str([t["id"] for t in left_d1]))
+    r.check("이동 — 같은 id 거래가 대상 가계부(은호)·지정 날짜(D3)로 이동(내용·분류·태그·카드 유지)",
+            bool(moved) and moved["bookId"] == BOOK_EUNHO and moved["date"] == D3 and moved["amount"] == 12345
+            and moved["merchant"] == "QA복사원본" and moved["categoryId"] == src.get("categoryId")
+            and moved["cardId"] == src.get("cardId") and moved["tags"] == src["tags"] and moved["memo"] == "원본메모",
+            str(moved)[:260])
+    ui_after_move = page.evaluate("""(id) => ({ selBar: document.querySelectorAll('#selectBar').length, rows: document.querySelectorAll('#dayPanel .tx-item').length, movedInPanel: document.querySelectorAll('#dayPanel .tx-item[data-id="' + id + '"]').length, toast: (document.querySelector('#toastRoot') || {}).innerText || '', overflow: document.documentElement.scrollWidth - innerWidth })""", src["id"])
+    r.check("이동 후 즉시 화면 갱신 — 현재 목록에서 빠진 거래 0건 · 2→1건 · 선택 해제 · 안내 토스트('이동했습니다')",
+            ui_after_move["rows"] == 1 and ui_after_move["movedInPanel"] == 0 and ui_after_move["selBar"] == 0
+            and "이동했습니다" in ui_after_move["toast"] and ui_after_move["overflow"] <= 0, str(ui_after_move)[:240])
+
+    # --- 5) 복사 '원래 날짜 유지'(기본) — 남은 1건을 고정지출 가계부로 날짜 그대로 복사 ---
+    fixed_before_ids = [t["id"] for t in demo_txns(D1, BOOK_FIXED)]
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(140)
+    page.locator('#dayPanel .tx-item.tx-selectable').first.click(); page.wait_for_timeout(140)
+    page.click('#selectBar [data-action="select-bulk-copy"]'); page.wait_for_timeout(200)
+    page.select_option('form[data-form="select-bulk-copy"] select[name="bookId"]', value=BOOK_FIXED)
+    page.click('form[data-form="select-bulk-copy"] button[type="submit"]'); page.wait_for_timeout(320)
+    fixed_after = demo_txns(D1, BOOK_FIXED)
+    copied_keep = [t for t in fixed_after if t["id"] not in fixed_before_ids]
+    r.check("복사(원래 날짜 유지) — 다른 가계부(고정지출)·원래 날짜(D1)에 새 항목 생성 · 원본(소은가게부) 유지",
+            len(copied_keep) == 1 and copied_keep[0]["date"] == D1 and copied_keep[0]["bookId"] == BOOK_FIXED
+            and copied_keep[0]["merchant"] == "QA복사원본" and bool(UUID_RE.match(copied_keep[0]["id"]))
+            and len(demo_txns(D1, BOOK_SOEUN)) == 1, str(copied_keep)[:220])
+
+    # --- 6) 일일 탭의 동일 선택 바에도 신규 3버튼 + 동일 그리드 적용 ---
+    go_view(page, "daily", width)
+    page.click('#viewRoot [data-action="select-mode"][data-scope="daily"]'); page.wait_for_timeout(180)
+    md = bulkops_bar_metrics(page)
+    r.check("일일 탭 선택 바 — 복사·복제·이동 포함 6버튼 · 3열×2행 그리드 · 겹침/넘침 0",
+            bulkops_bar_layout_ok(md), str(md)[:420] if md else "none")
+    r.check(f"{width}px 일일 탭 선택 모드 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    page.click("#selectBar [data-action='select-mode-off']"); page.wait_for_timeout(120)
+    r.check("선택 취소 — 선택 바 닫힘", page.locator("#selectBar").count() == 0)
+    r.check("콘솔/JS 오류 0", len([e for e in r.errors if "favicon" not in e]) == 0, str(r.errors[:3]))
+    ctx.close()
+    return r
+
+
+def run_bulkops_supabase_mock(browser):
+    """선택 바 복사·복제·이동 — Supabase mock(INSERT/UPDATE POST upsert) · 운영 DB 쓰기 0회."""
+    r = Runner("bulkops-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "bulkops-mock")
+    seen_urls = []
+    page.on("request", lambda req: seen_urls.append(req.url))
+    page.goto(URL, wait_until="load")
+    page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+
+    today = today_iso()
+    ym = today[:7]
+    D2, D3 = ym + "-15", ym + "-16"
+    select_book(page, BOOK_SOI)
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+    page.click(f'.cal-cell[data-date="{today}"]'); page.wait_for_timeout(180)
+
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(160)
+    sel_el = page.locator("#dayPanel .tx-item.tx-selectable").first
+    sel_id = sel_el.get_attribute("data-id")
+    sel_el.click(); page.wait_for_timeout(140)
+    rows_before = {t["id"]: dict(t) for t in mock.rows["ledger_transactions"]}
+    src_row = rows_before.get(sel_id, {})
+
+    def wait_mock(pred, timeout=6.0):
+        # Playwright sync API 는 page.wait_for_timeout 으로 이벤트 루프를 돌려야 route 핸들러(mock)가 실행된다
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if pred():
+                return True
+            page.wait_for_timeout(150)
+        return bool(pred())
+
+    # --- 1) 복제 → mock ledger_transactions 에 새 UUID 행 INSERT(POST upsert) ---
+    page.click('#selectBar [data-action="select-bulk-dup"]')
+    wait_mock(lambda: len(mock.rows["ledger_transactions"]) == len(rows_before) + 1)
+    new_rows = [t for t in mock.rows["ledger_transactions"] if t["id"] not in rows_before]
+    dup_row = new_rows[0] if len(new_rows) == 1 else {}
+    r.check("mock 복제 — ledger_transactions 에 새 UUID 행 INSERT · 같은 book_id/txn_date · 원본 행 유지",
+            len(new_rows) == 1 and bool(UUID_RE.match(dup_row.get("id", ""))) and dup_row.get("id") != sel_id
+            and dup_row.get("book_id") == BOOK_SOI and dup_row.get("txn_date") == today and sel_id in rows_before
+            and any(t["id"] == sel_id for t in mock.rows["ledger_transactions"]), str(dup_row)[:240])
+    r.check("mock 복제 — 금액·분류·태그·가맹점·메모·카드 복사 · source='manual' · ingest_hash 등 비움",
+            bool(dup_row) and dup_row.get("amount") == src_row.get("amount") and dup_row.get("merchant") == src_row.get("merchant")
+            and dup_row.get("category_id") == src_row.get("category_id") and dup_row.get("card_id") == src_row.get("card_id")
+            and (dup_row.get("tags") or []) == (src_row.get("tags") or []) and (dup_row.get("memo") or "") == (src_row.get("memo") or "")
+            and dup_row.get("source") == "manual" and dup_row.get("ingest_hash") is None
+            and dup_row.get("raw_sms") is None and dup_row.get("import_batch_id") is None and dup_row.get("recurring_rule_id") is None,
+            str({k: dup_row.get(k) for k in ("amount", "merchant", "category_id", "card_id", "tags", "memo", "source", "ingest_hash", "import_batch_id")}))
+    dup_posts = [q for q in mock.rest("ledger_transactions", "POST") if isinstance(q["body"], list) and any(x.get("id") == dup_row.get("id") for x in q["body"])]
+    r.check("mock 복제 — 브라우저 mock POST(upsert) 로만 전송 · 새 행 id 포함", len(dup_posts) >= 1, f"posts={len(mock.rest('ledger_transactions', 'POST'))}")
+    r.check("mock 복제 후 UI — 선택 해제 + 같은 날짜 목록 1건 증가", page.locator("#selectBar").count() == 0 and page.locator("#dayPanel .tx-item").count() >= 3)
+
+    # --- 2) 복사: 원본 1건 선택 → 은호·D2 → 새 UUID 행 INSERT, 원본 유지 ---
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(150)
+    page.click(f'#dayPanel .tx-item.tx-selectable[data-id="{sel_id}"]'); page.wait_for_timeout(140)
+    page.click('#selectBar [data-action="select-bulk-copy"]'); page.wait_for_timeout(200)
+    page.select_option('form[data-form="select-bulk-copy"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.check('form[data-form="select-bulk-copy"] input[name="dateMode"][value="set"]'); page.wait_for_timeout(100)
+    page.fill('form[data-form="select-bulk-copy"] input[name="dateInput"]', D2)
+    ids_before_copy = {t["id"] for t in mock.rows["ledger_transactions"]}
+    posts_before_copy = len(mock.rest("ledger_transactions", "POST"))
+    page.click('form[data-form="select-bulk-copy"] button[type="submit"]')
+    wait_mock(lambda: len(mock.rows["ledger_transactions"]) == len(ids_before_copy) + 1)
+    new_rows2 = [t for t in mock.rows["ledger_transactions"] if t["id"] not in ids_before_copy]
+    copy_row = new_rows2[0] if len(new_rows2) == 1 else {}
+    copy_posts = [q for q in mock.rest("ledger_transactions", "POST")[posts_before_copy:] if isinstance(q["body"], list) and any(x.get("id") == copy_row.get("id") for x in q["body"])]
+    r.check("mock 복사 — 대상 가계부(은호)·지정 날짜(D2)에 새 UUID 행 INSERT(내용 복사 · source='manual') · 원본 행 유지",
+            len(new_rows2) == 1 and bool(UUID_RE.match(copy_row.get("id", ""))) and copy_row.get("book_id") == BOOK_EUNHO
+            and copy_row.get("txn_date") == D2 and copy_row.get("amount") == src_row.get("amount") and copy_row.get("merchant") == src_row.get("merchant")
+            and copy_row.get("source") == "manual" and any(t["id"] == sel_id and t["book_id"] == BOOK_SOI for t in mock.rows["ledger_transactions"]),
+            str(copy_row)[:240])
+    r.check("mock 복사 — mock POST(upsert) 1회 추가 · 복사 완료 토스트", len(copy_posts) >= 1 and "복사했습니다" in page.inner_text("#toastRoot"), f"posts={len(copy_posts)}")
+
+    # --- 3) 이동: 원본 1건 선택 → 고정지출·D3 → 같은 id 행 UPDATE(POST upsert) · DELETE 0 ---
+    page.click('#dayPanel [data-action="select-mode"]'); page.wait_for_timeout(150)
+    page.click(f'#dayPanel .tx-item.tx-selectable[data-id="{sel_id}"]'); page.wait_for_timeout(140)
+    page.click('#selectBar [data-action="select-bulk-move"]'); page.wait_for_timeout(200)
+    page.select_option('form[data-form="select-bulk-move"] select[name="bookId"]', value=BOOK_FIXED)
+    page.check('form[data-form="select-bulk-move"] input[name="dateMode"][value="set"]'); page.wait_for_timeout(100)
+    page.fill('form[data-form="select-bulk-move"] input[name="dateInput"]', D3)
+    del_before_move = len(mock.rest("ledger_transactions", "DELETE"))
+    posts_before_move = len(mock.rest("ledger_transactions", "POST"))
+    page.click('form[data-form="select-bulk-move"] button[type="submit"]')
+    wait_mock(lambda: any(t["id"] == sel_id and t.get("book_id") == BOOK_FIXED and t.get("txn_date") == D3 for t in mock.rows["ledger_transactions"]))
+    moved_row = next((t for t in mock.rows["ledger_transactions"] if t["id"] == sel_id), {})
+    move_posts = [q for q in mock.rest("ledger_transactions", "POST")[posts_before_move:] if isinstance(q["body"], list) and any(x.get("id") == sel_id for x in q["body"])]
+    r.check("mock 이동 — 같은 id 행이 고정지출·D3로 UPDATE(POST upsert) · 금액·가맹점 등 유지",
+            moved_row.get("book_id") == BOOK_FIXED and moved_row.get("txn_date") == D3 and moved_row.get("amount") == src_row.get("amount")
+            and moved_row.get("merchant") == src_row.get("merchant") and len(move_posts) >= 1, str(moved_row)[:240])
+    r.check("mock 이동 — DELETE 없음(업데이트만) · ledger_transactions 행 수는 복제·복사분만 증가",
+            len(mock.rest("ledger_transactions", "DELETE")) == del_before_move
+            and len(mock.rows["ledger_transactions"]) == len(rows_before) + 2,
+            f"dels={len(mock.rest('ledger_transactions', 'DELETE')) - del_before_move} rows={len(mock.rows['ledger_transactions'])}")
+    ui_mv = page.evaluate("""(id) => ({ rows: document.querySelectorAll('#dayPanel .tx-item').length, inPanel: document.querySelectorAll('#dayPanel .tx-item[data-id="' + id + '"]').length, selBar: document.querySelectorAll('#selectBar').length, toast: (document.querySelector('#toastRoot') || {}).innerText || '' })""", sel_id)
+    r.check("mock 이동 후 UI — 현재 가계부(소이) 목록에서 빠짐 · 선택 해제 · 완료 토스트",
+            ui_mv["inPanel"] == 0 and ui_mv["selBar"] == 0 and "이동했습니다" in ui_mv["toast"], str(ui_mv)[:200])
+
+    # --- 4) 새로고침 후 mock DB 기준 복원 확인 (INSERT/UPDATE 가 DB(행)에 저장됨) ---
+    page.reload(wait_until="load")
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(700)
+    select_book(page, BOOK_FIXED)
+    page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+    page.click(f'.cal-cell[data-date="{D3}"]'); page.wait_for_timeout(200)
+    r.check("새로고침 후 mock DB — 이동된 거래(고정지출·D3)가 달력 날짜 패널에 표시",
+            page.locator(f'#dayPanel .tx-item[data-id="{sel_id}"]').count() == 1)
+    select_book(page, BOOK_EUNHO)
+    page.click(f'.cal-cell[data-date="{D2}"]'); page.wait_for_timeout(200)
+    r.check("새로고침 후 mock DB — 복사된 거래(은호·D2)가 달력 날짜 패널에 표시",
+            bool(copy_row) and page.locator(f'#dayPanel .tx-item[data-id="{copy_row.get("id")}"]').count() == 1)
+
+    # --- 5) 운영 DB 쓰기 0회 — 모든 Supabase 요청은 브라우저 mock 이 응답 ---
+    mock_urls = {q["url"] for q in mock.requests}
+    target_origin = "{0.scheme}://{0.netloc}".format(urlparse(URL)) if URL.startswith("http") else ""
+    external = [u for u in seen_urls if u.startswith("http") and not u.startswith(SUPA_URL) and not (target_origin and u.startswith(target_origin))]
+    writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("운영 DB 쓰기 0회 — 모든 Supabase 요청은 브라우저 mock 이 응답(외부 요청 0)",
+            len(mock.requests) > 0 and not external and all(u in mock_urls for u in seen_urls if u.startswith(SUPA_URL)), f"external={external[:3]}")
+    tx_writes = [q for q in writes if q["path"].endswith("/ledger_transactions")]
+    r.check("복제·복사·이동의 ledger_transactions 쓰기는 모두 POST upsert(INSERT/UPDATE) 뿐 · DELETE 0",
+            len(tx_writes) >= 3 and all(q["method"] == "POST" for q in tx_writes), str([(q["method"], q["path"]) for q in tx_writes[:6]]))
+    r.check("mock 콘솔/JS 오류 0(네트워크 로그 제외)", len(r.errors) == 0, str(r.errors[:3]))
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -8718,6 +9056,10 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_notif_demo(browser, name, w, h))
             runners.append(run_notif_supabase_mock(browser))
+        if want("bulkops"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_bulkops_demo(browser, name, w, h))
+            runners.append(run_bulkops_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

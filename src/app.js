@@ -2769,17 +2769,97 @@
   // ===========================================================================
   function resetSelection() { ui.select = { on: false, scope: 'day', ids: [] }; }
   function selectionOn(scope) { return !!(ui.select && ui.select.on && ui.select.scope === scope); }
+  function bulkSelectedTxns() {
+    var ids = (ui.select && ui.select.ids) ? ui.select.ids.slice() : [];
+    var map = {};
+    ids.forEach(function (id) { map[id] = true; });
+    return store.transactions.filter(function (t) { return map[t.id]; });
+  }
+  function bulkTargetDateDefault(list) {
+    var seen = {};
+    list.forEach(function (t) { if (t.date) seen[t.date] = true; });
+    var keys = Object.keys(seen);
+    if (keys.length === 1) return keys[0];
+    if (ui.selectedDate && seen[ui.selectedDate]) return ui.selectedDate;
+    return todayYMD();
+  }
+  // 선택 내역 복사·복제 전용 새 거래 객체 — 금액·분류·태그·가맹점·메모·결제수단은 복사하고
+  // 중복 방지 키(ingestHash·rawSms·importBatchId·recurringRuleId)는 비워 충돌을 막는다(source='manual').
+  function copyTxnObject(src, opts) {
+    opts = opts || {};
+    var t = {
+      id: uid(),
+      bookId: opts.bookId || src.bookId,
+      date: opts.date || src.date,
+      time: src.time || null,
+      kind: src.kind,
+      amount: Number(src.amount) || 0,
+      categoryId: src.categoryId || null,
+      assetId: src.assetId || null,
+      toAssetId: src.toAssetId || null,
+      cardId: src.cardId || null,
+      merchant: src.merchant || '',
+      memo: src.memo || '',
+      tags: (src.tags || []).slice(),
+      instant: !!src.instant,
+      settlementStatus: 'none',
+      settledDate: null,
+      recurringRuleId: null,
+      source: 'manual',
+      ingestHash: null,
+      rawSms: null,
+      importBatchId: null,
+      createdAt: new Date().toISOString(),
+      createdBy: notifLocalActor()
+    };
+    // 새 항목이므로 정산 상태는 미정산으로 시작한다(즉시결제·정산 체크 거래 모두)
+    if (t.instant || (src.settlementStatus && src.settlementStatus !== 'none')) t.settlementStatus = 'unsettled';
+    if (src.installmentLabel) t.installmentLabel = src.installmentLabel;
+    if (src.subCurrency) t.subCurrency = src.subCurrency;
+    if (src.subRate != null) t.subRate = src.subRate;
+    if (src.subAmount != null) t.subAmount = src.subAmount;
+    if (src.cardText) t.cardText = src.cardText;
+    return t;
+  }
+  function bulkCopyMoveModalHtml(mode) {
+    var isMove = mode === 'move';
+    var n = ui.select.ids.length;
+    var list = bulkSelectedTxns();
+    var defBook = (list.length && list[0].bookId) || ui.bookId;
+    var defDate = bulkTargetDateDefault(list);
+    var note = isMove
+      ? '선택한 ' + n + '건을 대상 가계부·날짜로 이동합니다. 가계부가 바뀌면 지금 보는 목록에서 빠집니다.'
+      : '선택한 ' + n + '건을 새 항목으로 복사합니다. 원본은 그대로 남습니다.';
+    return '<div class="modal-backdrop" data-action="modal-close"><div class="modal sheet" role="dialog" aria-modal="true">' + modalHead('선택 ' + n + '건 · ' + (isMove ? '이동' : '복사')) +
+      '<form data-form="' + (isMove ? 'select-bulk-move' : 'select-bulk-copy') + '" class="stack" novalidate>' +
+        '<div class="field"><label>대상 가계부</label><select class="select" name="bookId">' + bookOptionsHtml(defBook) + '</select></div>' +
+        '<div class="field"><span class="lbl">대상 날짜</span>' +
+          '<div class="bulk-date-opts">' +
+            '<label class="bulk-date-opt"><input type="radio" name="dateMode" value="keep" checked><span>원래 날짜 유지</span></label>' +
+            '<label class="bulk-date-opt"><input type="radio" name="dateMode" value="set"><span>지정 날짜로 변경</span></label>' +
+          '</div>' +
+          '<input type="date" class="input" name="dateInput" value="' + esc(defDate) + '" disabled aria-label="지정 날짜">' +
+        '</div>' +
+        '<p class="note">' + note + '</p>' +
+        '<div class="form-error alert err hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">' + (isMove ? '이동' : '복사') + '</button></div>' +
+      '</form></div></div>';
+  }
   function selectBarHtml(scope) {
     if (!selectionOn(scope)) return '';
     var n = ui.select.ids.length;
+    var dis = n ? '' : ' disabled';
     return '<div class="select-bar" id="selectBar">' +
-      '<div class="row"><span class="sb-count">' + n + '건 선택</span>' +
+      '<div class="row sb-head"><span class="sb-count">' + n + '건 선택</span>' +
         '<button type="button" class="btn xs" data-action="select-all" data-scope="' + esc(scope) + '">전체 선택</button>' +
         '<button type="button" class="btn xs" data-action="select-mode-off">선택 취소</button></div>' +
-      '<div class="row">' +
-        '<button type="button" class="btn xs" data-action="select-bulk-cat"' + (n ? '' : ' disabled') + '>분류 일괄 변경</button>' +
-        '<button type="button" class="btn xs" data-action="select-bulk-tag"' + (n ? '' : ' disabled') + '>태그 일괄 변경</button>' +
-        '<button type="button" class="btn xs danger" data-action="select-bulk-delete"' + (n ? '' : ' disabled') + '>선택 삭제</button>' +
+      '<div class="sb-grid">' +
+        '<button type="button" class="btn xs" data-action="select-bulk-copy"' + dis + '>복사</button>' +
+        '<button type="button" class="btn xs" data-action="select-bulk-dup"' + dis + '>복제</button>' +
+        '<button type="button" class="btn xs" data-action="select-bulk-move"' + dis + '>이동</button>' +
+        '<button type="button" class="btn xs" data-action="select-bulk-cat"' + dis + '>분류 일괄 변경</button>' +
+        '<button type="button" class="btn xs" data-action="select-bulk-tag"' + dis + '>태그 일괄 변경</button>' +
+        '<button type="button" class="btn xs danger" data-action="select-bulk-delete"' + dis + '>선택 삭제</button>' +
       '</div>' +
     '</div>';
   }
@@ -9138,6 +9218,27 @@
         );
         break;
       }
+      case 'select-bulk-dup': {
+        var dupSrc = bulkSelectedTxns();
+        if (!dupSrc.length) { toast('복제할 내역을 먼저 선택해 주세요', 'err'); break; }
+        var ctMapDup = cardTextMap();
+        dupSrc.forEach(function (t) {
+          var cp = copyTxnObject(t, { bookId: t.bookId, date: t.date });
+          if (cp.cardText) ctMapDup[cp.id] = cp.cardText;
+          store.transactions.push(cp);
+        });
+        saveSettingsExtra();
+        persist(); resetSelection(); renderApp();
+        toast(dupSrc.length + '건을 같은 가계부·날짜에 복제했습니다', 'ok');
+        break;
+      }
+      case 'select-bulk-copy':
+      case 'select-bulk-move': {
+        var isMoveAct = action === 'select-bulk-move';
+        if (!ui.select.ids.length) { toast(isMoveAct ? '이동할 내역을 먼저 선택해 주세요' : '복사할 내역을 먼저 선택해 주세요', 'err'); break; }
+        openModal(bulkCopyMoveModalHtml(isMoveAct ? 'move' : 'copy'));
+        break;
+      }
       case 'select-bulk-delete': {
         var nDel = ui.select.ids.length;
         if (!nDel) { toast('삭제할 내역을 먼저 선택해 주세요', 'err'); break; }
@@ -9843,6 +9944,50 @@
       toast(nT + '건의 태그를 일괄 변경했습니다', 'ok');
       return;
     }
+    if (kind === 'select-bulk-copy' || kind === 'select-bulk-move') {
+      var isMoveF = kind === 'select-bulk-move';
+      var listF = bulkSelectedTxns();
+      if (!listF.length) { showFormError(form, (isMoveF ? '이동할' : '복사할') + ' 내역이 없습니다. 다시 선택해 주세요.'); return; }
+      var bmF = new FormData(form);
+      var bmBook = String(bmF.get('bookId') || '');
+      if (!bmBook || !store.books.some(function (b) { return b.id === bmBook; })) { showFormError(form, '대상 가계부를 선택해 주세요.'); return; }
+      var bmMode = String(bmF.get('dateMode') || 'keep') === 'set' ? 'set' : 'keep';
+      var bmDate = String(bmF.get('dateInput') || '').trim();
+      if (bmMode === 'set' && !/^\d{4}-\d{2}-\d{2}$/.test(bmDate)) { showFormError(form, '대상 날짜를 선택해 주세요.'); return; }
+      var bmN = listF.length;
+      if (isMoveF) {
+        var bookMoved = false, dateMoved = false;
+        listF.forEach(function (t) {
+          if (t.bookId !== bmBook) bookMoved = true;
+          var nd = bmMode === 'set' ? bmDate : t.date;
+          if (nd !== t.date) dateMoved = true;
+          t.bookId = bmBook;
+          t.date = nd;
+        });
+        persist(); resetSelection(); closeModal(); renderApp();
+        var destM = '';
+        if (bookMoved) destM = bookName(bmBook) + (dateMoved ? ' ' + bmDate : '');
+        else if (dateMoved) destM = bmDate;
+        var msgM;
+        if (!destM) msgM = bmN + '건을 그대로 두었습니다';
+        else {
+          msgM = bmN + '건을 ' + destM + '로 이동했습니다';
+          if (bookMoved) msgM += ' · 현재 가계부 목록에서 빠졌습니다';
+        }
+        toast(msgM, 'ok');
+      } else {
+        var ctMapCp = cardTextMap();
+        listF.forEach(function (t) {
+          var cp2 = copyTxnObject(t, { bookId: bmBook, date: bmMode === 'set' ? bmDate : t.date });
+          if (cp2.cardText) ctMapCp[cp2.id] = cp2.cardText;
+          store.transactions.push(cp2);
+        });
+        saveSettingsExtra();
+        persist(); resetSelection(); closeModal(); renderApp();
+        toast(bmN + '건을 ' + bookName(bmBook) + (bmMode === 'set' ? ' · ' + bmDate : '') + '에 복사했습니다', 'ok');
+      }
+      return;
+    }
   }
 
   // ---- 전역 이벤트 위임 -----------------------------------------------------
@@ -9880,6 +10025,12 @@
       var el = ev.target;
       if (el.dataset && el.dataset.filter === 'daily-date') {
         if (el.value) { ui.dailyDate = el.value; renderApp(); }
+        return;
+      }
+      if (el.name === 'dateMode' && el.closest && el.closest('form[data-form="select-bulk-copy"], form[data-form="select-bulk-move"]')) {
+        var bmf = el.closest('form');
+        var bmd = bmf ? bmf.querySelector('input[name="dateInput"]') : null;
+        if (bmd) bmd.disabled = el.value !== 'set';
         return;
       }
       if (el.dataset && el.dataset.filter === 'json-restore') {

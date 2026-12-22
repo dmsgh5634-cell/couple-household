@@ -670,6 +670,13 @@ ul{margin:0;padding:0}
 .select-bar{display:flex;flex-direction:column;gap:6px;padding:8px 8px 9px;margin:0 0 6px;border:1px solid var(--accent);border-radius:12px;background:var(--accent-soft);min-width:0}
 .select-bar .row{flex-wrap:wrap;row-gap:5px}
 .select-bar .sb-count{font-size:12px;font-weight:800;color:var(--accent-ink);margin-right:auto}
+.select-bar .sb-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;min-width:0}
+.select-bar .sb-grid .btn{min-width:0;padding:5px 4px;font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bulk-date-opts{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.bulk-date-opt{flex:1 1 140px;display:flex;align-items:center;gap:6px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:10px;background:#fff;font-size:12.5px;font-weight:700;color:var(--ink-2);cursor:pointer;min-width:0}
+.bulk-date-opt input{margin:0;flex:none;accent-color:var(--accent)}
+.bulk-date-opt:has(input:checked){border-color:var(--accent);background:var(--accent-soft);color:var(--accent-ink)}
+.input:disabled{background:var(--surface-3);color:var(--muted);opacity:.7}
 .tx-item.tx-selectable{grid-template-columns:24px 34px minmax(0,1fr) auto;cursor:pointer}
 .tx-item.tx-selectable .tx-checkbox{width:22px;height:22px;border-radius:7px;border:1.5px solid var(--line-strong);background:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;color:transparent;flex:none}
 .tx-item.tx-selectable.sel{background:var(--accent-soft);border-radius:10px}
