@@ -1836,6 +1836,15 @@ def run_demo_viewport(browser, name, width, height):
     r.check("문자 테스터 — '엘지헬로비전(7*1*)' → 은호롯데 매칭·날짜 12-21",
             "은호롯데" in hv_card and "12-21" in hv_date, hv_card + " / " + hv_date)
     page.fill('#smsTestOwner', '')
+    # 영문 'LG' 표기 제외(2026-12-22 요청): 한글 '엘지헬로비전'만 롯데 제휴카드로 인식
+    page.fill('#smsTestInput', '[Web발신]\n스타벅스 강남점\n6,300원(1건) 승인\n이*호 LG헬로비전(7*1*)\n12/20 09:15')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(160)
+    hv_lg_txt = page.inner_text('#smsTestResult')
+    r.check("문자 테스터 — 영문 'LG헬로비전(7*1*)'는 롯데 제휴카드로 매칭되지 않음(카드사 인식 실패·unknown_issuer)",
+            "인식 성공" not in hv_lg_txt and "카드사/은행을 인식하지 못함" in hv_lg_txt and "unknown_issuer" in hv_lg_txt and "롯데" not in hv_lg_txt,
+            hv_lg_txt.replace("\n", " ")[:220])
+    page.fill('#smsTestOwner', '')
 
     # ===== 후속 보강 9: 키워드 → 가계부 자동 이동 규칙 UI (등록·수정·삭제·우선순위 ↑↓) + 문자 테스터 미리보기 =====
     open_settings_tab(page, "sms"); page.wait_for_timeout(160)

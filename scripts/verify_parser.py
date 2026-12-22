@@ -129,6 +129,7 @@ def main() -> int:
         ("parser.ts: toTransactionRow category_id 적용", "opts.categoryId ?? result.category_id" in parser_src and "category_id: categoryId" in parser_src),
         ("parser.ts: toTransactionRow route 우선 적용", "opts.routeBookId ?? result.route_book_id" in parser_src and "routeBookId ?? opts.bookId" in parser_src),
         ("parser.ts: 롯데 제휴카드 '엘지헬로비전' → 롯데·은호롯데 인식", all(k in parser_src for k in ("HELLO_VISION_CARD_LINE_RE", "detectHelloVisionBrand", "HELLO_VISION_SUB_CARD"))),
+        ("parser.ts: '엘지헬로비전' 한글 표기만 인식(영문 LG 제외)", "const HELLO_VISION_TOKEN_RE = /엘지\\s*헬로\\s*비전/;" in parser_src and "const HELLO_VISION_CARD_LINE_RE = /엘지\\s*헬로\\s*비전" in parser_src and "엘지|LG" not in parser_src),
     ]
     for name, ok in owner_checks:
         print(f"[{'OK' if ok else 'FAIL'}] {name}")

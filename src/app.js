@@ -6716,7 +6716,7 @@
       s = s.replace(/\(주\)|\(유\)|㈜/g, ' ');
       s = s.replace(/\(\s*승인\s*\)|\(\s*취소\s*\)/g, ' ');
       s = s.replace(/\(\s*\d+\s*건\s*\)/g, ' '); // '46,510원(1건) 승인' 건수 표기
-      s = s.replace(/(?:엘지|LG)\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/gi, ' '); // 롯데 제휴 카드 라인 '엘지헬로비전(7*1*)' — 가맹점이 'LG헬로비전'인 일반 결제는 남긴다
+      s = s.replace(/엘지\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/g, ' '); // 롯데 제휴 카드 라인 '엘지헬로비전(7*1*)' — 한글 표기만 인식(영문 'LG헬로비전' 제외)
       s = s.replace(/\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/g, ' '); // '(7*1*)' '(1234)' 괄호 마스킹 카드번호
       s = s.replace(/(?:^|\s)\d{2,4}\s*\*+\s*\d{0,4}(?=\s|$)/g, ' ');
       s = s.replace(/\*+\s*\d{2,4}(?=\s|$)/g, ' ');
@@ -6933,8 +6933,9 @@
     function issuerHeaderRe(x) { return x[0] === '네이버페이' ? NAVER_PAY_HEADER_RE : x[1]; }
     // parser.ts 와 동일: 롯데카드 제휴 카드 '엘지헬로비전' — '롯데' 없이 제휴 카드명 + 괄호 마스킹 번호만 오는 형식
     //   이*호 엘지헬로비전(7*1*)
-    var HELLO_VISION_TOKEN_RE = /(?:엘지|LG)\s*헬로\s*비전/i;
-    var HELLO_VISION_CARD_LINE_RE = /(?:엘지|LG)\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/i;
+    //   한글 '엘지헬로비전'(공백 허용)만 인식한다 — 영문 'LG헬로비전'은 제외(이은호 님 2026-12-22 요청).
+    var HELLO_VISION_TOKEN_RE = /엘지\s*헬로\s*비전/;
+    var HELLO_VISION_CARD_LINE_RE = /엘지\s*헬로\s*비전\s*(?:카드)?\s*\(\s*(?=[\d*]*\d)[\d*]{3,}\s*\)/;
     var HELLO_VISION_APPROVAL_RE = /승인\s*취소|승인취소|결제\s*취소|결제취소|승인|결제|취소/;
     var HELLO_VISION_SUB_CARD = '엘지헬로비전';
     function detectHelloVisionBrand(text) {

@@ -453,12 +453,12 @@ export function runTests(): TestResult[] {
       );
     }
 
-    // 3) 다른 가맹점·LG 표기·시간 포함 변형
+    // 3) 다른 가맹점·시간 포함 변형 · 한글 표기 공백 변형
     {
-      const t = "[Web발신]\n스타벅스 강남점\n6,300원(1건) 승인\n이*호 LG헬로비전(7*1*)\n12/20 09:15";
+      const t = "[Web발신]\n스타벅스 강남점\n6,300원(1건) 승인\n이*호 엘지헬로비전(7*1*)\n12/20 09:15";
       const r = processSms({ text: t, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
       check(
-        "lotte-hellovision: 다른 가맹점 + 'LG헬로비전(7*1*)' + 시간 — 가맹점 스타벅스 강남점·롯데·은호롯데",
+        "lotte-hellovision: 다른 가맹점 + '엘지헬로비전(7*1*)' + 시간 — 가맹점 스타벅스 강남점·롯데·은호롯데",
         r.status === "ok" && r.parsed?.issuer === "롯데" && r.parsed?.merchant === "스타벅스 강남점" &&
           r.parsed?.date === "2026-12-20" && r.parsed?.time === "09:15" && r.parsed?.amount === 6300 && r.card?.id === "c-lotte",
         { issuer: r.parsed?.issuer, merchant: r.parsed?.merchant, date: r.parsed?.date, time: r.parsed?.time, amount: r.parsed?.amount, card: r.card?.name },
@@ -469,6 +469,35 @@ export function runTests(): TestResult[] {
         "lotte-hellovision: 공백 변형 '엘지 헬로비전 (7*1*)' — 롯데·가맹점 이마트",
         rSpace.status === "ok" && rSpace.parsed?.issuer === "롯데" && rSpace.parsed?.merchant === "이마트" && rSpace.card?.id === "c-lotte",
         { issuer: rSpace.parsed?.issuer, merchant: rSpace.parsed?.merchant, card: rSpace.card?.name },
+      );
+    }
+
+    // 3-2) 영문 'LG' 표기 제외(2026-12-22 요청): 한글 '엘지헬로비전'만 롯데 제휴카드로 인식
+    {
+      const tLg = "[Web발신]\n스타벅스 강남점\n6,300원(1건) 승인\n이*호 LG헬로비전(7*1*)\n12/20 09:15";
+      const rLg = processSms({ text: tLg, receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 영문 제외: 'LG헬로비전(7*1*)' 승인 문자 — 롯데 제휴카드로 매칭되지 않음(unknown_issuer)",
+        rLg.status === "parse_failed" && rLg.reason === "unknown_issuer" && rLg.parsed?.issuer !== "롯데",
+        { status: rLg.status, reason: rLg.reason, issuer: rLg.parsed?.issuer },
+      );
+      const rLgLower = processSms({ text: tLg.replace("LG헬로비전", "lg헬로비전"), receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 영문 제외: 소문자 'lg헬로비전(7*1*)' — 롯데로 보지 않음(unknown_issuer)",
+        rLgLower.status === "parse_failed" && rLgLower.reason === "unknown_issuer",
+        { status: rLgLower.status, reason: rLgLower.reason },
+      );
+      const rLgSpace = processSms({ text: tLg.replace("LG헬로비전", "LG 헬로비전"), receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 영문 제외: 'LG 헬로비전(7*1*)' 공백 변형 — 롯데로 보지 않음(unknown_issuer)",
+        rLgSpace.status === "parse_failed" && rLgSpace.reason === "unknown_issuer",
+        { status: rLgSpace.status, reason: rLgSpace.reason },
+      );
+      const rShinhanHvLine = processSms({ text: "[신한카드] 승인 홍*동 15,000원 일시불 12/19 14:32 이*호 LG헬로비전(7*1*)", receivedAt: RECEIVED }, { rules: RULES, cards: CARDS });
+      check(
+        "lotte-hellovision 영문 제외: 신한카드 문자에 'LG헬로비전(7*1*)' 카드 라인 — 발급사 신한 유지·롯데 아님",
+        rShinhanHvLine.status === "ok" && rShinhanHvLine.parsed?.issuer === "신한" && rShinhanHvLine.parsed?.sub_card === null,
+        { status: rShinhanHvLine.status, issuer: rShinhanHvLine.parsed?.issuer, sub: rShinhanHvLine.parsed?.sub_card },
       );
     }
 
@@ -487,7 +516,7 @@ export function runTests(): TestResult[] {
         rShinhanHv.status === "ok" && rShinhanHv.parsed?.issuer === "신한" && rShinhanHv.parsed?.merchant === "LG헬로비전" && rShinhanHv.parsed?.sub_card === null,
         { issuer: rShinhanHv.parsed?.issuer, merchant: rShinhanHv.parsed?.merchant, sub: rShinhanHv.parsed?.sub_card },
       );
-      const rNoMaskNoApproval = processSms({ text: "LG헬로비전\n33,000원\n이*호", receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
+      const rNoMaskNoApproval = processSms({ text: "엘지헬로비전\n33,000원\n이*호", receivedAt: RECV_1222 }, { rules: RULES, cards: CARDS });
       check(
         "lotte-hellovision 오탐 방지: 마스킹 번호·승인 문맥이 없으면 롯데카드로 보지 않음(unknown_issuer)",
         rNoMaskNoApproval.status === "parse_failed" && rNoMaskNoApproval.reason === "unknown_issuer",
