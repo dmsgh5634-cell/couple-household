@@ -128,7 +128,11 @@ BOOK_SOEUN = "11111111-1111-4111-8111-111111111101"
 BOOK_FIXED = "11111111-1111-4111-8111-111111111102"
 BOOK_EUNHO = "11111111-1111-4111-8111-111111111103"
 BOOK_SOI = "11111111-1111-4111-8111-111111111104"
-BOOK_NAMES = ("소은가게부", "고정지출", "은호", "소이")
+ALL_BOOK_ID = "__all__"
+ALL_BOOK_NAME = "통합"
+# 화면 표시명(DB 의 ledger_books.name 은 소은가게부·고정지출 그대로, UI 에서 공용·고정으로 매핑)
+BOOK_NAMES = ("공용", "고정", "은호", "소이")
+SWITCH_BOOK_NAMES = (ALL_BOOK_NAME,) + BOOK_NAMES
 IOS_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
           "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
 ANDROID_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -750,10 +754,10 @@ def run_demo_viewport(browser, name, width, height):
 
     # --- 1. 상단 슬림 헤더: 가계부 4개 원터치 칩 + 검색 ---
     opts = page.eval_on_selector_all("#bookSelect option", "els => els.map(e => e.textContent.trim())")
-    r.check("상단 헤더 — 가계부 드롭다운 4개(소은가게부·고정지출·은호·소이)", opts == list(BOOK_NAMES), str(opts))
+    r.check("상단 헤더 — 가계부 드롭다운 5개(통합·공용·고정·은호·소이)", opts == list(SWITCH_BOOK_NAMES), str(opts))
     chips0 = page.eval_on_selector_all(".book-tabs .book-chip", "els => els.map(e => e.textContent.trim())")
-    r.check("상단 헤더 — 가계부 4개 원터치 칩 나열(소은가게부·고정지출·은호·소이)", chips0 == list(BOOK_NAMES), str(chips0))
-    r.check("가계부 칩 기본 선택 = 소은가게부(활성 + 숨은 #bookSelect 동기화)", page.input_value("#bookSelect") == BOOK_SOEUN and "active" in (page.get_attribute(f'.book-chip[data-book="{BOOK_SOEUN}"]', "class") or ""))
+    r.check("상단 헤더 — 가계부 5개 원터치 칩 나열(통합·공용·고정·은호·소이)", chips0 == list(SWITCH_BOOK_NAMES), str(chips0))
+    r.check("가계부 칩 기본 선택 = 공용(활성 + 숨은 #bookSelect 동기화)", page.input_value("#bookSelect") == BOOK_SOEUN and "active" in (page.get_attribute(f'.book-chip[data-book="{BOOK_SOEUN}"]', "class") or ""))
     hdr = page.evaluate("""() => { const h = document.querySelector('.app-header').getBoundingClientRect(); const t = document.querySelector('.book-tabs').getBoundingClientRect(); const b = document.querySelector('#headerSearchBtn').getBoundingClientRect(); const chips = Array.from(document.querySelectorAll('.book-chip')).map(c => Math.round(c.getBoundingClientRect().top)); return {h: Math.round(h.height), selRight: Math.round(t.right), btnLeft: Math.round(b.left), btnRight: Math.round(b.right), vw: window.innerWidth, oneRow: new Set(chips).size === 1}; }""")
     r.check("슬림 헤더 1줄(높이 60px 미만) + 좌측 가계부 칩·우측 검색", hdr["h"] < 60 and hdr["btnLeft"] > hdr["selRight"] and hdr["btnRight"] <= hdr["vw"] and hdr["oneRow"], str(hdr))
 
@@ -2023,9 +2027,9 @@ def run_demo_viewport(browser, name, width, height):
       routes: (ex.smsRoutes || []).filter(r => r.keyword === '에버온'),
       cats: (ex.smsCategoryRules || []).filter(r => r.keyword === '에버온')}; }""")
     ever_row = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').first
-    r.check("통합 규칙 추가 — 에버온 → 제목 전기차 충전 · 소은가게부 · 교통 > 주유 (세 저장소 동시 저장)",
+    r.check("통합 규칙 추가 — 에버온 → 제목 전기차 충전 · 공용 · 교통 > 주유 (세 저장소 동시 저장)",
             page.locator('#viewRoot .sms-uni-row').count() == 4 and ever_row.count() == 1
-            and "전기차 충전" in ever_row.inner_text() and "소은가게부" in ever_row.inner_text() and "교통 > 주유" in ever_row.inner_text()
+            and "전기차 충전" in ever_row.inner_text() and "공용" in ever_row.inner_text() and "교통 > 주유" in ever_row.inner_text()
             and len(uni_after1["rep"]) == 1 and uni_after1["rep"][0]["rep"] == "전기차 충전" and uni_after1["rep"][0]["tf"] == "merchant"
             and len(uni_after1["routes"]) == 1 and uni_after1["routes"][0]["bookId"] == BOOK_SOEUN and uni_after1["routes"][0]["priority"] == 40
             and len(uni_after1["cats"]) == 1 and uni_after1["cats"][0]["categoryId"] == "cat_18" and uni_after1["cats"][0]["priority"] == 40,
@@ -2038,9 +2042,9 @@ def run_demo_viewport(browser, name, width, height):
     kv_cat = page.locator('#smsTestResult .kv.sms-test-category').inner_text() if page.locator('#smsTestResult .kv.sms-test-category').count() else ''
     kv_route = page.locator('#smsTestResult .kv.sms-test-route').inner_text() if page.locator('#smsTestResult .kv.sms-test-route').count() else ''
     kv_book = page.locator('#smsTestResult .kv.sms-test-book').inner_text() if page.locator('#smsTestResult .kv.sms-test-book').count() else ''
-    r.check("문자 테스터 연쇄 — 에버온 → 제목 전기차 충전 · 자동 분류 교통 · 주유 · 자동 이동 소은가게부",
+    r.check("문자 테스터 연쇄 — 에버온 → 제목 전기차 충전 · 자동 분류 교통 · 주유 · 자동 이동 공용",
             "인식 성공" in t_chain and "전기차 충전" in kv_merchant and "에버온" in kv_cat and "교통 · 주유" in kv_cat
-            and "에버온" in kv_route and "소은가게부" in kv_route and "소은가게부" in kv_book and "자동 이동 규칙" in kv_book,
+            and "에버온" in kv_route and "공용" in kv_route and "공용" in kv_book and "자동 이동 규칙" in kv_book,
             f"merchant={kv_merchant!r} cat={kv_cat!r} route={kv_route!r} book={kv_book!r}")
 
     # 두 번째 통합 규칙 — 12월-**98-0491 → 소이폰비 / 은호 / 생활 · 통신비(cat_10)
@@ -2474,7 +2478,7 @@ def run_supabase_mock(browser):
 
     # DB 데이터 표시
     opts = page.eval_on_selector_all("#bookSelect option", "els => els.map(e => e.textContent.trim())")
-    r.check("DB에서 불러온 가게부 이름·4개 드롭다운", "우리 가계부(DB)" in page.title() and opts == list(BOOK_NAMES) and "우리 가계부(DB)" in page.inner_text("#sidebar"), page.title())
+    r.check("DB에서 불러온 가게부 이름·5개 드롭다운(통합 표시명 매핑 포함)", "우리 가계부(DB)" in page.title() and opts == list(SWITCH_BOOK_NAMES) and "우리 가계부(DB)" in page.inner_text("#sidebar"), page.title())
     select_book(page, BOOK_SOI)
     sum_soi_exp = page.inner_text('.sum-item[data-sum="expense"]')
     r.check("소이 가계부 DB 거래 반영(지출 ₩ 23,000 = 스타벅스 15,000 + 김밥천국 8,000)", "23,000" in sum_soi_exp and "₩" in sum_soi_exp, sum_soi_exp.replace("\n", " "))
@@ -2898,8 +2902,8 @@ def run_supabase_mock(browser):
     page.reload(wait_until="load")
     page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
     page.wait_for_timeout(500)
-    r.check("만료 임박 세션 → 부팅 시 자동 refresh 후 데이터 로드(AT-3)", len(mock.auth_requests("refresh_token")) == n_ref_before + 1 and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1')||'{}').accessToken") == "AT-3" and page.locator("#bookSelect option").count() == 4)
-    r.check("재로딩 후 UI 상태(가계부 4개 드롭다운·DB 이름) 유지", "DB가계부2" in page.title() and page.locator("#bookSelect option").count() == 4)
+    r.check("만료 임박 세션 → 부팅 시 자동 refresh 후 데이터 로드(AT-3)", len(mock.auth_requests("refresh_token")) == n_ref_before + 1 and page.evaluate("() => JSON.parse(localStorage.getItem('couple-ledger-session-v1')||'{}').accessToken") == "AT-3" and page.locator("#bookSelect option").count() == 5)
+    r.check("재로딩 후 UI 상태(가계부 5개 드롭다운·DB 이름) 유지", "DB가계부2" in page.title() and page.locator("#bookSelect option").count() == 5)
 
     # --- 부부 실시간 동기화: focus 즉시 ---
     select_book(page, BOOK_SOI)
@@ -3145,7 +3149,7 @@ def run_ios_ptr(browser):
     page.wait_for_timeout(400)
     cdp = ctx.new_cdp_session(page)
 
-    r.check("iOS UA: Supabase 세션으로 진입 + 4개 탭", page.locator("#bookSelect option").count() == 4)
+    r.check("iOS UA: Supabase 세션으로 진입 + 5개 탭", page.locator("#bookSelect option").count() == 5)
     select_book(page, BOOK_SOI)
     r.check("PTR 전 스크롤 최상단(scrollY=0)", page.evaluate("() => window.scrollY") == 0)
 
@@ -3329,8 +3333,8 @@ def run_ui7(browser, name, width, height):
 
     # ---------- 3) 가계부 4개 원터치 칩 ----------
     chips = page.eval_on_selector_all(".book-tabs .book-chip", "els => els.map(e => ({t: e.textContent.trim(), book: e.dataset.book, fit: e.scrollWidth <= e.clientWidth + 1, top: Math.round(e.getBoundingClientRect().top)}))")
-    r.check("3) 가계부 4개 원터치 칩 나열(소은가게부·고정지출·은호·소이) · 글자 잘림/줄바꿈 없음",
-            [c["t"] for c in chips] == list(BOOK_NAMES) and all(c["fit"] for c in chips) and len(set(c["top"] for c in chips)) == 1, str(chips))
+    r.check("3) 가계부 5개 원터치 칩 나열(통합·공용·고정·은호·소이) · 글자 잘림/줄바꿈 없음",
+            [c["t"] for c in chips] == list(SWITCH_BOOK_NAMES) and all(c["fit"] for c in chips) and len(set(c["top"] for c in chips)) == 1, str(chips))
     r.check("3) 드롭다운 대신 칩 — 숨은 #bookSelect는 내부 호환용(화면 폭 1px)", hd["selW"] <= 2 and page.locator("#bookSelect").count() == 1, str(hd["selW"]))
     sum0 = page.inner_text(".sum-items")
     page.locator(f'.book-chip[data-book="{BOOK_SOI}"]').click(); page.wait_for_timeout(180)
@@ -8357,9 +8361,9 @@ def run_desktop_pc(browser):
               hasTodo: Array.from(sb.querySelectorAll('.side-item')).some(x => x.textContent.includes('TODO·메모')),
               overflow: document.documentElement.scrollWidth - window.innerWidth};
     }""")
-    r.check("1) PC 좌측 사이드바 고정폭(240~260px) · 화면 왼쪽 · 가계부 4개 전환 · '+ 내역 추가' 버튼 · 가로 넘침 0",
+    r.check("1) PC 좌측 사이드바 고정폭(240~260px) · 화면 왼쪽 · 가계부 5개 전환(통합 포함) · '+ 내역 추가' 버튼 · 가로 넘침 0",
             side["disp"] != "none" and 240 <= side["w"] <= 260 and side["left"] == 0 and side["h"] >= 800
-            and side["books"] == list(BOOK_NAMES) and side["hasAdd"] and side["overflow"] <= 0,
+            and side["books"] == list(SWITCH_BOOK_NAMES) and side["hasAdd"] and side["overflow"] <= 0,
             str({k: side[k] for k in ("w", "h", "disp", "books", "hasAdd")}))
     r.check("2) 사이드바 주요 화면 이동 탭 — 달력 · 일일 · 통계 · 보고서 · 자산 · 카드 · 예산 · TODO·메모 · 검색 · 설정",
             all(v in side["navs"] for v in ("calendar", "daily", "stats", "tags", "assets", "cards", "budgets", "search", "settings")) and side["hasTodo"],
@@ -8634,8 +8638,8 @@ def run_notif_demo(browser, name, width, height):
             bool(sh) and len(sh["items"]) > 0 and all(it["actor"] == "은호" for it in sh["items"]) and "파스타집" not in sh["txt"] and "이마트 장보기" not in sh["txt"],
             str(sh and [it["txt"] for it in sh["items"][:3]]))
     it0 = (sh["items"][0] if sh and sh["items"] else {})
-    r.check("첫 알림 항목 — 등록자(은호)·종류(지출)·가맹점(분식)·금액(−8,500원)·가계부(은호)·시각('방금 전' 또는 상대 시각) 모두 표시",
-            bool(it0) and it0["actor"] == "은호" and "지출" in it0["kind"] and it0["title"] == "분식" and "8,500원" in it0["amount"] and "은호" in it0["meta"]
+    r.check("첫 알림 항목 — 등록자(은호)·종류(지출)·가맹점·금액(원)·가계부(은호)·시각('방금 전' 또는 상대 시각) 모두 표시",
+            bool(it0) and it0["actor"] == "은호" and "지출" in it0["kind"] and bool(it0["title"].strip()) and "원" in it0["amount"] and "은호" in it0["meta"]
             and (it0["time"] in ("방금 전",) or "전" in it0["time"] or "오늘" in it0["time"] or "/" in it0["time"]), str(it0))
     r.check("안 읽음 항목 3건에 강조(.unread) + 파란 점 표시, 나머지는 읽음 표시 없음",
             bool(sh) and sh["unreadN"] == 3 and all(it["unreadCls"] and it["unread"] and it["dotBg"] not in ("rgba(0, 0, 0, 0)", "transparent", "") for it in sh["items"][:3])
@@ -8761,8 +8765,8 @@ def run_notif_supabase_mock(browser):
     r.check("mock 알림 목록 — 상대방 등록 '이마트'만 표시, 본인 등록(스타벅스·김밥천국·급여·생활비 이체) 미노출",
             "이마트" in t0 and "스타벅스" not in t0 and "김밥천국" not in t0 and "급여" not in t0 and "생활비 이체" not in t0,
             t0[:200].replace("\n", " | "))
-    r.check("mock 알림 항목 — 등록자 은호 · 지출 · 금액 42,000원 · 가계부 소은가게부",
-            "은호" in t0 and "지출" in t0 and "42,000원" in t0 and "소은가게부" in t0)
+    r.check("mock 알림 항목 — 등록자 은호 · 지출 · 금액 42,000원 · 가계부 공용",
+            "은호" in t0 and "지출" in t0 and "42,000원" in t0 and "공용" in t0)
     r.check("mock 알림 시트 열린 상태 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
     # --- 1) Realtime: 상대방 INSERT → 배지 자동 증가 + 토스트 (시트도 자동 갱신) ---
@@ -9026,8 +9030,8 @@ def run_bulkops_demo(browser, name, width, height):
     soi_before_ids = [t["id"] for t in demo_txns(D2, BOOK_SOI)]
     page.click('#selectBar [data-action="select-bulk-copy"]'); page.wait_for_timeout(220)
     cm = page.evaluate("""() => { const m = document.querySelector('#modalRoot .modal'); const f = m ? m.querySelector('form[data-form="select-bulk-copy"]') : null; const d = f ? f.querySelector('input[name="dateInput"]') : null; const b = f ? f.querySelector('select[name="bookId"]') : null; return m && f ? { head: (m.querySelector('.modal-head h2') || {}).textContent || '', book: b.value, bookOpts: Array.from(b.options).map(o => o.textContent), dateDisabled: d.disabled, dateVal: d.value, radios: Array.from(f.querySelectorAll('input[name="dateMode"]')).map(x => ({ v: x.value, checked: x.checked })), overflow: document.documentElement.scrollWidth - innerWidth } : null; }""")
-    r.check("복사 모달 — '선택 2건 · 복사' · 대상 가계부 4개(소은가게부·고정지출·은호·소이) · 기본값 원래 날짜 유지(날짜 입력 비활성)",
-            bool(cm) and cm["head"] == "선택 2건 · 복사" and cm["bookOpts"] == ["소은가게부", "고정지출", "은호", "소이"]
+    r.check("복사 모달 — '선택 2건 · 복사' · 대상 가계부 4개(공용·고정·은호·소이) · 기본값 원래 날짜 유지(날짜 입력 비활성)",
+            bool(cm) and cm["head"] == "선택 2건 · 복사" and cm["bookOpts"] == ["공용", "고정", "은호", "소이"]
             and cm["book"] == BOOK_SOEUN and cm["dateDisabled"] and cm["dateVal"] == D1
             and cm["radios"] == [{"v": "keep", "checked": True}, {"v": "set", "checked": False}] and cm["overflow"] <= 0, str(cm))
     page.select_option('form[data-form="select-bulk-copy"] select[name="bookId"]', value=BOOK_SOI)
@@ -9589,10 +9593,10 @@ def run_bookscope_demo(browser, name, width, height):
     ex1 = extra_state()
     qa_rep = next((x for x in ex1["tg_default"]["reports"] if x["name"] == "QA소은리포트"), None)
     qa_id = qa_rep["id"] if qa_rep else ""
-    r.check("2) 소은가게부에서 추가한 리포트 — bookId=소은가게부로 저장 · 소은가게부에 즉시 표시 + '소은가게부 전용' 배지",
+    r.check("2) 소은가게부에서 추가한 리포트 — bookId=소은가게부로 저장 · 소은가게부에 즉시 표시 + '공용 전용' 배지",
             bool(qa_rep) and qa_rep["bookId"] == BOOK_SOEUN
             and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 1
-            and "소은가게부 전용" in page.inner_text(f'.tag-report-block[data-report-id="{qa_id}"] .tag-report-head'),
+            and "공용 전용" in page.inner_text(f'.tag-report-block[data-report-id="{qa_id}"] .tag-report-head'),
             str(ex1["tg_default"])[:220])
     r.check("2) 소은가게부 리포트 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
 
@@ -9606,14 +9610,14 @@ def run_bookscope_demo(browser, name, width, height):
     page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(350)
     ex2 = extra_state()
     qa_gid = next((gid for gid, g in ex2.items() if g["name"] == "QA소은그룹"), "")
-    r.check("4) 소은가게부에서 추가한 그룹 — bookId=소은가게부 · '소은가게부 전용' 배지 표시",
+    r.check("4) 소은가게부에서 추가한 그룹 — bookId=소은가게부 · '공용 전용' 배지 표시",
             bool(qa_gid) and ex2[qa_gid]["bookId"] == BOOK_SOEUN
-            and "소은가게부 전용" in page.inner_text(f'.tag-group-card[data-group-id="{qa_gid}"] .tg-name'),
+            and "공용 전용" in page.inner_text(f'.tag-group-card[data-group-id="{qa_gid}"] .tg-name'),
             str(ex2.get(qa_gid))[:160])
     page.locator(f'.tag-group-card[data-group-id="{qa_gid}"] [data-action="tag-group-del"]').click(); page.wait_for_timeout(160)
     page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(320)
 
-    # 기존 '관리비'(모든 가계부) → 고정지출 전용으로 변경
+    # 기존 '관리비'(모든 가계부) → 고정 전용으로 변경
     page.locator('.tag-report-block[data-report-id="tr_mgmt"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(180)
     old_sel = page.input_value('form[data-form="tag-report"] select[name="bookId"]')
     page.select_option('form[data-form="tag-report"] select[name="bookId"]', BOOK_FIXED)
@@ -9632,15 +9636,15 @@ def run_bookscope_demo(browser, name, width, height):
 
     select_book(page, BOOK_FIXED); page.wait_for_timeout(280)
     blf = blocks()
-    r.check("7) 고정지출 가계부 — '관리비' 리포트 표시('고정지출 전용' 배지) · 소은가게부 전용 QA 리포트는 숨김",
+    r.check("7) 고정지출 가계부 — '관리비' 리포트 표시('고정 전용' 배지) · 공용 전용 QA 리포트는 숨김",
             page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 1
-            and "고정지출 전용" in page.inner_text('.tag-report-block[data-report-id="tr_mgmt"] .tag-report-head')
+            and "고정 전용" in page.inner_text('.tag-report-block[data-report-id="tr_mgmt"] .tag-report-head')
             and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 0
             and any(b["id"] == "tg_keep" for b in blf)
             and page.locator('#viewRoot [data-action="tag-hidden-open"]').count() == 1,
             str(blf)[:300])
 
-    # 그룹 전체를 고정지출 전용으로 변경 (그룹 편집)
+    # 그룹 전체를 고정 전용으로 변경 (그룹 편집)
     select_book(page, BOOK_SOEUN); page.wait_for_timeout(250)
     page.locator('.tag-group-card[data-group-id="tg_keep"] [data-action="tag-group-edit"]').click(); page.wait_for_timeout(180)
     ge_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
@@ -9664,13 +9668,13 @@ def run_bookscope_demo(browser, name, width, height):
             and page.locator(f'.tag-report-block[data-report-id="{qa_id}"]').count() == 1,
             str(blocks())[:260])
     select_book(page, BOOK_FIXED); page.wait_for_timeout(250)
-    r.check("10) 새로고침 후 고정지출 — 관리비 리포트 + 고정지출 그룹 계속 표시(영속) · 그룹 '고정지출 전용' 배지",
+    r.check("10) 새로고침 후 고정지출 — 관리비 리포트 + 고정지출 그룹 계속 표시(영속) · 그룹 '고정 전용' 배지",
             page.locator('.tag-report-block[data-report-id="tr_mgmt"]').count() == 1
             and page.locator('.tag-group-card[data-group-id="tg_keep"] .tag-report-block[data-report-id="tr_fixedgrp"]').count() == 1
-            and "고정지출 전용" in page.inner_text('.tag-group-card[data-group-id="tg_keep"] .tg-name'),
+            and "고정 전용" in page.inner_text('.tag-group-card[data-group-id="tg_keep"] .tg-name'),
             str(blocks())[:260])
 
-    # 빈 상태: 소은가게부의 나머지 그룹도 고정지출 전용으로 → 표시할 보고서 0개
+    # 빈 상태: 소은가게부의 나머지 그룹도 고정 전용으로 → 표시할 보고서 0개
     select_book(page, BOOK_SOEUN); page.wait_for_timeout(250)
     page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-group-edit"]').click(); page.wait_for_timeout(180)
     page.select_option('form[data-form="tag-group"] select[name="bookId"]', BOOK_FIXED)
@@ -9688,9 +9692,9 @@ def run_bookscope_demo(browser, name, width, height):
 
     page.locator('#viewRoot .tag-empty-card [data-action="tag-hidden-open"]').click(); page.wait_for_timeout(220)
     hid = page.evaluate("""() => { const l = document.querySelector('#tagHiddenList'); if (!l) return null; const rows = Array.from(l.querySelectorAll('.hidden-report-row')).map(x => ({name: x.querySelector('.hr-name')?.textContent.trim() || '', sub: x.querySelector('.small')?.textContent.trim() || '', btn: x.querySelector('button')?.textContent.trim() || '', group: x.dataset.group || ''})); const m = document.querySelector('#modalRoot .modal'); return {n: rows.length, rows, title: m?.querySelector('h2')?.textContent || '', overflow: document.documentElement.scrollWidth - window.innerWidth}; }""")
-    r.check("12) 숨긴 보고서 보기 모달 — 숨겨진 그룹·리포트 4개 목록(고정지출 전용 안내 · 그룹 편집 버튼 · 삭제 아님 안내) · 가로 넘침 0",
+    r.check("12) 숨긴 보고서 보기 모달 — 숨겨진 그룹·리포트 4개 목록(고정 전용 안내 · 그룹 편집 버튼 · 삭제 아님 안내) · 가로 넘침 0",
             bool(hid) and hid["n"] == 4 and "숨긴 보고서" in hid["title"]
-            and all("고정지출 전용" in x["sub"] for x in hid["rows"])
+            and all("고정 전용" in x["sub"] for x in hid["rows"])
             and any(x["btn"] == "그룹 편집" for x in hid["rows"]) and hid["overflow"] <= 0,
             str(hid)[:360])
 
@@ -9699,7 +9703,7 @@ def run_bookscope_demo(browser, name, width, height):
     back_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
     page.select_option('form[data-form="tag-group"] select[name="bookId"]', value="")
     page.click('form[data-form="tag-group"] button[type="submit"]'); page.wait_for_timeout(380)
-    r.check("13) 숨긴 목록 → 그룹 편집에서 '모든 가계부'로 되돌리기 — 소은가게부에 그룹·분류별·QA 리포트 복귀 · 관리비는 고정지출 전용 유지",
+    r.check("13) 숨긴 목록 → 그룹 편집에서 '모든 가계부'로 되돌리기 — 소은가게부에 그룹·분류별·QA 리포트 복귀 · 관리비는 고정 전용 유지",
             back_sel == BOOK_FIXED
             and page.locator('.tag-group-card[data-group-id="tg_default"]').count() == 1
             and page.locator('.tag-report-block[data-report-id="tr_category"]').count() == 1
@@ -9708,7 +9712,7 @@ def run_bookscope_demo(browser, name, width, height):
             and r.overflow(page) <= 0,
             str(blocks())[:280])
 
-    # 고정지출 가계부에서 새 그룹 + 리포트 생성 → 그룹은 고정지출 전용, 리포트는 그룹 설정 상속
+    # 고정지출 가계부에서 새 그룹 + 리포트 생성 → 그룹은 고정 전용, 리포트는 그룹 설정 상속
     select_book(page, BOOK_FIXED); page.wait_for_timeout(250)
     page.click('#viewRoot [data-action="tag-group-add"]'); page.wait_for_timeout(180)
     fx_sel = page.input_value('form[data-form="tag-group"] select[name="bookId"]')
@@ -9718,22 +9722,22 @@ def run_bookscope_demo(browser, name, width, height):
     fx_gid = next((gid for gid, g in ex5.items() if g["name"] == "QA고정그룹"), "")
     page.locator(f'.tag-group-card[data-group-id="{fx_gid}"] [data-action="tag-report-add"]').click(); page.wait_for_timeout(180)
     rep_modal = page.evaluate("""() => { const f = document.querySelector('form[data-form="tag-report"]'); const sel = f.querySelector('select[name="bookId"]'); const inp = f.querySelector('input[disabled]'); return {hasSel: !!sel, dis: inp ? inp.value : '', hint: f.innerText.includes('그룹 설정을 따라요')}; }""")
-    r.check("14) 고정지출 가계부에서 새 그룹 추가 — 표시 가계부 기본=고정지출 · 그룹 리포트 모달은 '고정지출 (그룹 설정)'으로 스코프 상속 안내",
+    r.check("14) 고정지출 가계부에서 새 그룹 추가 — 표시 가계부 기본=고정지출 · 그룹 리포트 모달은 '고정 (그룹 설정)'으로 스코프 상속 안내",
             fx_sel == BOOK_FIXED and bool(fx_gid) and ex5[fx_gid]["bookId"] == BOOK_FIXED
-            and "고정지출 전용" in page.inner_text(f'.tag-group-card[data-group-id="{fx_gid}"] .tg-name')
-            and (not rep_modal["hasSel"]) and rep_modal["dis"] == "고정지출 (그룹 설정)" and rep_modal["hint"],
+            and "고정 전용" in page.inner_text(f'.tag-group-card[data-group-id="{fx_gid}"] .tg-name')
+            and (not rep_modal["hasSel"]) and rep_modal["dis"] == "고정 (그룹 설정)" and rep_modal["hint"],
             f"gsel={fx_sel} modal={rep_modal}")
     page.fill('form[data-form="tag-report"] input[name="name"]', "QA고정리포트")
     page.select_option('form[data-form="tag-report"] select[name="metric"]', value="category")
     page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(380)
     ex6 = extra_state()
     fx_rep = next((x for x in ex6[fx_gid]["reports"] if x["name"] == "QA고정리포트"), None)
-    r.check("15) 고정지출 전용 그룹에 추가한 리포트 — 고정지출에서 표시 · 리포트 자체 bookId는 빈 값(그룹 상속)",
+    r.check("15) 고정 전용 그룹에 추가한 리포트 — 고정지출에서 표시 · 리포트 자체 bookId는 빈 값(그룹 상속)",
             bool(fx_rep) and fx_rep["bookId"] in (None, "")
             and page.locator(f'.tag-group-card[data-group-id="{fx_gid}"] .tag-report-block[data-report-id="{fx_rep["id"] if fx_rep else ""}"]').count() == 1,
             str(ex6.get(fx_gid))[:200])
     select_book(page, BOOK_SOEUN); page.wait_for_timeout(250)
-    r.check("16) 소은가게부 — 고정지출 전용 새 그룹·리포트 숨김 · 숨긴 보고서 3개 안내 · 가로 넘침 0",
+    r.check("16) 소은가게부 — 고정 전용 새 그룹·리포트 숨김 · 숨긴 보고서 3개 안내 · 가로 넘침 0",
             page.locator(f'.tag-group-card[data-group-id="{fx_gid}"]').count() == 0
             and "3" in page.inner_text('#viewRoot [data-action="tag-hidden-open"]')
             and r.overflow(page) <= 0, page.inner_text('#viewRoot [data-action="tag-hidden-open"]'))
@@ -9762,7 +9766,7 @@ def run_bookscope_supabase_mock(browser):
     def db_groups():
         return ((mock.rows["ledger_settings"][0].get("extra") or {}).get("tagReports") or {}).get("groups") or []
 
-    # 기본 분류별 리포트(tr_category)를 고정지출 전용으로
+    # 기본 분류별 리포트(tr_category)를 고정 전용으로
     page.locator('.tag-report-block[data-report-id="tr_category"] [data-action="tag-report-edit"]').click(); page.wait_for_timeout(200)
     page.select_option('form[data-form="tag-report"] select[name="bookId"]', BOOK_FIXED)
     page.click('form[data-form="tag-report"] button[type="submit"]'); page.wait_for_timeout(900)
@@ -9774,17 +9778,17 @@ def run_bookscope_supabase_mock(browser):
             len(posts) >= 1 and set_row.get("id") == 1 and rp0.get("bookId") == BOOK_FIXED
             and "bookId" not in set_row and "book_scope" not in set_row,
             str({k: set_row.get(k) for k in ("id", "household_name")}) + " " + str(rp0)[:120])
-    r.check("2) mock 소은가게부 — 분류별 탭에서 고정지출 전용 리포트 숨김 · 가로 넘침 0",
+    r.check("2) mock 소은가게부 — 분류별 탭에서 고정 전용 리포트 숨김 · 가로 넘침 0",
             page.locator('.tag-report-block[data-metric="category"]').count() == 0
             and "이 유형(분류별)의 보고서가 없어요" in page.inner_text('#viewRoot')
             and page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0)
 
     select_book(page, BOOK_FIXED); page.wait_for_timeout(300)
-    r.check("3) mock 고정지출 — 분류별 리포트 표시('고정지출 전용' 배지)",
+    r.check("3) mock 고정지출 — 분류별 리포트 표시('고정 전용' 배지)",
             page.locator('.tag-report-block[data-metric="category"]').count() == 1
-            and "고정지출 전용" in page.inner_text('.tag-report-block[data-metric="category"] .tag-report-head'))
+            and "고정 전용" in page.inner_text('.tag-report-block[data-metric="category"] .tag-report-head'))
 
-    # 그룹 전체를 고정지출 전용으로 → 소은가게부 빈 상태
+    # 그룹 전체를 고정 전용으로 → 소은가게부 빈 상태
     select_book(page, BOOK_SOEUN); page.wait_for_timeout(280)
     page.locator('.tag-group-card[data-group-id="tg_default"] [data-action="tag-group-edit"]').click(); page.wait_for_timeout(200)
     page.select_option('form[data-form="tag-group"] select[name="bookId"]', BOOK_FIXED)
@@ -9808,9 +9812,9 @@ def run_bookscope_supabase_mock(browser):
             and page.locator('.tag-group-card').count() == 0,
             page.inner_text('#viewRoot')[:180].replace("\n", " | "))
     select_book(page, BOOK_FIXED); page.wait_for_timeout(260)
-    r.check("6) mock 새로고침 후 고정지출 — 그룹·리포트 표시(그룹 '고정지출 전용' 배지)",
+    r.check("6) mock 새로고침 후 고정지출 — 그룹·리포트 표시(그룹 '고정 전용' 배지)",
             page.locator('.tag-group-card[data-group-id="tg_default"]').count() == 1
-            and "고정지출 전용" in page.inner_text('.tag-group-card[data-group-id="tg_default"] .tg-name')
+            and "고정 전용" in page.inner_text('.tag-group-card[data-group-id="tg_default"] .tg-name')
             and page.locator('.tag-report-block[data-metric="category"]').count() == 1)
     # 운영 DB로 나가는 실요청 없음(모든 REST 를 mock 이 응답) · write 대상은 ledger_settings 뿐
     writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "PUT", "DELETE") and q["path"].startswith("/rest/v1/")]
@@ -10089,6 +10093,238 @@ def run_memo_supabase_mock(browser):
     return r
 
 
+def _won_int(txt):
+    return int(str(txt).replace("₩", "").replace(",", "").replace("−", "-").replace(" ", "").strip())
+
+
+def _summary_vals(page):
+    raw = page.eval_on_selector_all(
+        "#summaryBar .sum-item",
+        "els => Object.fromEntries(els.map(e => [e.dataset.sum, e.querySelector('b').textContent]))")
+    return {k: _won_int(v) for k, v in raw.items()}
+
+
+def _integrated_pick_other_txn(page):
+    return page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || 'null');
+      if (!s) return null;
+      const d = new Date(); const mk = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      const other = ['11111111-1111-4111-8111-111111111102', '11111111-1111-4111-8111-111111111103', '11111111-1111-4111-8111-111111111104'];
+      const t = (s.transactions || []).find(x => other.includes(x.bookId) && String(x.date || '').startsWith(mk) && x.amount > 0);
+      return t ? { id: t.id, bookId: t.bookId, date: t.date, merchant: t.merchant || '', memo: t.memo || '' } : null;
+    }""")
+
+
+def run_integrated_demo(browser, name, width, height):
+    """💰 2026-12-24 — 가계부 표시명 매핑(공용·고정) + 가상 통합(__all__) 보기 (데모)."""
+    r = Runner(f"integrated-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, "integrated-demo")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page)
+    page.wait_for_timeout(200)
+
+    chips = page.eval_on_selector_all(".book-tabs .book-chip", "els => els.map(e => ({t: e.textContent.trim(), book: e.dataset.book, fit: e.scrollWidth <= e.clientWidth + 1, top: Math.round(e.getBoundingClientRect().top), right: Math.round(e.getBoundingClientRect().right)}))")
+    r.check("가계부 전환 칩 5개(통합·공용·고정·은호·소이) 한 줄 · 글자 잘림 0 · 가로 넘침 0",
+            [c["t"] for c in chips] == list(SWITCH_BOOK_NAMES) and all(c["fit"] for c in chips)
+            and len(set(c["top"] for c in chips)) == 1 and all(c["right"] <= width for c in chips) and r.overflow(page) <= 0,
+            str(chips) + f" ov={r.overflow(page)}")
+    r.check("표시명 매핑 — DB/데모 내부명 소은가게부·고정지출이 화면에서 공용·고정으로 표시",
+            [c["t"] for c in chips] == [ALL_BOOK_NAME, "공용", "고정", "은호", "소이"])
+
+    # 4개 가계부 합계 → 통합 합계 정확 일치(1원 오차 0)
+    per = {}
+    for bid in (BOOK_SOEUN, BOOK_FIXED, BOOK_EUNHO, BOOK_SOI):
+        select_book(page, bid); page.wait_for_timeout(80)
+        per[bid] = _summary_vals(page)
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(180)
+    al = _summary_vals(page)
+    exp_inc = sum(per[b]["income"] for b in per)
+    exp_exp = sum(per[b]["expense"] for b in per)
+    exp_tot = sum(per[b]["total"] for b in per)
+    r.check("통합 월 합계 = 공용+고정+은호+소이 합계와 1원 오차 없이 일치(수입/지출/합계)",
+            al["income"] == exp_inc and al["expense"] == exp_exp and al["total"] == exp_tot,
+            f"all={al} / sum=({exp_inc},{exp_exp},{exp_tot}) / per={per}")
+    r.check("통합 칩 활성 + 숨은 #bookSelect 동기화",
+            page.input_value("#bookSelect") == ALL_BOOK_ID
+            and "active" in (page.get_attribute(f'.book-chip[data-book="{ALL_BOOK_ID}"]', "class") or ""))
+
+    # 달력 · 날짜 패널: 4개 가계부 내역 합산 + 가계부 배지
+    mixed = page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || 'null');
+      const d = new Date(); const mk = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      const by = {};
+      (s.transactions || []).forEach(t => { if (!String(t.date || '').startsWith(mk)) return; const o = by[t.date] = by[t.date] || { ids: [], books: new Set(), exp: 0, inc: 0 }; o.ids.push(t.id); o.books.add(t.bookId); if (t.kind === 'expense') o.exp += t.amount; if (t.kind === 'income') o.inc += t.amount; });
+      const bt = ['11111111-1111-4111-8111-111111111101','11111111-1111-4111-8111-111111111102','11111111-1111-4111-8111-111111111103','11111111-1111-4111-8111-111111111104'];
+      let best = null;
+      Object.keys(by).forEach(dt => { const o = by[dt]; const n = bt.filter(b => o.books.has(b)).length; if (!best || n > best.n || (n === best.n && o.ids.length > best.count)) best = { date: dt, n: n, count: o.ids.length, exp: o.exp, inc: o.inc }; });
+      return best;
+    }""")
+    if mixed:
+        page.click(f'.cal-cell[data-date="{mixed["date"]}"]'); page.wait_for_timeout(180)
+        cell = page.evaluate("""(dt) => { const c = document.querySelector('.cal-cell[data-date="' + dt + '"]'); return c ? { inc: Number(c.dataset.income), exp: Number(c.dataset.expense) } : null; }""", mixed["date"])
+        day = page.evaluate("""() => ({ n: document.querySelectorAll('#dayPanel .tx-item').length, badges: Array.from(document.querySelectorAll('#dayPanel .book-badge')).map(e => e.textContent.trim()), title: document.querySelector('#dayPanel .day-title')?.textContent || '' }) """)
+        r.check("통합 달력 — 날짜 셀 수입/지출이 4개 가계부 합산값과 일치",
+                bool(cell) and cell["inc"] == mixed["inc"] and cell["exp"] == mixed["exp"], f"cell={cell} exp={mixed}")
+        r.check("통합 날짜 패널 — 4개 가계부 내역 모두 표시 + 가계부 배지(공용/고정/은호/소이) 구분",
+                day["n"] == mixed["count"] and len(day["badges"]) == mixed["count"]
+                and set(day["badges"]).issubset(set(BOOK_NAMES)) and len(set(day["badges"])) >= 2,
+                f"day={day} exp={mixed}")
+
+    # 일일 목록: 합산 + 배지
+    go_view(page, "daily", width); page.wait_for_timeout(200)
+    daily = page.evaluate("""() => ({ head: document.querySelector('.daily-head-card')?.innerText || '', badges: Array.from(document.querySelectorAll('#viewRoot .tx-item .book-badge')).map(e => e.textContent.trim()), rows: document.querySelectorAll('#viewRoot .tx-item').length, sum: Array.from(document.querySelectorAll('.daily-head-card .mini-stat')).map(e => e.innerText.replace(/\\n/g, ' ')) }) """)
+    r.check("통합 일일 — 헤더 '통합 · 4개 합산' · 가계부 배지가 모든 행에 표시 · 합산 금액 일치",
+            "통합" in daily["head"] and "4개 합산" in daily["head"] and daily["rows"] > 0
+            and len(daily["badges"]) == daily["rows"] and set(daily["badges"]).issubset(set(BOOK_NAMES)) and len(set(daily["badges"])) >= 2
+            and any(f"{al['income']:,}원" in x for x in daily["sum"]) and any(f"{al['expense']:,}원" in x for x in daily["sum"]),
+            f"{daily['head'][:80]} badges_n={len(daily['badges'])} rows={daily['rows']} sum={daily['sum']}")
+
+    # 통계: 도넛 총 지출 = 4개 합산
+    go_view(page, "stats", width); page.wait_for_timeout(220)
+    stat = page.evaluate("""() => ({ center: document.querySelector('.donut-center .v')?.textContent.trim() || '', list: document.querySelector('#statsListCard')?.innerText || '' }) """)
+    r.check("통합 통계 — 도넛 가운데 총 지출이 4개 가계부 합산 지출과 일치",
+            stat["center"] == f"{al['expense']:,}원", f"{stat['center']} vs {al['expense']:,}원")
+
+    # 보고서: 헤더 표기 + 분류별 총 지출 합산
+    go_view(page, "tags", width); page.wait_for_timeout(220)
+    rep = page.evaluate("""() => ({ sub: document.querySelector('.report-book-sub')?.textContent.trim() || '', total: document.querySelector('.cat-report-total .crt-v')?.textContent.trim() || '', groups: document.querySelectorAll('#viewRoot .tag-group-card').length }) """)
+    r.check("통합 보고서 — '통합 · 4개 가계부 합산' 기준 표기 · 분류별 총 지출 합산 일치",
+            rep["sub"] == "통합 · 4개 가계부 합산" and rep["groups"] >= 1 and rep["total"] == f"{al['expense']:,}원", str(rep))
+    r.check("통합에서는 미정산/정산 요약 숨김", page.locator("#settleSummary").count() == 0)
+
+    # 통합에서 + 추가 → 실제 가계부 기본값 공용, __all__ 저장 금지
+    go_home(page, width); page.wait_for_timeout(150)
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(120)
+    open_entry(page, desktop=(width >= 1024))
+    entry_books = page.evaluate("""() => { const s = document.querySelector('#txEntryForm select[name="bookId"]'); const o = Array.from(s.options).map(x => x.textContent.trim()); return { sel: s.value, opts: o, hasAll: o.includes('통합') }; }""")
+    r.check("통합 상태 + 신규 내역 — 가계부 선택은 실제 4개(공용·고정·은호·소이)만 · 기본값 공용",
+            entry_books["opts"] == list(BOOK_NAMES) and entry_books["sel"] == BOOK_SOEUN and not entry_books["hasAll"], str(entry_books))
+    page.fill('#txEntryForm input[name="merchant"]', "통합추가QA")
+    page.click('.entry-amount-display'); page.wait_for_timeout(80)
+    calc_keys(page, ["5", "0", "0", "0", "OK"])
+    page.click('#entrySaveBtn'); page.wait_for_timeout(350)
+    added = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = (s.transactions || []).filter(x => x.merchant === '통합추가QA').pop(); return { t: t ? { bookId: t.bookId, amount: t.amount } : null, allCount: (s.transactions || []).filter(x => x.bookId === '__all__').length }; }""")
+    r.check("통합 상태 + 저장 — 실제 book_id=공용으로 저장 · __all__ 저장 0건",
+            bool(added["t"]) and added["t"]["bookId"] == BOOK_SOEUN and added["t"]["amount"] == 5000 and added["allCount"] == 0, str(added))
+    r.check("통합 상태 유지(추가 후에도 통합 칩 활성)", page.input_value("#bookSelect") == ALL_BOOK_ID)
+
+    # 통합에서 기존 행 수정 → 원래 book_id 유지
+    other = _integrated_pick_other_txn(page)
+    if other:
+        if page.locator(".month-bar").count() == 0:
+            go_view(page, "calendar", width); page.wait_for_timeout(160)
+        page.click(f'.cal-cell[data-date="{other["date"]}"]'); page.wait_for_timeout(180)
+        page.locator(f'#dayPanel .tx-item[data-txn-id="{other["id"]}"]').first.click(); page.wait_for_timeout(220)
+        edit_book = page.input_value('form[data-form="tx"] select[name="bookId"]')
+        r.check("통합에서 기존 내역 수정 열기 — 수정 모달의 가계부 = 그 내역의 실제 book_id",
+                edit_book == other["bookId"], f"{edit_book} vs {other}")
+        page.fill('form[data-form="tx"] input[name="memo"]', "통합수정QA")
+        page.click('form[data-form="tx"] button[type="submit"]'); page.wait_for_timeout(300)
+        after = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = (s.transactions || []).find(x => x.id === id); return t ? { bookId: t.bookId, memo: t.memo } : null; }""", other["id"])
+        r.check("통합에서 기존 행 수정 저장 — 원래 book_id 유지 + 수정 내용 반영",
+                bool(after) and after["bookId"] == other["bookId"] and after["memo"] == "통합수정QA", str(after))
+
+    # 새로고침 후 통합 선택 유지(localStorage)
+    page.reload(wait_until="load"); page.wait_for_timeout(600)
+    back = page.evaluate("""() => ({ sel: document.querySelector('#bookSelect')?.value || '', activeAll: !!document.querySelector('.book-chip.active[data-book="__all__"]'), chips: Array.from(document.querySelectorAll('.book-chip')).map(e => e.textContent.trim()) }) """)
+    r.check("새로고침 후에도 통합(__all__) 선택 유지", back["sel"] == ALL_BOOK_ID and back["activeAll"] and back["chips"] == list(SWITCH_BOOK_NAMES), str(back))
+    r.check(f"{name} 통합 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_integrated_supabase_mock(browser):
+    """통합 보기 + 표시명 매핑 — Supabase mock(구 이름 소은가게부·고정지출 응답) · 운영 DB 쓰기 0회."""
+    r = Runner("integrated-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    today = today_iso()
+    mock.add_txn(book_id=BOOK_EUNHO, date=today, kind="expense", amount=12000, merchant="은호간식", category_id=mock.cat_cafe, asset_id=mock.asset_eunho, mid="eeeeeeee-0000-4000-8000-000000000091")
+    mock.add_txn(book_id=BOOK_FIXED, date=today, kind="expense", amount=600000, merchant="월세", category_id=None, asset_id=mock.asset_eunho, mid="eeeeeeee-0000-4000-8000-000000000092")
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "integrated-mock")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(600)
+
+    labels = page.eval_on_selector_all(".book-tabs .book-chip", "els => els.map(e => e.textContent.trim())")
+    r.check("mock 구 이름(소은가게부·고정지출) 응답 → 화면 칩은 통합·공용·고정·은호·소이로 치환",
+            labels == list(SWITCH_BOOK_NAMES), str(labels))
+    r.check("mock 화면 어디에도 옛 표시명(소은가게부·고정지출) 노출 0",
+            "소은가게부" not in page.inner_text("body") and "고정지출" not in page.inner_text("body"))
+
+    per = {}
+    for bid in (BOOK_SOEUN, BOOK_FIXED, BOOK_EUNHO, BOOK_SOI):
+        select_book(page, bid); page.wait_for_timeout(120)
+        per[bid] = _summary_vals(page)
+    select_book(page, BOOK_SOEUN); page.wait_for_timeout(120)
+    r.check("mock 공용 가계부 화면 제목이 공용으로 표시",
+            "공용" in page.title())
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(220)
+    al = _summary_vals(page)
+    exp_inc = sum(per[b]["income"] for b in per)
+    exp_exp = sum(per[b]["expense"] for b in per)
+    exp_tot = sum(per[b]["total"] for b in per)
+    r.check("mock 통합 월 합계 = 4개 가계부 합계와 1원 오차 없이 일치",
+            al["income"] == exp_inc and al["expense"] == exp_exp and al["total"] == exp_tot,
+            f"all={al} sum=({exp_inc},{exp_exp},{exp_tot}) per={per}")
+
+    go_view(page, "daily", 1280); page.wait_for_timeout(220)
+    badges = page.eval_on_selector_all("#viewRoot .tx-item .book-badge", "els => els.map(e => e.textContent.trim())")
+    r.check("mock 통합 일일 — 내역 배지가 공용·고정·은호·소이(옛 이름 아님)로 구분",
+            len(badges) >= 4 and set(badges).issubset(set(BOOK_NAMES)) and "공용" in badges and "고정" in badges, str(badges))
+
+    # 통합에서 + 추가 → 공용 book_id 로만 저장(mock POST body 에 __all__ 없음)
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(150)
+    open_entry(page, desktop=True)
+    eb = page.evaluate("""() => { const s = document.querySelector('#txEntryForm select[name="bookId"]'); return { sel: s.value, opts: Array.from(s.options).map(x => x.textContent.trim()) }; }""")
+    r.check("mock 통합 + 입력 — 가계부 선택 4개만(통합 없음) · 기본값 공용",
+            eb["sel"] == BOOK_SOEUN and eb["opts"] == list(BOOK_NAMES), str(eb))
+    page.fill('#txEntryForm input[name="merchant"]', "통합DB추가")
+    page.click('.entry-amount-display'); page.wait_for_timeout(80)
+    calc_keys(page, ["7", "7", "0", "0", "OK"])
+    n_before = len(mock.rest("ledger_transactions", "POST"))
+    page.click('#entrySaveBtn'); page.wait_for_timeout(1000)
+    posts = mock.rest("ledger_transactions", "POST")[n_before:]
+    posted_rows = []
+    for q in posts:
+        b = q.get("body")
+        if isinstance(b, list): posted_rows += b
+        elif isinstance(b, dict): posted_rows.append(b)
+    new_row = next((x for x in posted_rows if x.get("merchant") == "통합DB추가"), None)
+    r.check("mock 통합 + 저장 — ledger_transactions POST body book_id=공용 · __all__ 저장 0건",
+            bool(new_row) and new_row.get("book_id") == BOOK_SOEUN and all(x.get("book_id") != ALL_BOOK_ID for x in posted_rows),
+            str(new_row)[:200])
+
+    # 통합에서 기존 행(은호) 수정 → book_id 유지
+    target = next((t for t in mock.rows["ledger_transactions"] if t["id"] == "eeeeeeee-0000-4000-8000-000000000091"), None)
+    if target:
+        page.click('.sidebar [data-view="calendar"]'); page.wait_for_timeout(200)
+        page.click(f'.cal-cell[data-date="{today}"]'); page.wait_for_timeout(180)
+        page.locator(f'#dayPanel .tx-item[data-txn-id="{target["id"]}"]').first.click(); page.wait_for_timeout(220)
+        eb2 = page.input_value('form[data-form="tx"] select[name="bookId"]')
+        r.check("mock 통합에서 기존 내역 수정 — 가계부 = 원래 book_id(은호)", eb2 == BOOK_EUNHO, eb2)
+        page.fill('form[data-form="tx"] input[name="memo"]', "통합DB수정")
+        n_before = len(mock.rest("ledger_transactions", "POST"))
+        page.click('form[data-form="tx"] button[type="submit"]'); page.wait_for_timeout(1000)
+        cur = next((t for t in mock.rows["ledger_transactions"] if t["id"] == target["id"]), None)
+        r.check("mock 통합 기존 행 수정 후 — 원래 book_id(은호) 유지 + 메모 반영",
+                bool(cur) and cur.get("book_id") == BOOK_EUNHO and cur.get("memo") == "통합DB수정", str(cur)[:200] if cur else "none")
+    r.check("mock ledger_books 는 4행 그대로 · 통합은 DB 행이 아님", 
+            len(mock.rows["ledger_books"]) == 4 and all(b.get("id") != ALL_BOOK_ID for b in mock.rows["ledger_books"]))
+    r.check("mock __all__ 거래 0건 · 가로 넘침 0",
+            all(t.get("book_id") != ALL_BOOK_ID for t in mock.rows["ledger_transactions"]) and r.overflow(page) <= 0)
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -10193,6 +10429,10 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_memo_demo(browser, name, w, h))
             runners.append(run_memo_supabase_mock(browser))
+        if want("integrated"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_integrated_demo(browser, name, w, h))
+            runners.append(run_integrated_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

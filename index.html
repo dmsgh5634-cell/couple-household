@@ -553,6 +553,9 @@ ul{margin:0;padding:0}
 .badge.cat-solid{border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink-2);padding:1px 5px;font-size:9.5px;font-weight:700;line-height:1.5;border-radius:999px}
 .badge.tag-dash{border:1px dashed;background:transparent;padding:1px 5px;font-size:9.5px;font-weight:700;line-height:1.5;border-radius:999px}
 .tx-compact .badge{font-size:9.5px;padding:1px 5px}
+.badge.book-badge{font-size:9.5px;padding:1px 5px;border:1px solid;font-weight:800;letter-spacing:-.02em;flex:none}
+.book-chip.book-chip-all{letter-spacing:-.02em}
+.day-all-badge{font-size:9.5px;padding:1px 5px}
 .tx-extra{font-size:9.5px;color:var(--muted);font-weight:600}
 .tx-compact .tx-right{display:flex;flex-direction:column;align-items:flex-end;gap:1px;min-width:0}
 .tx-compact .tx-amount{font-weight:800;font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
@@ -1241,6 +1244,12 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
 .notif-foot-note{margin:12px 0 0;text-align:center;font-size:10.5px;color:var(--muted);font-weight:600;line-height:1.5}
 .notif-empty{padding:34px 14px 30px}
 @media (max-width:399px){ .book-tabs button{font-size:11px;padding:8px 2px;gap:2px} }
+/* 5개 가계부 칩(통합·공용·고정·은호·소이) — 390px 한 줄에 깔끔하게 */
+@media (max-width:420px){
+  .book-tabs{gap:3px}
+  .book-tabs button{font-size:11px;padding:4px 1px;gap:2px;letter-spacing:-.04em}
+  .book-tabs button .dot{width:5px;height:5px}
+}
 
 /* ============================== 공유 메모 — 전체 화면 목록 · 보기/편집기 ============================== */
 .memo-backdrop{align-items:stretch;padding:0}
@@ -1383,6 +1392,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   var BOOK_FIXED = '11111111-1111-4111-8111-111111111102';
   var BOOK_EUNHO = '11111111-1111-4111-8111-111111111103';
   var BOOK_SOI   = '11111111-1111-4111-8111-111111111104';
+  // 실제 DB 행이 아닌 가상 '통합' 보기 — 4개 가계부(공용·고정·은호·소이) 합산. SQL 마이그레이션 0건.
+  var ALL_BOOK_ID = '__all__';
+  var ALL_BOOK_NAME = '통합';
+  var ALL_BOOK_COLOR = '#334155';
+  var LS_UI_BOOK = 'couple-ledger-ui-book-v1';
+  // DB 의 ledger_books.name 은 그대로 두고 화면 표시명만 매핑한다(기존 book_id·문자 단축어·Edge Function 안전).
+  var BOOK_DISPLAY_NAME = { '소은가게부': '공용', '소은가계부': '공용', '고정지출': '고정', '공용': '공용', '고정': '고정' };
 
   var PARENT_EMOJI = {
     '수입': '💰', '식비': '🍚', '생활': '🧻', '주거': '🏠', '교통': '🚗', '육아': '🍼',
@@ -1573,9 +1589,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var bid = smsRouteBookIdOf(rule);
     if (bid && store && store.books) {
       var b = store.books.filter(function (x) { return x.id === bid; })[0];
-      if (b) return b.name;
+      if (b) return displayBookName(b);
     }
-    return String(rule.bookName || rule.book_name || '').trim() || '가계부';
+    return displayBookName(String(rule.bookName || rule.book_name || '').trim()) || '가계부';
   }
   // ---- 문자 키워드 → 분류(카테고리) 자동 지정 규칙 (ledger_settings.extra.smsCategoryRules · DB 스키마 변경 없음) ----
   function smsCategoryRules() {
@@ -1620,7 +1636,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (bid && store && store.books && store.books.some(function (b) { return b.id === bid; })) return bid;
     var bn = String(rule.bookName || rule.book_name || '').trim();
     if (bn && store && store.books) {
-      var hit = store.books.filter(function (b) { return b.name === bn; })[0];
+      var hit = store.books.filter(function (b) { return b.name === bn || displayBookName(b) === bn || normKey(displayBookName(b)) === normKey(bn); })[0];
       if (hit) return hit.id;
     }
     return '';
@@ -1827,12 +1843,14 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return b;
   }
   function reportVisibleInBook(g, rp, bookId) {
+    if (isAllBooks(bookId)) return true;
     var gs = bookScopeOf(g);
     if (gs) return gs === bookId;
     var rs = bookScopeOf(rp);
     return !rs || rs === bookId;
   }
   function groupVisibleInBook(g, bookId) {
+    if (isAllBooks(bookId)) return true;
     var gs = bookScopeOf(g);
     if (gs) return gs === bookId;
     var rps = (g && g.reports) || [];
@@ -1840,6 +1858,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return rps.some(function (rp) { return reportVisibleInBook(g, rp, bookId); });
   }
   function hiddenReportEntries(groups, bookId) {
+    if (isAllBooks(bookId)) return [];
     var out = [];
     (groups || []).forEach(function (g) {
       if (!g) return;
@@ -1859,7 +1878,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
   function bookScopeOptionsHtml(selected) {
     var books = (store && store.books ? store.books : []).slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
-    return optionsHtml(books.map(function (b) { return [b.id, b.name]; }), selected || '', '모든 가계부');
+    return optionsHtml(books.map(function (b) { return [b.id, displayBookName(b)]; }), selected || '', '모든 가계부');
   }
 
   // ---- 7종 개편: 날짜별 내역 순서 · 카드 직접입력 텍스트 · 픽커 즐겨찾기 (ledger_settings.extra + localStorage) ----
@@ -2280,7 +2299,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     settingsTab: '',
     masterTab: 'categories',
     catOrderEdit: false,
-    bookId: BOOK_SOEUN,
+    bookId: loadUiBook() || BOOK_SOEUN,
     month: monthKeyOf(new Date()),
     selectedDate: todayYMD(),
     dailyDate: todayYMD(),
@@ -3182,7 +3201,37 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   // ===========================================================================
   // 3. 조회 헬퍼
   // ===========================================================================
-  function bookById(id) { return store.books.filter(function (b) { return b.id === id; })[0] || null; }
+  function displayBookName(bookOrName) {
+    var raw = (bookOrName && typeof bookOrName === 'object') ? bookOrName.name : bookOrName;
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    return BOOK_DISPLAY_NAME[s] || s;
+  }
+  function isAllBooks(bookId) { return bookId === ALL_BOOK_ID; }
+  function allBookVirtual() {
+    return { id: ALL_BOOK_ID, name: ALL_BOOK_NAME, color: ALL_BOOK_COLOR, sortOrder: 0, isDefault: false, isVirtual: true, description: '4개 가계부 합산 보기' };
+  }
+  function realBooksSorted() {
+    return (store && store.books ? store.books.slice() : []).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+  }
+  function switchBookList() { return [allBookVirtual()].concat(realBooksSorted()); }
+  function bookTxnMatch(t, bookId) { return isAllBooks(bookId) || (t && t.bookId === bookId); }
+  function resolveRealBookId(bookId, fallback) {
+    var exists = function (id) { return !!(id && !isAllBooks(id) && store && store.books && store.books.some(function (b) { return b.id === id; })); };
+    if (exists(bookId)) return bookId;
+    if (exists(fallback)) return fallback;
+    if (store && store.books && store.books.length) {
+      var def = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
+      if (def && def.id) return def.id;
+    }
+    return BOOK_SOEUN;
+  }
+  function loadUiBook() { try { return localStorage.getItem(LS_UI_BOOK) || ''; } catch (e) { return ''; } }
+  function saveUiBook(id) { try { if (id) localStorage.setItem(LS_UI_BOOK, id); } catch (e) { /* ignore */ } }
+  function bookById(id) {
+    if (isAllBooks(id)) return allBookVirtual();
+    return store.books.filter(function (b) { return b.id === id; })[0] || null;
+  }
   function catById(id) { return store.categories.filter(function (c) { return c.id === id; })[0] || null; }
   // ---- 분류 정렬 헬퍼: 모든 화면(분류 관리·선택 팝업·각종 분류 선택/필터)이 같은 순서를 쓰도록 단일화 ----
   //   대분류 순서 = 그룹 내 최소 sortOrder → 이름, 소분류 순서 = sortOrder → 이름.
@@ -3307,8 +3356,16 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function cardById(id) { return store.cards.filter(function (c) { return c.id === id; })[0] || null; }
   function txnById(id) { return store.transactions.filter(function (t) { return t.id === id; })[0] || null; }
 
-  function bookName(id) { var b = bookById(id); return b ? b.name : '가계부'; }
-  function bookColor(id) { var b = bookById(id); return b ? b.color : '#0f766e'; }
+  function bookName(id) {
+    if (isAllBooks(id)) return ALL_BOOK_NAME;
+    var b = bookById(id);
+    return b ? displayBookName(b) : '가계부';
+  }
+  function bookColor(id) {
+    if (isAllBooks(id)) return ALL_BOOK_COLOR;
+    var b = bookById(id);
+    return b ? b.color : '#0f766e';
+  }
   function catLabel(id) { var c = catById(id); return c ? c.parent + ' · ' + c.name : '분류 없음'; }
   function catEmoji(id) { var c = catById(id); return c ? (PARENT_EMOJI[c.parent] || '📌') : '📌'; }
   function txnTitle(t) { return t.merchant || (t.categoryId ? catLabel(t.categoryId) : (t.memo || KIND_LABEL[t.kind])); }
@@ -3533,7 +3590,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
   function txnsFor(bookId, from, to) {
     return store.transactions.filter(function (t) {
-      return (bookId === 'all' || t.bookId === bookId) && t.date >= from && t.date <= to;
+      return (isAllBooks(bookId) || bookId === 'all' || t.bookId === bookId) && t.date >= from && t.date <= to;
     });
   }
   function summarize(txns) {
@@ -3693,7 +3750,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
               '<p class="note">로그인하면 부부가 함께 쓰는 <b>실제 Supabase DB(ledger_* 테이블)</b>를 읽고 쓰며, Realtime 실시간 반영 + 탭 복귀·포커스 시 즉시 동기화 + 30초 백업 동기화로 최신 상태를 유지합니다.</p>' +
               '<div class="login-adv-sep"></div>' +
               '<ul class="login-list">' +
-                '<li><span>📒</span><span>가계부 4개(소은가게부 · 고정지출 · 은호 · 소이) 전환과 상단 수입/지출/합계 요약</span></li>' +
+                '<li><span>📒</span><span>가계부 4개(공용 · 고정 · 은호 · 소이)와 통합 보기 전환 · 상단 수입/지출/합계 요약</span></li>' +
                 '<li><span>📅</span><span>달력 · 일일 내역 · 검색 · 자산 · 카드 실적/즉시결제 정산판 · 예산 · 통계 · 보고서</span></li>' +
                 '<li><span>⚡</span><span>신규 내역 · TODO · 메모 빠른 입력, 문자 규칙 테스터, Excel 백업/복원</span></li>' +
               '</ul>' +
@@ -3805,6 +3862,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     notifResetSession();
     notifEnsureInit();
     renderApp();
+    window.scrollTo(0, 0);
     triggerAutoPostRecurring(ui.month, 'enter');
   }
 
@@ -3822,6 +3880,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     notifResetSession();
     notifEnsureInit();
     renderApp();
+    window.scrollTo(0, 0);
     triggerAutoPostRecurring(ui.month, 'enter');
   }
 
@@ -3895,10 +3954,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function renderSidebar() {
     var h = '';
     h += '<div class="side-brand"><div class="logo">' + svgIcon('book') + '</div><div class="side-brand-txt"><div class="name">' + esc(store.settings.householdName || '우리 가계부') + '</div><div class="sub">부부 전용 가계부</div></div></div>';
-    // 데스크탑 사이드 가계부 전환 탭
+    // 데스크탑 사이드 가계부 전환 탭 — 통합 · 공용 · 고정 · 은호 · 소이
     h += '<div class="side-books" role="tablist" aria-label="가계부 전환">';
-    store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).forEach(function (b) {
-      h += '<button type="button" class="side-item' + (b.id === ui.bookId ? ' active' : '') + '" style="--book-color:' + esc(b.color || '#0f766e') + '" data-action="set-book" data-book="' + esc(b.id) + '"><span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="grow ellipsis">' + esc(b.name) + '</span></button>';
+    switchBookList().forEach(function (b) {
+      h += '<button type="button" class="side-item' + (b.id === ui.bookId ? ' active' : '') + '" style="--book-color:' + esc(b.color || '#0f766e') + '" data-action="set-book" data-book="' + esc(b.id) + '"><span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="grow ellipsis">' + esc(displayBookName(b)) + '</span></button>';
     });
     h += '</div>';
     h += '<button type="button" class="btn primary side-add" id="sideQuickAdd" data-action="quick-tx"><span aria-hidden="true">＋</span> 내역 추가</button>';
@@ -3936,17 +3995,17 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
 
   function renderTopbar() {
-    var books = store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
+    var books = switchBookList();
     var h = '';
     h += '<div class="app-header">' +
       '<div class="book-tabs" role="tablist" aria-label="가계부 선택">' +
         books.map(function (b) {
           var active = b.id === ui.bookId;
-          return '<button type="button" class="book-chip' + (active ? ' active' : '') + '" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" data-action="set-book" data-book="' + esc(b.id) + '" style="--book-color:' + esc(b.color || '#0f766e') + '">' +
-            '<span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="ellipsis">' + esc(b.name) + '</span></button>';
+          return '<button type="button" class="book-chip' + (b.isVirtual ? ' book-chip-all' : '') + (active ? ' active' : '') + '" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" data-action="set-book" data-book="' + esc(b.id) + '" style="--book-color:' + esc(b.color || '#0f766e') + '">' +
+            '<span class="dot" style="background:' + esc(b.color || '#0f766e') + '"></span><span class="ellipsis">' + esc(displayBookName(b)) + '</span></button>';
         }).join('') +
         '<select id="bookSelect" class="book-select-sr" data-header="book" aria-label="가계부 선택" tabindex="-1">' +
-          books.map(function (b) { return '<option value="' + esc(b.id) + '"' + (b.id === ui.bookId ? ' selected' : '') + '>' + esc(b.name) + '</option>'; }).join('') +
+          books.map(function (b) { return '<option value="' + esc(b.id) + '"' + (b.id === ui.bookId ? ' selected' : '') + '>' + esc(displayBookName(b)) + '</option>'; }).join('') +
         '</select>' +
       '</div>' +
       '<div class="header-tools">' +
@@ -4164,7 +4223,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   function moveDayTxn(id, dir, ds) {
     if (!id || !ds) return;
-    var list = orderedDayTxns(ds, store.transactions.filter(function (t) { return t.bookId === ui.bookId && t.date === ds; }));
+    var list = orderedDayTxns(ds, store.transactions.filter(function (t) { return bookTxnMatch(t, ui.bookId) && t.date === ds; }));
     var ids = list.map(function (t) { return t.id; });
     var idx = ids.indexOf(id);
     var next = idx + dir;
@@ -4224,7 +4283,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var amountCls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'ink2';
     var sign = t.kind === 'income' ? '+' : t.kind === 'expense' ? '−' : '';
     var catName = c ? (c.parent + ' · ' + c.name) : (t.kind === 'transfer' ? '이체' : '분류 없음');
-    var meta = '<span class="badge cat-solid">' + esc(catName) + '</span>';
+    var bookBadgeHtml = '';
+    if (opts.showBook) {
+      var bc = bookColor(t.bookId);
+      bookBadgeHtml = '<span class="badge book-badge" data-book-id="' + esc(t.bookId) + '" style="color:' + bc + ';border-color:' + bc + ';background:' + bc + '14">' + esc(bookName(t.bookId)) + '</span>';
+    }
+    var meta = bookBadgeHtml + '<span class="badge cat-solid">' + esc(catName) + '</span>';
     (t.tags || []).forEach(function (tg) {
       var tc = tagColor(tg);
       meta += '<span class="badge tag-dash" style="color:' + tc + ';border-color:' + tc + ';background:' + tc + '12">#' + esc(tg) + '</span>';
@@ -4234,7 +4298,6 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var extras = [];
     if (opts.showDate) extras.push(t.date + (t.time ? ' ' + t.time : ''));
     else if (t.time) extras.push(t.time);
-    if (opts.showBook) extras.push(bookName(t.bookId));
     var cardObj = t.cardId ? cardById(t.cardId) : null;
     var pay = cardObj ? cardObj.name : (t.cardText || (t.assetId ? (assetById(t.assetId) ? assetById(t.assetId).name : '자산') : ''));
     if (t.kind === 'transfer' && t.toAssetId) pay += ' → ' + (assetById(t.toAssetId) ? assetById(t.toAssetId).name : '');
@@ -4361,7 +4424,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var isMove = mode === 'move';
     var n = ui.select.ids.length;
     var list = bulkSelectedTxns();
-    var defBook = (list.length && list[0].bookId) || ui.bookId;
+    var defBook = resolveRealBookId((list.length && list[0].bookId) || ui.bookId);
     var defDate = bulkTargetDateDefault(list);
     var note = isMove
       ? '선택한 ' + n + '건을 대상 가계부·날짜로 이동합니다. 가계부가 바뀌면 지금 보는 목록에서 빠집니다.'
@@ -4402,7 +4465,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
   function dayPanelHtml() {
     var ds = ui.selectedDate;
-    var rawTxns = store.transactions.filter(function (t) { return t.bookId === ui.bookId && t.date === ds; });
+    var allMode = isAllBooks(ui.bookId);
+    var rawTxns = store.transactions.filter(function (t) { return bookTxnMatch(t, ui.bookId) && t.date === ds; });
     var txns = orderedDayTxns(ds, rawTxns);
     var s = summarize(txns);
     var selecting = selectionOn('day');
@@ -4411,6 +4475,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '<div class="day-head-left">' +
         '<span class="day-dot" style="background:' + esc(bookColor(ui.bookId)) + '"></span>' +
         '<b class="day-title">' + esc(dateLabelKo(ds)) + '</b>' +
+        (allMode ? '<span class="badge accent day-all-badge">통합</span>' : '') +
         '<span class="day-count">' + txns.length + '건</span>' +
         (txns.length ? '<span class="day-sums">' + (s.income > 0 ? '<span class="inc">+' + fmtNum(s.income) + '</span> ' : '') + (s.expense > 0 ? '<span class="exp">−' + fmtNum(s.expense) + '</span>' : '') + '</span>' : '') +
       '</div>' +
@@ -4427,10 +4492,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     } else {
       if (editing) h += '<div class="day-edit-hint">↑ ↓ 로 순서를 바꾸세요 · 왼쪽으로 밀면 삭제 버튼</div>';
       if (selecting) {
-        h += '<div class="tx-list">' + txns.map(function (t) { return txItemHtml(t, { selectable: true }); }).join('') + '</div>';
+        h += '<div class="tx-list">' + txns.map(function (t) { return txItemHtml(t, { selectable: true, showBook: allMode }); }).join('') + '</div>';
       } else {
         h += '<div class="tx-list' + (editing ? ' day-edit' : '') + '">' + txns.map(function (t, idx) {
-          return swipeItemHtml(t, { settle: true, editTools: editing, canUp: idx > 0, canDown: idx < txns.length - 1 });
+          return swipeItemHtml(t, { settle: true, showBook: allMode, editTools: editing, canUp: idx > 0, canDown: idx < txns.length - 1 });
         }).join('') + '</div>';
       }
     }
@@ -4470,7 +4535,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       cells = cells.slice(0, -7);
     }
 
-    var bookTxns = store.transactions.filter(function (t) { return t.bookId === ui.bookId; });
+    var bookTxns = store.transactions.filter(function (t) { return bookTxnMatch(t, ui.bookId); });
     var byDate = {};
     bookTxns.forEach(function (t) { (byDate[t.date] = byDate[t.date] || []).push(t); });
 
@@ -4601,7 +4666,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   // ===========================================================================
   function viewDaily() {
     var range = periodRange(ui.month);
-    var all = store.transactions.filter(function (t) { return t.bookId === ui.bookId && t.date >= range.from && t.date <= range.to; });
+    var allMode = isAllBooks(ui.bookId);
+    var all = store.transactions.filter(function (t) { return bookTxnMatch(t, ui.bookId) && t.date >= range.from && t.date <= range.to; });
     var byDate = {};
     all.forEach(function (t) { (byDate[t.date] = byDate[t.date] || []).push(t); });
     var dates = Object.keys(byDate).sort(function (a, b) { return a < b ? 1 : a > b ? -1 : 0; });
@@ -4611,7 +4677,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var h = '';
     h += '<div class="card daily-head-card">' +
       '<div class="between wrap mb8">' +
-        '<div class="row"><span class="dot" style="background:' + esc(bookColor(ui.bookId)) + '"></span><h3>📋 ' + esc(bookName(ui.bookId)) + ' · ' + esc(monthLabel(ui.month)) + ' 일일 내역</h3></div>' +
+        '<div class="row"><span class="dot" style="background:' + esc(bookColor(ui.bookId)) + '"></span><h3>📋 ' + esc(bookName(ui.bookId)) + ' · ' + esc(monthLabel(ui.month)) + ' 일일 내역</h3>' + (allMode ? '<span class="badge accent day-all-badge">4개 합산</span>' : '') + '</div>' +
         '<div class="row">' +
           (all.length ? '<button type="button" class="btn sm' + (selecting ? ' primary' : '') + '" data-action="select-mode" data-scope="daily">' + (selecting ? '선택 중' : '선택') + '</button>' : '') +
           '<button type="button" class="btn primary sm" data-action="tx-add-date" data-date="' + esc(addDate) + '">＋ 내역 추가</button>' +
@@ -4639,8 +4705,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '</div>' +
         '</div>' +
         '<div class="tx-list">' + (selecting
-          ? list.map(function (t) { return txItemHtml(t, { selectable: true }); }).join('')
-          : list.map(function (t) { return swipeItemHtml(t, { settle: true }); }).join('')) + '</div>' +
+          ? list.map(function (t) { return txItemHtml(t, { selectable: true, showBook: allMode }); }).join('')
+          : list.map(function (t) { return swipeItemHtml(t, { settle: true, showBook: allMode }); }).join('')) + '</div>' +
       '</div>';
     });
     return h;
@@ -4690,7 +4756,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var bookOpts = '<option value="book"' + (q.scope === 'book' ? ' selected' : '') + '>' + esc(bookName(ui.bookId)) + ' (현재 가계부)</option>' +
       '<option value="all"' + (q.scope === 'all' ? ' selected' : '') + '>전체 가계부</option>' +
       store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).map(function (b) {
-        return '<option value="' + esc(b.id) + '"' + (q.scope === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+        return '<option value="' + esc(b.id) + '"' + (q.scope === b.id ? ' selected' : '') + '>' + esc(displayBookName(b)) + '</option>';
       }).join('');
     var regOpts = optionsHtml([['은호', '은호'], ['소이', '소이'], ['공용', '공용']], q.registrant, '전체 등록자');
 
@@ -4722,7 +4788,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var min = q.min !== '' ? Number(q.min) : null;
     var max = q.max !== '' ? Number(q.max) : null;
     var list = store.transactions.filter(function (t) {
-      if (q.scope === 'book' && t.bookId !== ui.bookId) return false;
+      if (q.scope === 'book' && !isAllBooks(ui.bookId) && t.bookId !== ui.bookId) return false;
       if (q.scope && q.scope !== 'book' && q.scope !== 'all' && t.bookId !== q.scope) return false;
       if (q.from && t.date < q.from) return false;
       if (q.to && t.date > q.to) return false;
@@ -4764,7 +4830,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       Object.keys(groups).forEach(function (d) {
         var daySum = summarize(groups[d]);
         h += '<div class="date-group-title"><span>' + esc(dateLabelKo(d)) + '</span><span class="muted small">' + (daySum.income > 0 ? '<span class="inc">+' + fmtNum(daySum.income) + '</span> ' : '') + (daySum.expense > 0 ? '<span class="exp">−' + fmtNum(daySum.expense) + '</span>' : '') + '</span></div>';
-        h += '<div class="tx-list">' + groups[d].map(function (t) { return txItemHtml(t, { showBook: q.scope !== 'book' }); }).join('') + '</div>';
+        h += '<div class="tx-list">' + groups[d].map(function (t) { return txItemHtml(t, { showBook: q.scope !== 'book' || isAllBooks(ui.bookId) }); }).join('') + '</div>';
       });
     }
     h += '</div>';
@@ -4915,10 +4981,24 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   // ===========================================================================
   function viewBudgets() {
     var range = periodRange(ui.month);
+    var allMode = isAllBooks(ui.bookId);
     var txns = txnsFor(ui.bookId, range.from, range.to);
-    var budgets = store.budgets.filter(function (b) { return b.bookId === ui.bookId && b.month === ui.month; });
-    var totalBudget = budgets.filter(function (b) { return !b.categoryId; })[0] || null;
-    var catBudgets = budgets.filter(function (b) { return !!b.categoryId; });
+    var monthBudgets = store.budgets.filter(function (b) { return b.month === ui.month && (allMode || b.bookId === ui.bookId); });
+    var totalBudget = null, catBudgets = [];
+    if (allMode) {
+      var totalSum = monthBudgets.filter(function (b) { return !b.categoryId; }).reduce(function (s, b) { return s + (Number(b.amount) || 0); }, 0);
+      if (totalSum > 0) totalBudget = { id: '', amount: totalSum, _agg: true };
+      var catAgg = {};
+      monthBudgets.forEach(function (b) {
+        if (!b.categoryId) return;
+        if (!catAgg[b.categoryId]) catAgg[b.categoryId] = { id: '', categoryId: b.categoryId, amount: 0, _agg: true };
+        catAgg[b.categoryId].amount += Number(b.amount) || 0;
+      });
+      catBudgets = Object.keys(catAgg).map(function (k) { return catAgg[k]; });
+    } else {
+      totalBudget = monthBudgets.filter(function (b) { return !b.categoryId; })[0] || null;
+      catBudgets = monthBudgets.filter(function (b) { return !!b.categoryId; });
+    }
 
     function spentFor(pred) {
       var sum = 0;
@@ -4932,16 +5012,17 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var h = '';
     h += '<div class="card">' +
       '<div class="between wrap mb8">' +
-        '<div class="row"><button type="button" class="btn sm" data-action="month-prev" aria-label="이전 달">‹</button><b class="nowrap">' + esc(monthLabel(ui.month)) + ' 예산</b><button type="button" class="btn sm" data-action="month-next" aria-label="다음 달">›</button></div>' +
+        '<div class="row"><button type="button" class="btn sm" data-action="month-prev" aria-label="이전 달">‹</button><b class="nowrap">' + esc(monthLabel(ui.month)) + ' 예산</b><button type="button" class="btn sm" data-action="month-next" aria-label="다음 달">›</button>' + (allMode ? ' <span class="badge accent">통합 · 4개 합산</span>' : '') + '</div>' +
         '<button type="button" class="btn sm primary" data-action="budget-add">＋ 예산 항목</button>' +
-      '</div>';
+      '</div>' +
+      (allMode ? '<p class="note mb8">통합 보기에는 4개 가계부의 예산을 합산해 보여요. 개별 수정·삭제는 해당 가계부를 선택한 뒤 할 수 있어요.</p>' : '');
     if (totalBudget) {
       var spentAll = spentFor(function () { return true; });
       var pctAll = totalBudget.amount > 0 ? Math.round(spentAll / totalBudget.amount * 100) : 0;
       h += '<div class="between"><div><div class="small muted">' + esc(bookName(ui.bookId)) + ' · 총 예산</div>' +
         '<div class="bold num" style="font-size:20px">' + fmtWon(spentAll) + ' <span class="muted small">/ ' + fmtWon(totalBudget.amount) + '</span></div></div>' +
         '<div class="right"><div class="bold ' + (pctAll >= 100 ? 'exp' : pctAll >= 70 ? 'warnc' : 'okc') + '">' + pctAll + '%</div>' +
-        '<button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(totalBudget.id) + '">수정</button></div></div>' +
+        (totalBudget._agg ? '' : '<button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(totalBudget.id) + '">수정</button>') + '</div></div>' +
         '<div class="progress mt8 ' + (pctAll >= 100 ? 'over' : pctAll >= 70 ? 'warn' : '') + '"><span style="width:' + Math.min(100, pctAll) + '%"></span></div>' +
         '<div class="small mt4 ' + (pctAll >= 100 ? 'exp' : 'muted') + '">' + (pctAll >= 100 ? '초과 ' + fmtWon(spentAll - totalBudget.amount) : '남은 예산 ' + fmtWon(totalBudget.amount - spentAll)) + '</div>';
     } else {
@@ -4966,7 +5047,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<div class="right"><div class="bold num">' + fmtWon(spent) + ' <span class="muted small">/ ' + fmtWon(b.amount) + '</span></div>' +
           '<div class="small ' + (over ? 'exp' : pct >= 70 ? 'warnc' : 'okc') + '">' + pct + '%' + (over ? ' · 초과 ' + fmtWon(spent - b.amount) : '') + '</div></div></div>' +
           '<div class="progress mt8 ' + (over ? 'over' : pct >= 70 ? 'warn' : '') + '"><span style="width:' + Math.min(100, pct) + '%"></span></div>' +
-          '<div class="row mt4" style="justify-content:flex-end"><button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(b.id) + '">수정</button><button type="button" class="btn xs danger" data-action="budget-delete" data-id="' + esc(b.id) + '">삭제</button></div>' +
+          '<div class="row mt4" style="justify-content:flex-end">' + (b._agg ? '<span class="small muted">합산</span>' : '<button type="button" class="btn xs" data-action="budget-edit" data-id="' + esc(b.id) + '">수정</button><button type="button" class="btn xs danger" data-action="budget-delete" data-id="' + esc(b.id) + '">삭제</button>') + '</div>' +
         '</div>';
       });
     }
@@ -4979,6 +5060,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   // ===========================================================================
   function statsKindLabel(k) { return KIND_LABEL[k] || k; }
   function statsUserAllowed(t) {
+    if (isAllBooks(ui.bookId)) return true; // 통합 보기 = 4개 가계부 전체 합산
     var o = ownerOfTxn(t);
     if (o === '공용') return true;
     var f = ui.statsUsers || {};
@@ -5264,7 +5346,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       (list.length ? ' <span class="small muted">지출 ' + fmtWon(s.expense) + '</span>' : '') +
       '</div><button type="button" class="btn xs" data-action="stats-drill-clear">닫기</button></div>';
     if (!list.length) h += '<div class="empty">해당 분류의 거래가 없어요.</div>';
-    else h += '<div class="tx-list">' + list.slice(0, 60).map(function (t) { return txItemHtml(t, { showDate: true }); }).join('') + '</div>' + (list.length > 60 ? '<p class="note mt4">최근 60건만 표시합니다 (전체 ' + list.length + '건).</p>' : '');
+    else h += '<div class="tx-list">' + list.slice(0, 60).map(function (t) { return txItemHtml(t, { showDate: true, showBook: isAllBooks(ui.bookId) }); }).join('') + '</div>' + (list.length > 60 ? '<p class="note mt4">최근 60건만 표시합니다 (전체 ' + list.length + '건).</p>' : '');
     h += '</div>';
     return h;
   }
@@ -5327,7 +5409,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var rr = periodRange(mk);
       var sum = 0, cnt = 0;
       store.transactions.forEach(function (t) {
-        if (t.bookId !== ui.bookId || t.date < rr.from || t.date > rr.to) return;
+        if (!bookTxnMatch(t, ui.bookId) || t.date < rr.from || t.date > rr.to) return;
         if (!(t.tags || []).length) return;
         if (rf.length && !(t.tags || []).some(function (x) { return rf.indexOf(x) >= 0; })) return;
         if (t.kind === 'expense') { sum += t.amount; cnt += 1; }
@@ -5502,7 +5584,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var trend = months6.map(function (mk) {
       var r6 = periodRange(mk), sum = 0, cnt = 0;
       store.transactions.forEach(function (t) {
-        if (t.bookId !== ui.bookId || t.kind !== 'expense' || t.date < r6.from || t.date > r6.to) return;
+        if (!bookTxnMatch(t, ui.bookId) || t.kind !== 'expense' || t.date < r6.from || t.date > r6.to) return;
         if (rf.length && !(t.tags || []).some(function (x) { return rf.indexOf(x) >= 0; })) return;
         if (report && report.excludeCardTag && isCardTagTxn(t)) return;
         sum += t.amount; cnt += 1;
@@ -5672,7 +5754,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '</div>';
     });
     h += '</div>';
-    h += '<div class="tx-list ctd-tx-list">' + list.slice(0, 40).map(function (t) { return txItemHtml(t, { showDate: true }); }).join('') + '</div>' +
+    h += '<div class="tx-list ctd-tx-list">' + list.slice(0, 40).map(function (t) { return txItemHtml(t, { showDate: true, showBook: isAllBooks(ui.bookId) }); }).join('') + '</div>' +
       (list.length > 40 ? '<p class="note mt4">최근 40건만 표시합니다 (전체 ' + list.length + '건).</p>' : '');
     h += '</div>';
     return h;
@@ -5908,7 +5990,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '</div>' +
         '<div class="cat-drill-list tx-list" id="catDrillList">';
     if (!d.rows.length) h += '<div class="empty">' + (isCard ? '이 카드에 해당하는 내역이 없어요.' : '이 분류에 해당하는 내역이 없어요.') + '</div>';
-    else d.rows.forEach(function (t) { h += txItemHtml(t, { showDate: true }); });
+    else d.rows.forEach(function (t) { h += txItemHtml(t, { showDate: true, showBook: isAllBooks(ui.bookId) }); });
     h += '</div>';
     if (d.rows.length) h += '<p class="note mt8 cat-drill-note">내역을 탭하면 수정 · 삭제할 수 있어요.</p>';
     h += '</div></div>';
@@ -5969,8 +6051,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var hiddenEntries = hiddenReportEntries(sortedGroups, bookId);
     var PERIOD_LABEL = TAG_PERIOD_LABEL;
     var tab = ui.tagReportTab || 'category';
+    var bookSub = isAllBooks(bookId) ? '통합 · 4개 가계부 합산' : bookName(bookId);
     var h = '<div class="card">' +
-      '<div class="between wrap mb8"><h3>🏷️ 보고서 <span class="muted small">' + esc(bookName(bookId)) + '</span></h3>' +
+      '<div class="between wrap mb8"><h3>🏷️ 보고서 <span class="muted small report-book-sub">' + esc(bookSub) + '</span></h3>' +
       '<div class="row">' +
       (hiddenEntries.length ? '<button type="button" class="btn sm" data-action="tag-hidden-open" aria-label="숨긴 보고서 보기">숨긴 보고서 <span class="badge">' + hiddenEntries.length + '</span></button>' : '') +
       '<button type="button" class="btn sm' + (ui.tagReportEdit ? ' primary' : '') + '" data-action="tag-report-edit-toggle">' + (ui.tagReportEdit ? '순서 편집 중' : '순서 편집') + '</button>' +
@@ -6589,7 +6672,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var sumOf = function (arr) { return arr.reduce(function (s, r) { return s + (Number(r.amount) || 0); }, 0); };
 
     // 유형(지출/수입) 필터 · 상태(사용 중/미사용) 필터 · 유형별 사용 중 합계 요약
-    var h = '<div class="card mt8 rec-card"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정지출 가계부에 매월 반영할 항목입니다. <b>자동 반영</b>을 켠 활성 규칙은 로그인·데이터 로드·월/가계부 전환 시 반영일(말일 보정)이 지나면 자동으로 거래가 생성됩니다. “이번 달 반영”은 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래를 생성합니다.</p></div>' +
+    var h = '<div class="card mt8 rec-card"><div class="between mb8"><div><h3>📆 고정 금액 관리 <span class="muted small">매월 반복</span></h3><p class="note">고정 가계부에 매월 반영할 항목입니다. <b>자동 반영</b>을 켠 활성 규칙은 로그인·데이터 로드·월/가계부 전환 시 반영일(말일 보정)이 지나면 자동으로 거래가 생성됩니다. “이번 달 반영”은 선택한 달(' + esc(monthLabel(ui.month)) + ')에 거래를 생성합니다.</p></div>' +
       '<div class="row wrap rec-head-actions"><button type="button" class="btn sm primary" data-action="rec-post-all">이번 달 고정지출 반영</button><button type="button" class="btn sm" data-action="rec-add">＋ 고정 금액 추가</button></div></div>';
     h += '<div class="rec-filters">' +
       '<div class="seg rec-kind-seg" role="tablist" aria-label="고정 금액 유형">' + kindDefs.map(function (d) {
@@ -6665,9 +6748,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var h = '';
     // 1) 통합 문자 자동화 규칙 — 제목 치환 · 가계부 이동 · 분류 자동 지정을 키워드 하나로 한 번에
     var uniGroups = smsUnifiedGroups();
-    h += '<div class="card mt8 sms-unified-card"><div class="between mb8"><div><h3>💬 문자 자동화 규칙</h3><p class="note">키워드 하나로 <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b>을 한 번에 설정합니다. 예: “에버온” → 제목 “전기차 충전” / 소은가게부 / 교통 &gt; 전기차 충전비. 키워드와 함께 세 가지 중 원하는 것만 골라 채워도 됩니다.</p></div>' +
+    h += '<div class="card mt8 sms-unified-card"><div class="between mb8"><div><h3>💬 문자 자동화 규칙</h3><p class="note">키워드 하나로 <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b>을 한 번에 설정합니다. 예: “에버온” → 제목 “전기차 충전” / 공용 / 교통 &gt; 전기차 충전비. 키워드와 함께 세 가지 중 원하는 것만 골라 채워도 됩니다.</p></div>' +
       '<button type="button" class="btn sm primary" data-action="sms-unified-add">＋ 규칙 추가</button></div><div class="master-list">';
-    if (!uniGroups.length) h += '<div class="empty">등록된 문자 자동화 규칙이 없어요. 예: “에버온” → 전기차 충전 / 소은가게부 / 교통 &gt; 전기차 충전비</div>';
+    if (!uniGroups.length) h += '<div class="empty">등록된 문자 자동화 규칙이 없어요. 예: “에버온” → 전기차 충전 / 공용 / 교통 &gt; 전기차 충전비</div>';
     uniGroups.forEach(function (g, i) {
       var bookLabel = g.bookId ? bookName(g.bookId) : '';
       var catLabel = smsUnifiedCategoryText(g);
@@ -7099,7 +7182,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     if (!t) { openNotifSheet(); return; }
     notifMarkRead([id]);
     closeModal();
-    if (bookById(t.bookId)) ui.bookId = t.bookId;
+    if (!isAllBooks(ui.bookId) && bookById(t.bookId)) { ui.bookId = t.bookId; saveUiBook(ui.bookId); }
     var dm = String(t.date || '').slice(0, 7);
     if (dm) ui.month = dm;
     ui.selectedDate = t.date || ui.selectedDate;
@@ -7158,7 +7241,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         }
       } catch (e) { /* ignore */ }
     }
-    document.title = (store.settings.householdName || '우리 가계부') + ' · ' + (bookById(ui.bookId) ? bookById(ui.bookId).name : '');
+    document.title = (store.settings.householdName || '우리 가계부') + ' · ' + (isAllBooks(ui.bookId) || bookById(ui.bookId) ? bookName(ui.bookId) : '');
   }
 
   function renderView() {
@@ -7227,7 +7310,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     return optionsHtml(store.cards.filter(function (c) { return c.active !== false; }).map(function (c) { return [c.id, c.name]; }), selectedId, '카드 없음');
   }
   function bookOptionsHtml(selectedId) {
-    return optionsHtml(store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).map(function (b) { return [b.id, b.name]; }), selectedId);
+    return optionsHtml(store.books.slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }).map(function (b) { return [b.id, displayBookName(b)]; }), selectedId);
   }
 
   // ===========================================================================
@@ -7783,7 +7866,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var date = String(fd.get('dateInput') || '').trim();
     var amount = parseAmountValue(fd.get('amount'));
     if (!date || !amount || amount <= 0) { showFormError(form, '날짜와 0보다 큰 금액을 입력해 주세요.'); return; }
-    var bookId = String(fd.get('bookId') || ui.bookId);
+    var bookId = String(fd.get('bookId') || '');
+    if (!bookId || isAllBooks(bookId) || !store.books.some(function (b) { return b.id === bookId; })) bookId = BOOK_SOEUN;
     var categoryId = String(fd.get('categoryId') || '') || null;
     var assetId = String(fd.get('assetId') || '') || null;
     var cardId = String(fd.get('cardId') || '') || null;
@@ -7866,7 +7950,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function entryFavItems(kind) {
     var useCount = {};
     store.transactions.forEach(function (t) {
-      if (t.bookId !== ui.bookId || t.kind !== kind || !t.categoryId) return;
+      if (!bookTxnMatch(t, ui.bookId) || t.kind !== kind || !t.categoryId) return;
       useCount[t.categoryId] = (useCount[t.categoryId] || 0) + 1;
     });
     var cats = store.categories.filter(function (c) { return c.active !== false && c.kind === kind && c.name; })
@@ -7880,7 +7964,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
       return (b.createdAt || '') < (a.createdAt || '') ? -1 : 1;
     }).forEach(function (t) {
-      if (t.bookId !== ui.bookId) return;
+      if (!bookTxnMatch(t, ui.bookId)) return;
       (t.tags || []).forEach(function (tg) {
         if (!tagCount[tg]) tagRecent.push(tg);
         tagCount[tg] = (tagCount[tg] || 0) + 1;
@@ -7929,7 +8013,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     opts = opts || {};
     var st = txEntry;
     var kind = st.kind || 'expense';
-    var bookId = opts.bookId || ui.bookId;
+    var bookId = resolveRealBookId(opts.bookId || ui.bookId);
     var date = st.date;
     var h = '<div class="modal-backdrop entry-backdrop" data-action="modal-close"><div class="modal entry-modal" id="txEntry" role="dialog" aria-modal="true">' +
       '<form data-form="tx" id="txEntryForm" data-entry="1" novalidate>' +
@@ -8020,7 +8104,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   }
 
   function openTxnEntry(opts) {
-    opts = opts || {};
+    opts = Object.assign({}, opts || {});
+    // 통합(__all__) 상태에서 + 를 눌러도 실제 저장 가계부는 공용(BOOK_SOEUN) 기본값
+    opts.bookId = resolveRealBookId(opts.bookId || ui.bookId);
     closeTxPicker();
     txEntry = {
       kind: opts.kind || 'expense', date: opts.date || ui.selectedDate || todayYMD(),
@@ -8457,7 +8543,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
             '<div class="form-grid two">' +
               '<div class="field"><label>마감일 (선택)</label><input type="date" class="input" name="dueDate" value="' + esc(td && td.dueDate ? td.dueDate : '') + '"></div>' +
               '<div class="field"><label>우선순위</label><select class="select" name="priority">' + optionsHtml([[1, '높음 🔴'], [2, '보통'], [3, '낮음 ⚪']], td ? td.priority : 2) + '</select></div>' +
-              '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), td ? td.bookId : ui.bookId, '가계부 없음') + '</select></div>' +
+              '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, displayBookName(b)]; }), td ? td.bookId : resolveRealBookId(ui.bookId), '가계부 없음') + '</select></div>' +
               '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(td && td.tags ? td.tags.join(', ') : '') + '"></div>' +
             '</div>' +
             '<div class="field"><label>메모 (선택)</label><input class="input" name="memo" maxlength="200" value="' + esc(td ? td.memo : '') + '"></div>' +
@@ -8477,7 +8563,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       title: m ? (m.title || '') : '',
       body: m ? (m.body || '') : '',
       pinned: !!(m && m.pinned),
-      bookId: m ? (m.bookId || '') : (ui.bookId || ''),
+      bookId: m ? (m.bookId || '') : resolveRealBookId(ui.bookId),
       tags: m && m.tags ? m.tags.join(', ') : ''
     };
     memoEditorState = { id: m ? m.id : '', origin: origin, initial: init };
@@ -8500,7 +8586,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
             '<div class="memo-extra-body">' +
               '<label class="row small bold memo-pin" style="cursor:pointer"><input type="checkbox" name="pinned"' + (init.pinned ? ' checked' : '') + '> 상단에 고정</label>' +
               '<div class="memo-extra-grid">' +
-                '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), init.bookId, '가계부 없음') + '</select></div>' +
+                '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, displayBookName(b)]; }), init.bookId, '가계부 없음') + '</select></div>' +
                 '<div class="field"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(init.tags) + '"></div>' +
               '</div>' +
             '</div>' +
@@ -8557,7 +8643,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<div class="field"><label>대분류</label><input class="input" name="parent" list="parentList" maxlength="40" required value="' + esc(c ? c.parent : lockedParent) + '" placeholder="예: 식비"' + (lockedParent ? ' readonly aria-readonly="true"' : '') + '><datalist id="parentList">' + parentOpts.map(function (p) { return '<option value="' + esc(p[0]) + '"></option>'; }).join('') + '</datalist></div>' +
           '<div class="field"><label>소분류</label><input class="input" name="name" maxlength="40" required value="' + esc(c ? c.name : '') + '" placeholder="예: 마트·장보기"></div>' +
           '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입'], ['both', '공용']], c ? c.kind : 'expense') + '</select></div>' +
-          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), c ? (c.bookId || '') : '', '모든 가계부 공통') + '</select></div>' +
+          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, displayBookName(b)]; }), c ? (c.bookId || '') : '', '모든 가계부 공통') + '</select></div>' +
         '</div>' +
         '<div class="form-error alert err mt8 hide"></div>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
@@ -8576,7 +8662,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
           '<div class="field"><label>발급사</label><select class="select" name="issuer">' + optionsHtml(ISSUERS.map(function (x) { return [x, x]; }), c ? c.issuer : '신한') + '</select></div>' +
           '<div class="field"><label>종류</label><select class="select" name="type">' + optionsHtml(Object.keys(CARD_TYPE_LABEL).map(function (k) { return [k, CARD_TYPE_LABEL[k]]; }), c ? c.type : 'credit') + '</select></div>' +
           '<div class="field"><label>끝 4자리 (선택)</label><input class="input" name="last4" maxlength="4" pattern="[0-9]{0,4}" value="' + esc(c ? c.last4 : '') + '" placeholder="1234"></div>' +
-          '<div class="field"><label>기본 가계부 (문자 인식 시 귀속)</label><select class="select" name="defaultBookId">' + optionsHtml(store.books.map(function (b) { return [b.id, b.name]; }), c ? c.defaultBookId : ui.bookId, '기본 가계부 사용') + '</select></div>' +
+          '<div class="field"><label>기본 가계부 (문자 인식 시 귀속)</label><select class="select" name="defaultBookId">' + optionsHtml(store.books.map(function (b) { return [b.id, displayBookName(b)]; }), c ? c.defaultBookId : resolveRealBookId(ui.bookId), '기본 가계부 사용') + '</select></div>' +
           '<div class="field"><label>월 실적 목표 (원)</label><input type="number" class="input" name="monthlyTarget" step="1000" value="' + esc(c ? c.monthlyTarget : 0) + '"></div>' +
           '<div class="field"><label>실적 기간 시작일</label><input type="number" class="input" name="perfStartDay" min="1" max="31" value="' + esc(c ? c.perfStartDay : 1) + '"></div>' +
           '<div class="field"><label>결제일</label><input type="number" class="input" name="paymentDay" min="1" max="31" value="' + esc(c && c.paymentDay ? c.paymentDay : '') + '"></div>' +
@@ -8715,7 +8801,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       catOpt += '</optgroup>';
     });
     var bookOpt = '<option value="">변경 안 함</option>' + books.map(function (b) {
-      return '<option value="' + esc(b.id) + '"' + (g && g.bookId === b.id ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+      return '<option value="' + esc(b.id) + '"' + (g && g.bookId === b.id ? ' selected' : '') + '>' + esc(displayBookName(b)) + '</option>';
     }).join('');
     var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="smsUnifiedModal">' +
       modalHead(g ? '문자 자동화 규칙 수정' : '문자 자동화 규칙 추가') +
@@ -8725,7 +8811,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '<div class="field mt8"><label>가계부 이동 (선택)</label><select class="select" name="bookId">' + bookOpt + '</select></div>' +
         '<div class="field mt8"><label>분류 자동 지정 (선택)</label><select class="select" name="categoryId">' + catOpt + '</select></div>' +
         '<label class="row small bold mt8" style="cursor:pointer"><input type="checkbox" name="active"' + (!g || g.active ? ' checked' : '') + '> 사용 (끄면 이 규칙을 건너뜁니다)</label>' +
-        '<p class="note mt8">키워드와 함께 <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b> 중 <b>하나 이상</b>만 채워도 됩니다. 예: <code>에버온</code> → 제목 <code>전기차 충전</code> / <code>소은가게부</code> / <code>교통 &gt; 전기차 충전비</code>. 제목을 바꿔도 같은 키워드로 가계부 이동·분류가 함께 매칭됩니다.</p>' +
+        '<p class="note mt8">키워드와 함께 <b>제목 치환 · 가계부 이동 · 분류 자동 지정</b> 중 <b>하나 이상</b>만 채워도 됩니다. 예: <code>에버온</code> → 제목 <code>전기차 충전</code> / <code>공용</code> / <code>교통 &gt; 전기차 충전비</code>. 제목을 바꿔도 같은 키워드로 가계부 이동·분류가 함께 매칭됩니다.</p>' +
         (g && g.replaceRule && (g.replaceRule.matchMode === 'regex' || (g.replaceRule.targetField || 'raw') !== 'merchant')
           ? '<p class="note mt4">고급 설정 유지: 매치 방식 <code>' + esc(g.replaceRule.matchMode || 'contains') + '</code> · 치환 대상 <code>' + esc(SMS_TARGET_LABEL[g.replaceRule.targetField || 'raw'] || g.replaceRule.targetField || 'raw') + '</code></p>' : '') +
         '<div class="form-error alert err mt8 hide"></div>' +
@@ -8742,7 +8828,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       modalHead(b ? '예산 수정' : '예산 항목 추가') +
       '<form data-form="budget" data-id="' + (b ? esc(b.id) : '') + '">' +
         '<div class="stack">' +
-          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(b ? b.bookId : ui.bookId) + '</select></div>' +
+          '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(b ? b.bookId : resolveRealBookId(ui.bookId)) + '</select></div>' +
           '<div class="field"><label>대상</label><select class="select" name="categoryId"' + (isTotal ? ' disabled' : '') + '>' + optionsHtml(categoryListInDisplayOrder(store.categories.filter(function (c) { return c.kind !== 'income'; })).map(function (c) { return [c.id, c.parent + ' · ' + c.name]; }), b && b.categoryId ? b.categoryId : '', '총 예산 (분류 전체)') + '</select><span class="hint">“총 예산”을 고르면 가계부 전체 예산이 됩니다.</span></div>' +
           '<div class="field"><label>금액 (원)</label><input type="number" class="input" name="amount" min="0" step="1000" required value="' + esc(b ? b.amount : '') + '"></div>' +
         '</div>' +
@@ -9319,7 +9405,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var bid = smsRouteBookIdOf(r);
       if (!bid) {
         var bn = String(r.bookName || r.book_name || '').trim();
-        var hit = bn ? store.books.filter(function (b) { return b.name === bn; })[0] : null;
+        var hit = bn ? store.books.filter(function (b) { return b.name === bn || displayBookName(b) === bn || normKey(displayBookName(b)) === normKey(bn); })[0] : null;
         if (hit) bid = hit.id;
       }
       return bid && activeBookIds[bid] ? { id: r.id, keyword: smsRouteKeywordOf(r), bookId: bid, priority: smsRoutePriorityOf(r), active: r.active !== false && r.is_active !== false } : null;
@@ -9357,9 +9443,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       var catRuleLabel = catHit ? smsCategoryLabel(catHit) : '';
       var defaultBookObj = store.books.filter(function (b) { return b.isDefault; })[0] || store.books[0];
       var bookLine;
-      if (routeHit) bookLine = esc(routeBook ? routeBook.name : smsRouteBookName(routeHit)) + ' (자동 이동 규칙: “' + esc(routeHit.keyword) + '” 일치)';
+      if (routeHit) bookLine = esc(routeBook ? displayBookName(routeBook) : smsRouteBookName(routeHit)) + ' (자동 이동 규칙: “' + esc(routeHit.keyword) + '” 일치)';
       else if (card && card.defaultBookId) bookLine = esc(bookName(card.defaultBookId)) + ' (카드 기본 가계부)';
-      else bookLine = esc(defaultBookObj ? defaultBookObj.name : bookName(ui.bookId)) + ' (기본 가계부)';
+      else bookLine = esc(defaultBookObj ? displayBookName(defaultBookObj) : bookName(ui.bookId)) + ' (기본 가계부)';
       h += '<div class="alert ok">✅ 인식 성공 — ' + esc(p.issuer) + (p.subCard ? ' ' + esc(p.subCard) : '') + ' · ' + esc(KIND_LABEL[p.kind]) + ' · ' + fmtWon(p.amount) + '</div>' +
         '<div class="card flat mt8"><div class="kv"><span class="k">일시</span><span class="v">' + esc(p.date + (p.time ? ' ' + p.time : '')) + '</span></div>' +
         '<div class="kv"><span class="k">구분</span><span class="v">' + esc(KIND_LABEL[p.kind]) + ' (' + esc(p.channel === 'bank' ? '은행' : '카드') + ')</span></div>' +
@@ -9372,7 +9458,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         '<div class="kv"><span class="k">매칭 카드</span><span class="v">' + (card ? esc(card.name) + ' (' + esc(res.confidence) + ')' : '매칭 없음 — 카드 없이 저장') + '</span></div>' +
         '<div class="kv"><span class="k">즉시결제 정산</span><span class="v">' + (card && card.instant ? '미정산(unsettled)으로 저장 → 정산판에 표시' : '해당 없음') + '</span></div>' +
         '<div class="kv sms-test-category"><span class="k">자동 분류</span><span class="v">' + (catHit ? '“' + esc(catHit.keyword) + '” → ' + esc(catRuleLabel) : '매칭 없음') + '</span></div>' +
-        '<div class="kv sms-test-route"><span class="k">자동 이동 규칙</span><span class="v">' + (routeHit ? '“' + esc(routeHit.keyword) + '” → ' + esc(routeBook ? routeBook.name : smsRouteBookName(routeHit)) : '매칭 없음') + '</span></div>' +
+        '<div class="kv sms-test-route"><span class="k">자동 이동 규칙</span><span class="v">' + (routeHit ? '“' + esc(routeHit.keyword) + '” → ' + esc(routeBook ? displayBookName(routeBook) : smsRouteBookName(routeHit)) : '매칭 없음') + '</span></div>' +
         '<div class="kv sms-test-book"><span class="k">귀속 가계부</span><span class="v">' + bookLine + '</span></div>' +
         '<div class="kv"><span class="k">치환 후 원문</span><span class="v" style="font-weight:500">' + esc(p.transformedText) + '</span></div>' +
         '</div>';
@@ -9398,7 +9484,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       var s = store.settings;
       addSheet('설정', [['항목', '값'], ['householdName', s.householdName], ['monthStartDay', s.monthStartDay], ['weekStartDow', s.weekStartDow], ['currency', s.currency], ['exportedAt', new Date().toISOString()]]);
-      addSheet('가계부', [['id', '이름', '설명', '색상', '기본', '정렬']].concat(store.books.map(function (b) { return [b.id, b.name, b.description || '', b.color, b.isDefault ? 'Y' : '', b.sortOrder]; })));
+      addSheet('가계부', [['id', '이름', '설명', '색상', '기본', '정렬']].concat(store.books.map(function (b) { return [b.id, displayBookName(b), b.description || '', b.color, b.isDefault ? 'Y' : '', b.sortOrder]; })));
       addSheet('분류', [['id', '대분류', '소분류', '구분', '저축·종신보험', '가계부', '정렬']].concat(store.categories.map(function (c) {
         return [c.id, c.parent, c.name, c.kind, c.savings ? 'Y' : '', c.bookId ? bookName(c.bookId) : '공통', c.sortOrder];
       })));
@@ -9659,7 +9745,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '<div class="stack">' +
         '<div class="field"><label for="importFile">Excel 파일 선택 (.xlsx / .xls / .csv)</label><input type="file" id="importFile" class="input" accept=".xlsx,.xls,.csv"></div>' +
         '<div class="form-grid two">' +
-          '<div class="field"><label for="impDefaultBook">기본 가계부 (파일에 가계부 값이 없거나 모를 때)</label><select class="select" id="impDefaultBook">' + bookOptionsHtml(ui.bookId) + '</select></div>' +
+          '<div class="field"><label for="impDefaultBook">기본 가계부 (파일에 가계부 값이 없거나 모를 때)</label><select class="select" id="impDefaultBook">' + bookOptionsHtml(resolveRealBookId(ui.bookId)) + '</select></div>' +
           '<div class="field"><label>옵션</label><div class="stack" style="gap:4px">' +
             '<label class="row small" style="cursor:pointer"><input type="checkbox" id="impAutoCreate" checked> 미등록 분류·자산·카드 자동 생성</label>' +
             '<label class="row small" style="cursor:pointer"><input type="checkbox" id="impKeepDup"> 파일 내 완전 중복도 모두 반영(기본: 건너뜀)</label>' +
@@ -9821,7 +9907,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       row.assetName = assetName; row.cardName = cardName; row.toAssetName = toAssetName;
       row.bookName = String(cell('book') || '').trim();
-      row.bookId = row.bookName ? (store.books.filter(function (b) { return b.name === row.bookName || normKey(b.name) === normKey(row.bookName); })[0] || null) : null;
+      row.bookId = row.bookName ? (store.books.filter(function (b) { return b.name === row.bookName || normKey(b.name) === normKey(row.bookName) || displayBookName(b) === row.bookName || normKey(displayBookName(b)) === normKey(row.bookName); })[0] || null) : null;
       if (row.bookId) row.bookId = row.bookId.id;
       row.merchant = String(cell('merchant') || '').trim();
       row.memo = String(cell('memo') || '').trim();
@@ -9840,7 +9926,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var bookEl = byId('impDefaultBook');
     p.options.autoCreate = autoEl ? autoEl.checked : true;
     p.options.keepDuplicatesInFile = keepEl ? keepEl.checked : false;
-    p.options.defaultBookId = bookEl ? bookEl.value : ui.bookId;
+    p.options.defaultBookId = bookEl ? bookEl.value : resolveRealBookId(ui.bookId);
 
     // 기존 해시 / 유사 중복 키
     var existingHash = {};
@@ -10033,7 +10119,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var catCache = {}, assetCache = {}, cardCache = {};
     var inserted = 0;
     included.forEach(function (r) {
-      var bookId = r.bookId || p.options.defaultBookId || ui.bookId;
+      var bookId = r.bookId || p.options.defaultBookId || resolveRealBookId(ui.bookId);
+      if (!bookId || isAllBooks(bookId) || !store.books.some(function (b) { return b.id === bookId; })) bookId = BOOK_SOEUN;
       // 분류
       var categoryId = r.categoryId;
       if (!categoryId && r.catName && autoCreate) {
@@ -10300,7 +10387,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         break;
       }
 
-      case 'set-book': ui.bookId = el.dataset.book; ui.cardBoardFilter = 'all'; ui.dayEdit = false; resetSelection(); ui.statsDrill = null; ui.catTrendDrill = null; renderApp(); triggerAutoPostRecurring(ui.month, 'book'); break;
+      case 'set-book': ui.bookId = el.dataset.book; saveUiBook(ui.bookId); ui.cardBoardFilter = 'all'; ui.dayEdit = false; resetSelection(); ui.statsDrill = null; ui.catTrendDrill = null; renderApp(); triggerAutoPostRecurring(ui.month, 'book'); break;
       case 'quick-tx': openTxnEntry({ date: ui.selectedDate, bookId: ui.bookId }); break;
       case 'search-open': navigate('search'); break;
       case 'quick-todo': openTodoSheet(); break;
@@ -10900,10 +10987,10 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var allSel;
         if (scopeSel === 'daily') {
           var rrAll = periodRange(ui.month);
-          allSel = store.transactions.filter(function (t) { return t.bookId === ui.bookId && t.date >= rrAll.from && t.date <= rrAll.to; }).map(function (t) { return t.id; });
+          allSel = store.transactions.filter(function (t) { return bookTxnMatch(t, ui.bookId) && t.date >= rrAll.from && t.date <= rrAll.to; }).map(function (t) { return t.id; });
         } else {
           var dsSel = ui.selectedDate;
-          allSel = store.transactions.filter(function (t) { return t.bookId === ui.bookId && t.date === dsSel; }).map(function (t) { return t.id; });
+          allSel = store.transactions.filter(function (t) { return bookTxnMatch(t, ui.bookId) && t.date === dsSel; }).map(function (t) { return t.id; });
         }
         var allOn = allSel.length > 0 && allSel.every(function (x) { return ui.select.ids.indexOf(x) >= 0; });
         ui.select.ids = allOn ? [] : allSel;
@@ -11541,7 +11628,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (!amount || amount < 0) { showFormError(form, '금액을 입력해 주세요.'); return; }
       var id8 = form.getAttribute('data-id');
       var existing8 = id8 ? store.budgets.filter(function (x) { return x.id === id8; })[0] : null;
-      var bookId8 = String(f8.get('bookId') || ui.bookId);
+      var bookId8 = String(f8.get('bookId') || '');
+      if (!bookId8 || isAllBooks(bookId8) || !store.books.some(function (b) { return b.id === bookId8; })) bookId8 = BOOK_SOEUN;
       var catId8 = existing8 && !existing8.categoryId ? null : (String(f8.get('categoryId') || '') || null);
       // 중복 범위 검사
       var dup8 = store.budgets.filter(function (b) {
@@ -11824,6 +11912,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       }
       if (el.id === 'bookSelect') {
         ui.bookId = el.value;
+        saveUiBook(ui.bookId);
         ui.cardBoardFilter = 'all';
         resetSelection();
         ui.statsDrill = null;
