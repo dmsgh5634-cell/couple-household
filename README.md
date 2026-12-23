@@ -20,7 +20,8 @@
 | `scripts/verify_parser.py` | 문자 파서(TypeScript) 컴파일 + 단위 테스트 |
 | `scripts/verify_ui.py` | Playwright 390px/1280px UI 검증 (데모 + Supabase 네트워크 mock + iOS PTR) — **보고서 분류별 추이(category_trend) 그래프 단독(SVG 세로 막대·추세선·포인트·금액 요약 라벨·월 라벨·전월 대비 compact 라벨·탭 드릴다운, 기존 월별 행 목록 제거)·분류 필터·기간 3m/6m/12m/all/mont·모바일 가로 스크롤(카드 안)** · **통계 도넛 바깥 지시선(꺾은선)+외부 2줄 라벨(분류명/%)·좌우 충돌 보정·가운데 금액 구멍 맞춤·범례 제거·분류별 지출 목록 2줄/인라인 드릴다운** · **보고서 리포트 삭제 후 재생성 방지·지표 탭 자동 전환** · **보고서 분류별 지출 카드 2줄 레이아웃**(390px: 1줄 아이콘+대분류·소분류 잘림 0 / 금액·%·N건 · 2줄 전 폭 막대바 · 겹침 0) · **전역 `.bar-track`/`.bar-fill` `display:block`+실제 채움 폭 비례** · **고정 금액 규칙 카드 3줄 레이아웃 정렬**(짧은/긴 규칙명 카드 액션 버튼 x/y 일치 · 줄 구조 · 겹침 0 · 가로 넘침 0) · **고정 금액 지출/수입 분리·사용 중/미사용 구분**(유형 탭 `전체/지출/수입` · 상태 탭 `전체/사용 중/미사용` · 유형별 사용 중 합계 요약 · 사용 중/미사용 섹션·카드 톤 구분 · 토글 시 즉시 그룹 이동) · **은호·소이 미정산/정산 완료 합산 표시**(달력·일일 상단 월 요약 바로 아래 미정산/정산 완료 건수·합계 · 월 전환 재계산 · 정산 체크 토글 즉시 갱신 · 미정산/정산 완료 모아보기 팝업) · **고정 금액 반복 규칙 매월 자동 반영**(자동 반영 조건 `is_active`·`auto_post`·`day_of_month` 말일 보정·`start_month`/`interval_months`/`end_month` 주기 · 중복 방지 2종 · `auto_post`/`is_active` 토글 · `이번 달 고정지출 반영` 버튼/토스트 · mock `POST /rest/v1/ledger_transactions`(`source='recurring'`) · 재로드 중복 미발생 · `고정` 배지 미표시) · 문자 키워드 가계부 자동 이동 규칙 CRUD·우선순위 ↑↓·문자 테스터 미리보기 · 내역 출처 배지(`문자`·`엑셀`·`고정`) 제거 · 보고서 카드별·분류별 내역 팝업(카드/대분류/소분류 탭 → 내역 목록 → 내역 수정/삭제 즉시 반영) · 시간(선택) 입력칸 iOS 넘침 보정 · 통계 강화·태그 리포트 커스텀 그룹/리포트·선택 모드 일괄 변경/삭제·태그 속성/일괄 조정/기준정보/2단계 초기화·복합 검색·TODO/메모 실DB CRUD 포함 · **공유 메모 전체 화면 목록·보기/편집기**(`memo` 그룹: 390/1280 데모 + Supabase mock 영속) 포함 |
 | `scripts/make_hansseu_fixture.py` · `scripts/fixtures/` | 실제 함쓰가계부 20컬럼 샘플 픽스처(.xlsx) 생성 |
-| `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 44개, 카드 3개) + 멱등 `supabase_realtime` publication 활성화(섹션 19) |
+| `schema.sql` | Supabase Schema v2 — `ledger_*` 테이블·함수·GRANT·RLS·시드(가계부 4개, 분류 45개, 카드 3개) + 멱등 `supabase_realtime` publication 활성화(섹션 19) |
+| `2026-12-24_savings_transfer_migration.sql` | 기존 저축(상조·청약·적금)·종신보험 → 저축(kind='transfer') 이관 SQL (Supabase SQL Editor 에서 실행 · 멱등) |
 | `supabase/functions/sms-ingest/index.ts` | Edge Function `sms-ingest` — 아이폰 단축어가 보낸 카드/은행 문자를 파싱해 거래로 기록 |
 | `supabase/functions/sms-ingest/parser.ts` | 문자 파서 코어(외부 의존성 0, Edge Function·테스트·앱 문자 테스터가 공유) |
 | `supabase/functions/sms-ingest/parser_test.ts` | 파서 단위 테스트 (`deno test supabase/functions/sms-ingest/parser_test.ts`) |
@@ -28,6 +29,15 @@
 | `docs/IPHONE_SHORTCUT_GUIDE.md` | 아이폰 단축어로 카드 문자 자동 반영 설정 가이드 |
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
+
+## 앱 기능 (31차 — 저축(상조 · 청약 · 적금) 분리 개편, 2026-12-24)
+- **`이체` → 화면 표시 `저축`**: DB `kind` 값 `'transfer'` 는 그대로 두고(기존 데이터·`bright-function`·`sms-ingest` 호환) 화면 라벨만 `지출 · 수입 · 저축` 으로 바꿨습니다(`KIND_LABEL`).
+- **저축 분류 선택(상조 · 청약 · 적금)**: 신규 내역(+) · 내역 수정 · 고정 금액 관리 모달에서 `저축` 을 고르면 분류 칸을 숨기지 않고 유지하며, `저축` 대분류(`상조 · 청약 · 적금 · 연금저축`)만 보여 줍니다. 바로 고를 수 있는 빠른 선택 칩(`상조 · 청약 · 적금`)을 추가했습니다. `도착 계좌(toAssetId)` 는 **선택 사항**으로 완화(출금·도착을 둘 다 고르고 같을 때만 오류)했고, 기존 도착 계좌가 있는 행은 그대로 표시·유지합니다.
+- **달력 비-적색 표기**: 달력 셀의 저축 금액은 지출 빨강이 아닌 저축 전용 청록색(`--saving` · `.cal-amt.sav`)으로 표시합니다. 주간 합계·날짜 패널 하루 합계·일일 탭에도 `저축` 을 따로 표기합니다.
+- **요약 · 통계 · 보고서 · 통합 보기 분리**: 월 요약 바에 `저축` 항목을 추가해 `수입 · 지출 · 저축 · 합계`(합계 = 수입 − 지출)를 각각 따로 합산합니다(모바일에서는 2×2 배치). 일일·통합 보기, 통계(`지출 | 수입 | 저축` 탭 · 도넛 라벨 `총 저축` · 추이 범례), 보고서(분류별 지출 합계와 별도로 `저축 … (지출과 별도)` 표기), 내역 목록 배지(`저축` + `저축 · 상조` 분류 배지)도 지출과 섞지 않았습니다.
+- **분류 관리 · 엑셀**: 저축 대분류 아래 분류는 저장 시 항상 `kind='transfer'`, `is_savings_or_insurance=true` 로 유지합니다. 엑셀 백업의 구분 열은 `저축` 으로 내보내고, 가져올 때는 `저축`·`이체` 표기를 모두 인식합니다. `schema.sql` 은 `ledger_transactions_transfer_target_chk` 를 완화(도착 계좌 null 허용 · 둘 다 있을 때만 서로 달라야 함)하고 시드의 저축 분류를 `transfer` 로 바꿨습니다.
+- **기존 저축·종신보험 이관 SQL**: `2026-12-24_savings_transfer_migration.sql` — ① 미리보기 SELECT(저축 대분류 · `%종신%` 분류의 거래·규칙 건수/합계) → ② `drop constraint if exists ledger_transactions_transfer_target_chk` → ③ `저축 · 상조/청약/적금` 확보 → ④ 기존 저축 거래·규칙 `kind='transfer'` 전환 + `종신보험` 거래·규칙은 `저축 · 적금` 분류로 이동(이름·`to_asset_id` 보존) → ⑤ 비게 된 종신보험 분류는 삭제하지 않고 `is_active=false`. 여러 번 실행해도 안전하며 PGlite(PG17)로 검증했습니다.
+- **검증**: `scripts/verify_ui.py` `savings` 그룹 추가(390/1280 데모 + Supabase mock) — 요약/통계/보고서/통합 분리 합산 일치, 달력 저축 색 비-적색, 저축+상조(도착 계좌 없음) 저장, 수정 모달 분류 변경, mock POST payload(`kind='transfer'` · `category_id` · `to_asset_id=null`) · 운영 DB 쓰기 0회. 캡처 3장: `downloads/couple-household-savings-2026-12-24/`.
 
 ## 앱 기능 (30차 — 로그인 화면 심플 개편 · 달력 셀 금액 표기 정리, 2026-12-23)
 - **로그인 화면 심플 개편**: 로그인 카드를 실제 부부 앱처럼 정리했습니다. 상단 노란 `📒` 이모지 대신 새 지갑 아이콘(`icons/apple-touch-icon.png?v=2`, 64×64 둥근 모서리 · 그림자)을 두고 제목은 **`우리 가계부`** 하나만 표시합니다. 메인 화면은 **이메일**(`autocomplete="email"` · `inputmode="email"`) → **비밀번호**(`autocomplete="current-password"`) → 전폭 **`로그인`** 버튼과 보조 **`매직링크 보내기`** 텍스트 버튼뿐입니다. 부제(`부부 전용 가계부 · Supabase 실시간 동기화` / `함쓰 가계부를 0원으로...`), `Supabase 로그인`/`데모로 둘러보기` 탭 전환, `Supabase Project URL`·`Publishable key (public)` 입력칸, 기술 설명·저장소 안내는 카드 하단의 접힌 **`고급 설정 (서버 연결 · 데모)`**(`<details>`) 안으로 옮겼습니다. 안에 들어가면 기존 URL/키 기본값 prefill·수정과 `데모로 둘러보기` 버튼이 그대로 동작합니다. 입력칸 값은 비어 있고 개인 이메일/비밀번호는 하드코딩하지 않았습니다.

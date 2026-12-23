@@ -163,9 +163,16 @@ window.__runSuite = async (setupSql, schemaSql) => {
       `insert into public.ledger_transactions (book_id, txn_date, kind, amount, ingest_hash)
        values ('11111111-1111-4111-8111-111111111101', '2026-12-19', 'expense', 15000, 'hash-demo-1')`)));
     ok('constraint: duplicate ingest_hash rejected (unique)', dup.threw && /duplicate key|unique/i.test(dup.msg), dup.msg);
-    const badTransfer = await expectError(() => asRole('authenticated', U1, () => q(
-      "insert into public.ledger_transactions (book_id, txn_date, kind, amount) values ('11111111-1111-4111-8111-111111111101', '2026-12-19', 'transfer', 5000)")));
-    ok('constraint: transfer without to_asset_id rejected', badTransfer.threw && /ledger_transactions_transfer_target_chk/i.test(badTransfer.msg), badTransfer.msg);
+    const okSavingNoTarget = await asRole('authenticated', U1, () => q(
+      "insert into public.ledger_transactions (book_id, txn_date, kind, amount) values ('11111111-1111-4111-8111-111111111101', '2026-12-19', 'transfer', 5000) returning id"));
+    ok('constraint: transfer(저축) without to_asset_id allowed', okSavingNoTarget.rows.length === 1, JSON.stringify(okSavingNoTarget.rows));
+    const qaAsset = await asRole('authenticated', U1, () => q("insert into public.ledger_assets (name, asset_type) values ('QA저축계좌', 'bank_account') returning id"));
+    const qaAssetId = qaAsset.rows[0] ? qaAsset.rows[0].id : null;
+    const badSameAsset = await expectError(() => asRole('authenticated', U1, () => q(
+      "insert into public.ledger_transactions (book_id, txn_date, kind, amount, asset_id, to_asset_id) values ('11111111-1111-4111-8111-111111111101', '2026-12-19', 'transfer', 5000, $1, $1)", [qaAssetId])));
+    ok('constraint: transfer with same asset_id and to_asset_id rejected', !!qaAssetId && badSameAsset.threw && /ledger_transactions_transfer_target_chk/i.test(badSameAsset.msg), badSameAsset.msg);
+    if (qaAssetId) await asRole('authenticated', U1, () => q("delete from public.ledger_assets where id = $1", [qaAssetId]));
+    if (okSavingNoTarget.rows.length === 1) await asRole('authenticated', U1, () => q("delete from public.ledger_transactions where id = $1", [okSavingNoTarget.rows[0].id]));
     const badAmount = await expectError(() => asRole('authenticated', U1, () => q(
       "insert into public.ledger_transactions (book_id, txn_date, kind, amount) values ('11111111-1111-4111-8111-111111111101', '2026-12-19', 'expense', 0)")));
     ok('constraint: amount <= 0 rejected', badAmount.threw && /ledger_transactions_amount_check/i.test(badAmount.msg), badAmount.msg);

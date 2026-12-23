@@ -787,8 +787,8 @@ def run_demo_viewport(browser, name, width, height):
 
     # --- 4. 월 요약 1줄 바 + 표기옵션 ---
     sums = page.eval_on_selector_all(".summary-line .sum-item", "els => els.map(e => ({k: e.dataset.sum, t: e.textContent.replace(/\\s+/g, ' ').trim(), cls: e.className}))")
-    r.check("월 요약 1줄 바 기본 3항목(수입·지출·합계) + ₩ 표기", [s["k"] for s in sums] == ["income", "expense", "total"] and all("₩" in s["t"] for s in sums), str(sums))
-    r.check("요약 색상 구분(수입 파랑·지출 빨강/주황·합계 검정)", page.evaluate("""() => { const inc = getComputedStyle(document.querySelector('.sum-item.sum-income')).color; const exp = getComputedStyle(document.querySelector('.sum-item.sum-expense')).color; const tot = getComputedStyle(document.querySelector('.sum-item.sum-total')).color; return inc !== exp && inc !== tot && exp !== tot; }"""))
+    r.check("월 요약 바 기본 4항목(수입·지출·저축·합계) + ₩ 표기", [s["k"] for s in sums] == ["income", "expense", "savings", "total"] and all("₩" in s["t"] for s in sums), str(sums))
+    r.check("요약 색상 구분(수입 파랑·지출 빨강/주황·저축 청록·합계 검정)", page.evaluate("""() => { const inc = getComputedStyle(document.querySelector('.sum-item.sum-income')).color; const exp = getComputedStyle(document.querySelector('.sum-item.sum-expense')).color; const sav = getComputedStyle(document.querySelector('.sum-item.sum-savings')).color; const tot = getComputedStyle(document.querySelector('.sum-item.sum-total')).color; return inc !== exp && inc !== tot && exp !== tot && sav !== exp && sav !== inc && sav !== tot; }"""))
     r.check("표기옵션 버튼 위치(요약 바 우측)", page.evaluate("() => { const a = document.querySelector('.sum-items').getBoundingClientRect(); const b = document.querySelector('.opt-btn').getBoundingClientRect(); return b.left >= a.right - 1; }"))
     # 가계부 전환 (드롭다운)
     sum_before = page.inner_text(".sum-items")
@@ -801,12 +801,12 @@ def run_demo_viewport(browser, name, width, height):
     select_book(page, BOOK_FIXED)
     sum_fixed_before = page.inner_text(".sum-items")
     r.check("고정지출 가계부 전환", page.input_value("#bookSelect") == BOOK_FIXED and "₩" in sum_fixed_before)
-    # 표기옵션: 수입·지출·합계 (순수 지출·저축/종신보험 제외 옵션 제거)
+    # 표기옵션: 수입·지출·저축·합계 (순수 지출·저축/종신보험 제외 옵션은 제거, 저축은 별도 합산 항목으로 유지)
     page.click(".opt-btn")
     page.wait_for_timeout(150)
     opt_keys = page.eval_on_selector_all('#modalRoot [data-action="summary-opt"]', "els => els.map(e => e.dataset.opt)")
     opt_txt = page.inner_text("#modalRoot")
-    r.check("표기옵션 시트 — 수입·지출·합계 토글만 유지(순수 지출·저축/종신보험 제외 제거)", set(opt_keys) == {"income", "expense", "total"} and "순수 지출" not in opt_txt and "저축" not in opt_txt and "종신보험" not in opt_txt, f"{opt_keys} / {opt_txt.replace(chr(10), ' ')[:120]}")
+    r.check("표기옵션 시트 — 수입·지출·저축·합계 토글(순수 지출·종신보험 제외 없음)", set(opt_keys) == {"income", "expense", "savings", "total"} and "순수 지출" not in opt_txt and "종신보험" not in opt_txt and "저축" in opt_txt, f"{opt_keys} / {opt_txt.replace(chr(10), ' ')[:120]}")
     page.click('#modalRoot [data-action="summary-opt"][data-opt="expense"]')
     page.wait_for_timeout(150)
     sum_fixed_noexp = page.inner_text(".sum-items")
@@ -815,7 +815,7 @@ def run_demo_viewport(browser, name, width, height):
     page.wait_for_timeout(120)
     page.click('#modalRoot .modal-head .modal-close')
     page.wait_for_timeout(150)
-    r.check("표기옵션 닫기 후 기본 3항목으로 복귀", page.locator(".summary-line .sum-item").count() == 3 and page.locator('#modalRoot .modal').count() == 0)
+    r.check("표기옵션 닫기 후 기본 4항목으로 복귀", page.locator(".summary-line .sum-item").count() == 4 and page.locator('#modalRoot .modal').count() == 0)
     select_book(page, BOOK_SOEUN)
 
     if mobile:
@@ -997,7 +997,8 @@ def run_demo_viewport(browser, name, width, height):
         r.check("지출 ⌄ 추가 → 수입 전환 시 할부·즐겨찾기 숨김", page.inner_text("#entryKindLbl") == "수입" and (not page.is_visible("#entryInstBtn")) and (not page.is_visible("#entryFavBox")))
         page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(90)
         page.click('#entryKindMenu [data-action="entry-kind"][data-kind="transfer"]'); page.wait_for_timeout(120)
-        r.check("이체 전환 시 분류 숨김 + 이체 도착 계좌 노출", page.inner_text("#entryKindLbl") == "이체" and (not page.is_visible(".entry-field-category")) and page.is_visible(".entry-field-transfer"))
+        quick_txt = page.eval_on_selector_all(".entry-field-category .tx-cat-quick-btn", "els => els.filter(e => e.offsetParent !== null).map(e => e.textContent.trim())")
+        r.check("저축 전환 시 저축 분류 칸 유지(상조·청약·적금 칩) + 저축 도착 계좌(선택) 노출", page.inner_text("#entryKindLbl") == "저축" and page.is_visible(".entry-field-category") and page.is_visible(".entry-field-transfer") and "상조" in quick_txt and "청약" in quick_txt and "적금" in quick_txt, str(quick_txt))
         page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(90)
         page.click('#entryKindMenu [data-action="entry-kind"][data-kind="expense"]'); page.wait_for_timeout(120)
         r.check("지출로 복귀 — 할부·즐겨찾기 카드 다시 노출", page.inner_text("#entryKindLbl") == "지출" and page.is_visible("#entryInstBtn") and page.is_visible("#entryFavBox"))
@@ -1362,7 +1363,7 @@ def run_demo_viewport(browser, name, width, height):
 
     # ===== 후속 보강 1: 통계 화면 강화 =====
     kind_labels = page.eval_on_selector_all("#statsKindSeg button", "els => els.map(e => e.textContent.trim())")
-    r.check("통계 — 수입 | 지출 | 이체 탭", kind_labels == ["지출", "수입", "이체"], str(kind_labels))
+    r.check("통계 — 지출 | 수입 | 저축 탭", kind_labels == ["지출", "수입", "저축"], str(kind_labels))
     lvl_labels = page.eval_on_selector_all('#viewRoot [data-action="stats-level"]', "els => els.map(e => e.textContent.trim())")
     r.check("통계 — 분류그룹 | 분류 토글", lvl_labels == ["분류그룹", "분류"], str(lvl_labels))
     r.check("통계 — 사용자별 비중 카드 완전 삭제", page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot") and page.locator('#viewRoot [data-action="stats-user"]').count() == 0)
@@ -1374,7 +1375,7 @@ def run_demo_viewport(browser, name, width, height):
       return {txt,
         donutL: Array.from(document.querySelectorAll('.donut-center .l')).map(e => e.textContent.trim()),
         notes: Array.from(v.querySelectorAll('p.note, .stats-book-note')).map(e => e.textContent.trim()),
-        hasListHint: txt.includes('항목을 탭하면'), hasBasis: txt.includes('기준입니다'), hasTrendSub: txt.includes('월별 수입 · 지출 · 이체')};
+        hasListHint: txt.includes('항목을 탭하면'), hasBasis: txt.includes('기준입니다'), hasTrendSub: txt.includes('월별 수입 · 지출 · 저축')};
     }""")
     r.check("통계 — 남은 안내/설명 문구 제거(하단 기준 문구 · 항목 탭 안내 · 도넛 가계부명 · 상단 가계부명 note · note 0)",
             not stats_clean["hasListHint"] and not stats_clean["hasBasis"] and not stats_clean["hasTrendSub"]
@@ -1466,7 +1467,7 @@ def run_demo_viewport(browser, name, width, height):
     page.click('#viewRoot [data-action="stats-kind"][data-val="income"]'); page.wait_for_timeout(160)
     r.check("통계 수입 탭 — 총 수입 도넛/분류", "총 수입" in page.inner_text(".donut-center") and page.locator("#viewRoot .bar-row.tap").count() >= 1)
     page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
-    r.check("통계 이체 탭 — 총 이체 표시", "총 이체" in page.inner_text(".donut-center"))
+    r.check("통계 저축 탭 — 총 저축 표시", "총 저축" in page.inner_text(".donut-center"))
     page.click('#viewRoot [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(160)
     group_rows = page.locator("#viewRoot .bar-row.tap").count()
     page.click('#viewRoot [data-action="stats-level"][data-val="cat"]'); page.wait_for_timeout(160)
@@ -1602,12 +1603,12 @@ def run_demo_viewport(browser, name, width, height):
     r.check("분류 거래 상세 닫기", page.locator("#statsDrillPanel").count() == 0 and page.locator("#statsListCard .stats-drill").count() == 0)
     page.click('#viewRoot [data-action="stats-mode"][data-val="trend"]'); page.wait_for_timeout(160)
     trend_card = page.inner_text("#statsTrendCard")
-    r.check("추이 보기 — 최근 6개월 수입·지출·이체 그래프 + 월별 목록",
+    r.check("추이 보기 — 최근 6개월 수입·지출·저축 그래프 + 월별 목록",
             page.locator("#statsTrendChart .trend-bar").count() == 18 and page.locator("#statsTrendChart .trend-bar.trf").count() == 6
             and page.locator("#statsTrendList .trend-month-row").count() == 6
-            and "수입" in trend_card and "지출" in trend_card and "이체" in trend_card)
+            and "수입" in trend_card and "지출" in trend_card and "저축" in trend_card)
     r.check("추이 보기 — 부가 설명 문구 제거(상단 부제·하단 기준/변화율 문구 없음 · 핵심 라벨/금액만)",
-            "기준입니다" not in trend_card and "월별 수입 · 지출 · 이체" not in trend_card
+            "기준입니다" not in trend_card and "월별 수입 · 지출 · 저축" not in trend_card
             and page.locator("#statsTrendCard p.note").count() == 0
             and page.locator("#viewRoot > p.note").count() == 0,
             trend_card.replace("\n", " ")[:140])
@@ -2590,9 +2591,9 @@ def run_supabase_mock(browser):
             page.locator("#statsUserCard").count() == 0 and "사용자별 비중" not in page.inner_text("#viewRoot")
             and page.evaluate("""() => { const c = document.querySelector('#statsTopCard'); const rows = c ? Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')) : []; return !!c && rows.length <= 3 && Math.round(c.getBoundingClientRect().height) <= 130; }"""))
     page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(160)
-    r.check("mock 통계 이체 탭 — DB 이체 100,000원", "100,000" in page.inner_text(".donut-center"), page.inner_text(".donut-center").replace("\n", " "))
+    r.check("mock 통계 저축 탭 — DB 저축 100,000원", "100,000" in page.inner_text(".donut-center") and "총 저축" in page.inner_text(".donut-center"), page.inner_text(".donut-center").replace("\n", " "))
     page.click('#viewRoot [data-action="stats-mode"][data-val="trend"]'); page.wait_for_timeout(160)
-    r.check("mock 통계 추이 — 6개월 수입·지출·이체 그래프", page.locator("#statsTrendChart .trend-bar").count() == 18 and page.locator("#statsTrendList .trend-month-row").count() == 6)
+    r.check("mock 통계 추이 — 6개월 수입·지출·저축 그래프", page.locator("#statsTrendChart .trend-bar").count() == 18 and page.locator("#statsTrendList .trend-month-row").count() == 6)
     page.click('#viewRoot [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(150)
     page.click('#viewRoot [data-action="stats-mode"][data-val="breakdown"]'); page.wait_for_timeout(150)
     page.click('#viewRoot [data-action="stats-level"][data-val="group"]'); page.wait_for_timeout(150)
@@ -4098,10 +4099,10 @@ def run_feedback8(browser, name, width, height):
 
     # ---------- 8) 통계 상단 필터 컴팩트 + 사용자별 비중 카드 제거 + 상단 겹침/토글 정리 ----------
     go_view(page, "stats", width)
-    st = page.evaluate("""() => { const v = document.querySelector('#viewRoot'); const c = v.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); const rowTops = [...new Set(rows.map(x => Math.round(x.getBoundingClientRect().top)))].sort((a,b)=>a-b); const segs = Array.from(c.querySelectorAll('.seg')); const segsFit = segs.every(s => Array.from(s.querySelectorAll('button')).every(b => b.scrollWidth <= b.clientWidth + 1)); const R = e => { const q = e.getBoundingClientRect(); return {l: q.left, r: q.right, t: q.top, b: q.bottom}; }; const mode = c.querySelector('#statsModeSeg'), level = c.querySelector('#statsLevelSeg'), kind = c.querySelector('#statsKindSeg'); const tb = document.querySelector('#topbar').getBoundingClientRect(); const donut = document.querySelector('#statsDonutCard'); return {h: Math.round(r.height), rows: rows.length, rowTops: rowTops.length, hasUserCard: !!v.querySelector('#statsUserCard'), hasUserText: v.innerText.includes('사용자별 비중'), userBtns: v.querySelectorAll('[data-action="stats-user"]').length, segsFit, kind: !!kind, toggle: c.querySelectorAll('[data-action="stats-toggle"]').length, toggleText: /저축|종신보험|제외/.test(c.innerText), level: c.querySelectorAll('[data-action="stats-level"]').length, mode: c.querySelectorAll('[data-action="stats-mode"]').length, overflow: document.documentElement.scrollWidth - window.innerWidth, modeR: mode ? R(mode) : null, levelR: level ? R(level) : null, kindR: kind ? R(kind) : null, topbarBottom: tb.bottom, cardTop: r.top, cardBottom: r.bottom, donutTop: donut ? donut.getBoundingClientRect().top : null, cardPos: getComputedStyle(c).position}; }""")
+    st = page.evaluate("""() => { const v = document.querySelector('#viewRoot'); const c = v.querySelector('#statsTopCard'); if (!c) return null; const r = c.getBoundingClientRect(); const rows = Array.from(c.querySelectorAll('.stats-top-row, .stats-toolbar .stats-row')); const rowTops = [...new Set(rows.map(x => Math.round(x.getBoundingClientRect().top)))].sort((a,b)=>a-b); const segs = Array.from(c.querySelectorAll('.seg')); const segsFit = segs.every(s => Array.from(s.querySelectorAll('button')).every(b => b.scrollWidth <= b.clientWidth + 1)); const R = e => { const q = e.getBoundingClientRect(); return {l: q.left, r: q.right, t: q.top, b: q.bottom}; }; const mode = c.querySelector('#statsModeSeg'), level = c.querySelector('#statsLevelSeg'), kind = c.querySelector('#statsKindSeg'); const tb = document.querySelector('#topbar').getBoundingClientRect(); const donut = document.querySelector('#statsDonutCard'); return {h: Math.round(r.height), rows: rows.length, rowTops: rowTops.length, hasUserCard: !!v.querySelector('#statsUserCard'), hasUserText: v.innerText.includes('사용자별 비중'), userBtns: v.querySelectorAll('[data-action="stats-user"]').length, segsFit, kind: !!kind, toggle: c.querySelectorAll('[data-action="stats-toggle"]').length, toggleText: /종신보험|제외/.test(c.innerText), kindText: Array.from(c.querySelectorAll('#statsKindSeg button')).map(b => b.textContent.trim()), level: c.querySelectorAll('[data-action="stats-level"]').length, mode: c.querySelectorAll('[data-action="stats-mode"]').length, overflow: document.documentElement.scrollWidth - window.innerWidth, modeR: mode ? R(mode) : null, levelR: level ? R(level) : null, kindR: kind ? R(kind) : null, topbarBottom: tb.bottom, cardTop: r.top, cardBottom: r.bottom, donutTop: donut ? donut.getBoundingClientRect().top : null, cardPos: getComputedStyle(c).position}; }""")
     r.check("8) 통계 — 상단 필터 카드 컴팩트(높이 130px 이하 · 2줄) · 버튼 글자 잘림 없음", bool(st) and st["rows"] <= 3 and st["rowTops"] <= 2 and st["h"] <= 130 and st["segsFit"] and st["overflow"] <= 0, str(st))
     r.check("8) 통계 — '사용자별 비중' 카드·버튼 완전 삭제", bool(st) and not st["hasUserCard"] and not st["hasUserText"] and st["userBtns"] == 0, str(st))
-    r.check("8) 통계 — 분류/추이 · 분류그룹/분류 · 지출/수입/이체 컨트롤 유지 + 저축·종신보험 제외 토글 제거", bool(st) and st["mode"] == 2 and st["kind"] and st["level"] == 2 and st["toggle"] == 0 and not st["toggleText"], str(st))
+    r.check("8) 통계 — 분류/추이 · 분류그룹/분류 · 지출/수입/저축 컨트롤 유지 + 저축·종신보험 제외 토글 제거", bool(st) and st["mode"] == 2 and st["kind"] and st["level"] == 2 and st["toggle"] == 0 and not st["toggleText"] and st.get("kindText") == ["지출", "수입", "저축"], str(st))
     r.check("8) 통계 — 분류그룹/분류 세그먼트가 분류/추이 오른쪽(같은 줄)에 배치", bool(st) and st["modeR"] and st["levelR"] and st["kindR"] and abs(st["levelR"]["t"] - st["modeR"]["t"]) <= 1 and st["levelR"]["l"] >= st["modeR"]["r"] - 0.5 and st["kindR"]["l"] >= st["levelR"]["r"] - 0.5, str({k: st[k] for k in ("modeR", "levelR", "kindR")} if st else None))
     r.check("8) 통계 — 상단 바/월 헤더와 첫 카드 겹침 0 (스크롤 전 · 카드 상단 여백 10px · 이중 sticky 없음)", bool(st) and st["cardTop"] >= st["topbarBottom"] + 6 and st["donutTop"] >= st["cardBottom"] + 1 and st["cardPos"] != "sticky", str({k: st[k] for k in ("topbarBottom", "cardTop", "cardBottom", "donutTop", "cardPos")} if st else None))
     donut0 = page.inner_text(".donut-center")
@@ -4999,7 +5000,8 @@ def run_recurring_demo(browser, name, width, height):
         mk('dup_manual', {name: 'QA수동 중복', amount: 88888, dayOfMonth: 1, startMonth: args.cur + '-01'}),
         mk('other_book', {name: 'QA다른가계부', amount: 77777, dayOfMonth: 1, startMonth: args.cur + '-01'}),
         mk('amt_diff', {name: 'QA금액다름', amount: 22222, dayOfMonth: 1, startMonth: args.cur + '-01'}),
-        mk('manual_only', {name: 'QA수동버튼', amount: 54321, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: false})
+        mk('manual_only', {name: 'QA수동버튼', amount: 54321, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: false}),
+        mk('saving_rule', {name: 'QA저축상조', kind: 'transfer', amount: 50000, dayOfMonth: 1, startMonth: args.cur + '-01', autoPost: false, active: false, categoryId: (s.categories.find(c => c.parent === '저축' && c.name === '상조') || {}).id || null, assetId: asset.id, toAssetId: null})
       ]);
       if (args.futureDay) {
         s.recurring.push(mk('future_day', {name: 'QA미도래', amount: 22223, dayOfMonth: args.futureDay, startMonth: args.cur + '-01'}));
@@ -5151,7 +5153,7 @@ def run_recurring_demo(browser, name, width, height):
     manual_toast = page.locator('#toastRoot .toast').last.inner_text()
     exp_posted = 1 + (1 if future_day else 0)   # QA수동버튼 + (있으면) 미도래 규칙
     exp_skip = 7                                 # auto_due·no_auto·interval_ok·other_book·amt_diff + dup_excel·dup_manual
-    exp_ignored = 4                              # inactive·interval_skip·ended·clamp
+    exp_ignored = 5                              # inactive·interval_skip·ended·clamp·saving_rule(중지)
     r.check("수동 '이번 달 고정지출 반영' — 활성 규칙 반영 + 중복 건너뜀 결과를 토스트로 안내",
             f"{exp_posted}건 반영" in manual_toast and f"{exp_skip}건 건너뜀" in manual_toast
             and f"{exp_ignored}건 제외" in manual_toast and _month_label_ko(cur_mk) in manual_toast, manual_toast)
@@ -5445,17 +5447,17 @@ def run_recurring_demo(browser, name, width, height):
       const kOf = r => r.kind === 'income' ? 'income' : (r.kind === 'transfer' ? 'transfer' : 'expense');
       const out = {total: s.recurring.length, kindN: {expense: 0, income: 0, transfer: 0},
                    activeN: 0, inactiveN: 0, sumAll: 0, inactiveSumAll: 0,
-                   sum: {expense: 0, income: 0}, inactiveSum: {expense: 0, income: 0},
-                   activeNByKind: {expense: 0, income: 0}, inactiveNByKind: {expense: 0, income: 0}};
+                   sum: {expense: 0, income: 0, transfer: 0}, inactiveSum: {expense: 0, income: 0, transfer: 0},
+                   activeNByKind: {expense: 0, income: 0, transfer: 0}, inactiveNByKind: {expense: 0, income: 0, transfer: 0}};
       s.recurring.forEach(r => {
         const k = kOf(r), a = Number(r.amount) || 0;
         out.kindN[k]++;
         if (r.active) {
           out.activeN++; out.sumAll += a;
-          if (k === 'expense' || k === 'income') { out.activeNByKind[k]++; out.sum[k] += a; }
+          if (k === 'expense' || k === 'income' || k === 'transfer') { out.activeNByKind[k]++; out.sum[k] += a; }
         } else {
           out.inactiveN++; out.inactiveSumAll += a;
-          if (k === 'expense' || k === 'income') { out.inactiveNByKind[k]++; out.inactiveSum[k] += a; }
+          if (k === 'expense' || k === 'income' || k === 'transfer') { out.inactiveNByKind[k]++; out.inactiveSum[k] += a; }
         }
       });
       return out;
@@ -5484,11 +5486,12 @@ def run_recurring_demo(browser, name, width, height):
         }""")
 
     d0 = rec_dom_state()
-    r.check("고정 금액 유형 필터 — 전체/지출/수입 탭과 건수 표시(지출·수입 건수 일치) · 기본 전체 선택",
-            [b["val"] for b in d0["kindBtns"]] == ["all", "expense", "income"]
+    r.check("고정 금액 유형 필터 — 전체/지출/수입/저축 탭과 건수 표시(건수 일치) · 기본 전체 선택",
+            [b["val"] for b in d0["kindBtns"]] == ["all", "expense", "income", "transfer"]
             and d0["kindBtns"][0]["n"] == st0["total"] and d0["kindBtns"][1]["n"] == st0["kindN"]["expense"]
             and d0["kindBtns"][2]["n"] == st0["kindN"]["income"] and st0["kindN"]["income"] >= 1
-            and all(kw in d0["kindBtns"][i]["text"] for i, kw in enumerate(["전체", "지출", "수입"]))
+            and d0["kindBtns"][3]["n"] == st0["kindN"]["transfer"] and st0["kindN"]["transfer"] >= 1
+            and all(kw in d0["kindBtns"][i]["text"] for i, kw in enumerate(["전체", "지출", "수입", "저축"]))
             and d0["kindBtns"][0]["active"] and d0["kindBtns"][0]["sel"] == "true",
             str(d0["kindBtns"]))
     r.check("사용 상태 필터 — 전체/사용 중/미사용 탭과 건수 표시 · 기본 전체 선택",
@@ -5499,14 +5502,18 @@ def run_recurring_demo(browser, name, width, height):
             and d0["stBtns"][0]["active"] and d0["stBtns"][0]["sel"] == "true",
             str(d0["stBtns"]))
     sm0 = d0["sums"]
-    r.check("유형별 사용 중 합계 요약 — 사용 중 지출/수입 합계·건수·미사용 건수 일치",
-            set(sm0.keys()) == {"expense", "income"}
+    r.check("유형별 사용 중 합계 요약 — 사용 중 지출/수입/저축 합계·건수·미사용 건수 일치",
+            set(sm0.keys()) == {"expense", "income", "transfer"}
             and sm0["expense"]["as"] == st0["sum"]["expense"] and sm0["expense"]["ac"] == st0["activeNByKind"]["expense"]
             and sm0["expense"]["ic"] == st0["inactiveNByKind"]["expense"]
             and sm0["income"]["as"] == st0["sum"]["income"] and sm0["income"]["ac"] == st0["activeNByKind"]["income"]
             and sm0["income"]["ic"] == st0["inactiveNByKind"]["income"]
+            and sm0["transfer"]["as"] == st0["sum"]["transfer"] and sm0["transfer"]["ac"] == st0["activeNByKind"]["transfer"]
+            and sm0["transfer"]["ic"] == st0["inactiveNByKind"]["transfer"]
             and f"{st0['sum']['expense']:,}원" in sm0["expense"]["text"] and f"{st0['sum']['income']:,}원" in sm0["income"]["text"]
-            and "사용 중 지출 합계" in sm0["expense"]["text"] and "사용 중 수입 합계" in sm0["income"]["text"],
+            and f"{st0['sum']['transfer']:,}원" in sm0["transfer"]["text"]
+            and "사용 중 지출 합계" in sm0["expense"]["text"] and "사용 중 수입 합계" in sm0["income"]["text"]
+            and "사용 중 저축 합계" in sm0["transfer"]["text"],
             str(sm0))
     r.check("사용 중 / 미사용 섹션 분리 — 사용 중 그룹이 미사용 그룹보다 위 · 그룹 건수·합계 일치",
             d0["gA"] is not None and d0["gI"] is not None and d0["gActiveBeforeInactive"]
@@ -5532,6 +5539,7 @@ def run_recurring_demo(browser, name, width, height):
             de["kindBtns"][1]["active"] and de["kindBtns"][1]["sel"] == "true"
             and len(de["rows"]) == st0["kindN"]["expense"] and all(x["kind"] == "expense" for x in de["rows"])
             and not de["hasIncomeRow"] and set(de["sums"].keys()) == {"expense"}
+            and de["rows"] and all(x["kind"] == "expense" for x in de["rows"]) and de["kindBtns"][3]["n"] == st0["kindN"]["transfer"]
             and de["sums"]["expense"]["as"] == st0["sum"]["expense"]
             and de["stBtns"][0]["n"] == st0["kindN"]["expense"]
             and de["stBtns"][1]["n"] == st0["activeNByKind"]["expense"]
@@ -5547,6 +5555,7 @@ def run_recurring_demo(browser, name, width, height):
             di["kindBtns"][2]["active"]
             and len(di["rows"]) == st0["kindN"]["income"] and all(x["kind"] == "income" for x in di["rows"])
             and di["hasIncomeRow"] and set(di["sums"].keys()) == {"income"}
+            and di["kindBtns"][3]["n"] == st0["kindN"]["transfer"]
             and di["sums"]["income"]["as"] == st0["sum"]["income"]
             and f"{st0['sum']['income']:,}원" in di["sums"]["income"]["text"]
             and di["stBtns"][1]["n"] == st0["activeNByKind"]["income"]
@@ -6268,8 +6277,8 @@ def run_round13_demo(browser, name, width, height):
             and r.overflow(page) <= 0,
             f"modal={page.locator('#recModal').count()} overflow={r.overflow(page)}")
     segs = page.eval_on_selector_all('#recForm .seg .seg-btn', "els => els.map(e => [e.textContent.trim(), e.dataset.kind, e.classList.contains('active')])")
-    r.check("고정 금액 모달 — 지출 | 수입 | 이체 세그먼트 탭(현재 지출 활성) · hidden kind",
-            [s[:2] for s in segs] == [["지출", "expense"], ["수입", "income"], ["이체", "transfer"]]
+    r.check("고정 금액 모달 — 지출 | 수입 | 저축 세그먼트 탭(현재 지출 활성) · hidden kind",
+            [s[:2] for s in segs] == [["지출", "expense"], ["수입", "income"], ["저축", "transfer"]]
             and segs[0][2] is True and page.input_value('#recForm input[name="kind"]') == "expense", str(segs))
     amt_info = page.evaluate("""() => { const i = document.querySelector('#recForm input[name="amount"]'); const cs = getComputedStyle(i); return {type: i.type, value: i.value, cls: i.className, inputmode: i.getAttribute('inputmode'), font: cs.fontSize}; }""")
     r.check("고정 금액 모달 — 금액 (원) 천단위 쉼표 표시(600,000) + 텍스트 입력칸",
@@ -6341,7 +6350,9 @@ def run_round13_demo(browser, name, width, height):
     page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(120)
     page.click('#recForm .seg-btn[data-kind="transfer"]'); page.wait_for_timeout(120)
     tr = page.evaluate("""() => ({kind: document.querySelector('#recForm input[name="kind"]').value, card: !!document.querySelector('#recForm .field-card').offsetParent, cat: !!document.querySelector('#recForm .field-category').offsetParent, tr: !!document.querySelector('#recForm .field-transfer').offsetParent})""")
-    r.check("세그먼트 '이체' 탭 — kind=transfer · 분류/카드 숨김 · 이체 도착 계좌 표시", tr == {"kind": "transfer", "card": False, "cat": False, "tr": True}, str(tr))
+    rec_quick = page.eval_on_selector_all('#recForm .tx-cat-quick-btn', "els => els.filter(e => e.offsetParent !== null).map(e => e.textContent.trim())")
+    r.check("세그먼트 '저축' 탭 — kind=transfer · 카드 숨김 · 저축 분류(상조/청약/적금) 표시 · 저축 도착 계좌(선택) 표시",
+            tr == {"kind": "transfer", "card": False, "cat": True, "tr": True} and "상조" in rec_quick and "적금" in rec_quick, str(tr) + " / " + str(rec_quick))
     page.click('#recForm .seg-btn[data-kind="expense"]'); page.wait_for_timeout(120)
 
     # pull-to-close (마우스 포인터 드래그)
@@ -8452,8 +8463,8 @@ def run_desktop_pc(browser):
     r.check("15) PC 달력 월 이동(이전 달) → 달력 타이틀 갱신 · 가로 넘침 0",
             "2026년 11월" in page.inner_text('.cal-pc-title') and r.overflow(page) <= 0, page.inner_text('.cal-pc-title'))
     page.click('.mn-label'); page.wait_for_timeout(220)
-    r.check("16) PC 상단 연월 바·월 요약(수입·지출·합계) + 표기옵션 버튼 표시",
-            page.locator('.summary-line .sum-item').count() == 3 and page.is_visible('.opt-btn') and "12월" in page.inner_text('.mn-label'),
+    r.check("16) PC 상단 연월 바·월 요약(수입·지출·저축·합계) + 표기옵션 버튼 표시",
+            page.locator('.summary-line .sum-item').count() == 4 and page.is_visible('.opt-btn') and "12월" in page.inner_text('.mn-label'),
             page.inner_text('.summary-line').replace("\n", " "))
     ctx.close()
     return r
@@ -10325,6 +10336,257 @@ def run_integrated_supabase_mock(browser):
     return r
 
 
+# =============================================================================
+# 17) 2026-12-24 개편 — 저축(상조·청약·적금) 분리 · 달력 비-적색 · 요약/통계/보고서 분리
+# =============================================================================
+SAVINGS_SHOT_DIR = ROOT.parent.parent / "downloads" / "couple-household-savings-2026-12-24"
+
+
+def _demo_sums(page, book_id=None):
+    return page.evaluate("""(bid) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1') || 'null');
+      if (!s) return null;
+      const d = new Date(); const mk = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      const out = {income: 0, expense: 0, savings: 0, total: 0, cat: {}};
+      (s.transactions || []).forEach(t => {
+        if (!String(t.date || '').startsWith(mk)) return;
+        if (bid && t.bookId !== bid) return;
+        if (t.kind === 'income') out.income += t.amount;
+        else if (t.kind === 'expense') out.expense += t.amount;
+        else if (t.kind === 'transfer') { out.savings += t.amount; const c = (s.categories || []).find(c => c.id === t.categoryId); if (c) out.cat[c.name] = (out.cat[c.name] || 0) + t.amount; }
+      });
+      out.total = out.income - out.expense;
+      return out;
+    }""", book_id)
+
+
+def run_savings_demo(browser, name, width, height):
+    """저축(kind='transfer') 분리 — 달력 비-적색 · 상조/청약/적금 선택 · 도착계좌 선택 · 요약/통계/보고서/통합 분리 (데모)."""
+    r = Runner(f"savings-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"savings-{name}")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page); page.wait_for_timeout(200)
+    desktop = width >= 1024
+
+    # 1) 고정 가계부: 이번 달 저축(상조·청약·적금) 합계가 지출과 따로 집계
+    select_book(page, BOOK_FIXED); page.wait_for_timeout(200)
+    exp_fixed = _demo_sums(page, BOOK_FIXED)
+    sum_fixed = _summary_vals(page)
+    r.check("모델 — 고정지출 이번 달 저축(상조·청약·적금) 700,000원이 지출과 분리 집계",
+            exp_fixed["savings"] == 700000 and {"상조": 100000, "청약": 100000, "적금": 500000}.items() <= exp_fixed["cat"].items(),
+            str(exp_fixed))
+    r.check("요약 바 — 지출/수입/저축/합계가 각각 따로 합산되어 모델과 1원 오차 없음",
+            sum_fixed.get("income") == exp_fixed["income"] and sum_fixed.get("expense") == exp_fixed["expense"]
+            and sum_fixed.get("savings") == exp_fixed["savings"] and sum_fixed.get("total") == exp_fixed["total"]
+            and sum_fixed.get("expense") != exp_fixed["savings"] and exp_fixed["expense"] == 1094500,
+            f"summary={sum_fixed} model={exp_fixed}")
+
+    # 2) 달력 — 저축 금액은 지출(빨강) 색이 아닌 저축 전용 색(.sav)
+    page.wait_for_timeout(150)
+    cal = page.evaluate("""() => {
+      const cells = Array.from(document.querySelectorAll('.cal-cell'));
+      const savCell = cells.find(c => Number(c.dataset.savings) > 0);
+      const expSpan = document.querySelector('.cal-amt.exp');
+      const expColor = expSpan ? getComputedStyle(expSpan).color : null;
+      if (!savCell) return {none: true};
+      const sa = savCell.querySelector('.cal-amt.sav');
+      const saCs = sa ? getComputedStyle(sa) : null;
+      return {date: savCell.dataset.date, savings: Number(savCell.dataset.savings), expense: Number(savCell.dataset.expense),
+              txt: sa ? sa.textContent.trim() : null, color: saCs ? saCs.color : null, expColor: expColor,
+              redSpans: Array.from(savCell.querySelectorAll('.cal-amt.exp')).map(e => e.textContent.trim())};
+    }""")
+    r.check("달력 — 저축 있는 날짜 셀에 data-savings + 저축 전용 색(.cal-amt.sav) 표기",
+            not cal.get("none") and cal["savings"] == 100000+100000+500000 and bool(cal["color"]),
+            str(cal))
+    if not cal.get("none"):
+        r.check("달력 — 저축 금액 색이 지출 빨강 색과 다름(빨간 계열 아님)",
+                cal["color"] != cal["expColor"] and not ("rgb(214, 60, 83)" in (cal["color"] or ""))
+                and cal["color"].replace(" ", "") in ("rgb(14,116,144)",),
+                f"sav={cal['color']} exp={cal['expColor']}")
+        r.check("달력 — 저축 70만이 지출 셀 금액(.cal-amt.exp)으로 섞이지 않음",
+                all("70" not in x for x in cal["redSpans"]), str(cal["redSpans"]))
+
+    # 날짜 선택 → 하루 합계에 저축 따로 표시 + 내역 배지 '저축'(빨강 아님) + 분류명
+    if not cal.get("none"):
+        page.click(f'.cal-cell[data-date="{cal["date"]}"]'); page.wait_for_timeout(200)
+        day = page.evaluate("""() => ({sums: (document.querySelector('#dayPanel .day-sums') || {}).textContent || '',
+          badges: Array.from(document.querySelectorAll('#dayPanel .tx-item')).map(it => ({saving: Array.from(it.querySelectorAll('.badge.saving')).map(b => b.textContent.trim()), cat: Array.from(it.querySelectorAll('.badge.cat-solid')).map(b => b.textContent.trim())})),
+          savColor: (() => { const b = document.querySelector('#dayPanel .badge.saving'); return b ? getComputedStyle(b).color : null; })(),
+          expColor: getComputedStyle(document.documentElement).getPropertyValue('--expense').trim()}) """)
+        r.check("날짜 패널 — 하루 합계에 저축 금액 분리 표시",
+                "저축" in day["sums"] and "700,000" in day["sums"], str(day["sums"]))
+        r.check("내역 배지 — '이체' 대신 '저축' + 저축 대분류 분류명(상조/청약/적금), 배지 색 빨강 아님",
+                len(day["badges"]) >= 3 and all("저축" in b["saving"] for b in day["badges"])
+                and any("저축 · 상조" in b["cat"] for b in day["badges"]) and any("저축 · 적금" in b["cat"] for b in day["badges"])
+                and day["savColor"] != "rgb(214, 60, 83)", str(day["badges"][:2]) + f" color={day['savColor']}")
+
+    # 3) 통합 보기: 4개 가계부 합산에서도 수입/지출/저축/합계 분리
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(220)
+    exp_all = _demo_sums(page, None)
+    sum_all = _summary_vals(page)
+    r.check("통합 보기 — 수입/지출/저축/합계 각각 4개 합산과 일치(저축은 지출에 미포함)",
+            sum_all.get("income") == exp_all["income"] and sum_all.get("expense") == exp_all["expense"]
+            and sum_all.get("savings") == exp_all["savings"] and sum_all.get("total") == exp_all["total"]
+            and exp_all["savings"] == exp_fixed["savings"], f"summary={sum_all} model={exp_all}")
+
+    # 통합 달력(저축 셀 선택 상태) — 390 스크린샷 01
+    if width == 390 and not cal.get("none"):
+        page.click(f'.cal-cell[data-date="{cal["date"]}"]'); page.wait_for_timeout(200)
+        try:
+            SAVINGS_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(SAVINGS_SHOT_DIR / "01-mobile-390-calendar-savings.png"))
+        except Exception:
+            pass
+
+    # 4) 신규 내역(+) — 저축 선택 시 분류 칸 유지 + 상조/청약/적금 빠른 선택 + 도착 계좌 선택 사항
+    go_home(page, width); page.wait_for_timeout(150)
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(150)
+    page.click('.mn-label'); page.wait_for_timeout(200)  # 오늘로 복귀
+    before_add = _summary_vals(page)
+    open_entry(page, desktop=desktop); page.wait_for_timeout(150)
+    page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(100)
+    page.click('#entryKindMenu [data-action="entry-kind"][data-kind="transfer"]'); page.wait_for_timeout(200)
+    quick = page.eval_on_selector_all(".entry-field-category .tx-cat-quick-btn", "els => els.filter(e => e.offsetParent !== null).map(e => e.textContent.trim())")
+    r.check("신규 입력 — 저축 선택 시 분류 칸이 보이고 상조/청약/적금 빠른 선택 칩 노출",
+            page.inner_text("#entryKindLbl") == "저축" and page.is_visible(".entry-field-category")
+            and page.is_visible(".entry-field-transfer") and quick[:3] == ["상조", "청약", "적금"], str(quick))
+    r.check("신규 입력 — 도착 계좌 라벨이 선택 사항으로 바뀜", "(선택)" in page.inner_text(".entry-field-transfer label"), page.inner_text(".entry-field-transfer label"))
+    page.locator(".entry-field-category .tx-cat-quick-btn", has_text="상조").first.click(); page.wait_for_timeout(120)
+    page.fill('#txEntryForm input[name="merchant"]', "QA상조납입")
+    page.click(".entry-amount-display"); page.wait_for_timeout(90)
+    calc_keys(page, ["1", "2", "3", "4", "5", "6", "OK"])
+    page.wait_for_timeout(150)
+    if width == 390:
+        try:
+            SAVINGS_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(SAVINGS_SHOT_DIR / "02-mobile-390-entry-savings.png"))
+        except Exception:
+            pass
+    if page.locator("#entrySaveBtn.ready").count():
+        page.click("#entrySaveBtn"); page.wait_for_timeout(350)
+    added = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = (s.transactions || []).filter(x => x.merchant === '상조납입QA' || x.merchant === 'QA상조납입').pop(); const c = t && t.categoryId ? s.categories.find(c => c.id === t.categoryId) : null; return t ? {kind: t.kind, amount: t.amount, toAssetId: t.toAssetId || null, parent: c ? c.parent : null, cat: c ? c.name : null, bookId: t.bookId} : null; }""")
+    r.check("신규 저장(저축+상조, 도착 계좌 미입력) — kind=transfer · 분류 '저축 · 상조' · toAssetId null 로 저장",
+            bool(added) and added["kind"] == "transfer" and added["amount"] == 123456 and added["toAssetId"] is None
+            and added["parent"] == "저축" and added["cat"] == "상조", str(added))
+    after_add = _summary_vals(page)
+    r.check("저장 후 요약 — 저축만 +123,456, 지출·수입 변동 없음",
+            after_add.get("savings") == before_add.get("savings") + 123456 and after_add.get("expense") == before_add.get("expense")
+            and after_add.get("income") == before_add.get("income") and after_add.get("total") == before_add.get("total"),
+            f"before={before_add} after={after_add}")
+
+    # 5) 내역 수정 — 저축 분류/도착 계좌 유지, 적금으로 변경
+    added_id = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = (s.transactions || []).filter(x => x.merchant === '상조납입QA' || x.merchant === 'QA상조납입').pop(); return t ? t.id : null; }")
+    if added_id:
+        page.wait_for_timeout(150)
+        row = page.locator(f'#dayPanel .tx-item[data-txn-id="{added_id}"]')
+        if row.count() == 0:
+            page.click(f'.cal-cell[data-date="{today_iso()}"]'); page.wait_for_timeout(200)
+            row = page.locator(f'#dayPanel .tx-item[data-txn-id="{added_id}"]')
+        row.first.click(); page.wait_for_timeout(250)
+        edit = page.evaluate("""() => { const f = document.querySelector('#txEditModal form'); if (!f) return null; return {active: (f.querySelector('.seg-btn.active') || {}).textContent.trim(), kind: f.querySelector('input[name="kind"]').value, cat: !!f.querySelector('.field-category').offsetParent, tr: !!f.querySelector('.field-transfer').offsetParent, lab: (f.querySelector('.cat-field-label') || {}).textContent || '', quick: Array.from(f.querySelectorAll('.tx-cat-quick-btn')).filter(e => e.offsetParent !== null).map(e => e.textContent.trim()), trLab: (f.querySelector('.field-transfer label') || {}).textContent || ''}; }""")
+        r.check("내역 수정 — 세그먼트 '저축' 활성 · 저축 분류 칸/빠른 칩/도착 계좌(선택) 표시",
+                bool(edit) and edit["kind"] == "transfer" and edit["active"] == "저축" and edit["cat"] and edit["tr"]
+                and "상조" in edit["quick"] and "적금" in edit["quick"] and edit["lab"] == "저축 분류" and "(선택)" in edit["trLab"], str(edit))
+        page.locator('#txEditModal .tx-cat-quick-btn', has_text="적금").first.click(); page.wait_for_timeout(120)
+        page.click('#txEditModal button[type="submit"]'); page.wait_for_timeout(300)
+        edited = page.evaluate("""(id) => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const t = s.transactions.find(x => x.id === id); const c = t && t.categoryId ? s.categories.find(c => c.id === t.categoryId) : null; return t ? {kind: t.kind, cat: c ? c.name : null, parent: c ? c.parent : null, toAssetId: t.toAssetId || null} : null; }""", added_id)
+        r.check("내역 수정 저장 — 분류 '저축 · 적금' 으로 변경·유지", bool(edited) and edited["kind"] == "transfer" and edited["parent"] == "저축" and edited["cat"] == "적금", str(edited))
+
+    # 6) 통계 — 지출 | 수입 | 저축 · 저축 총액 별도 합산
+    select_book(page, ALL_BOOK_ID); page.wait_for_timeout(150)
+    go_view(page, "stats", width); page.wait_for_timeout(250)
+    kinds = page.eval_on_selector_all("#statsKindSeg button", "els => els.map(e => e.textContent.trim())")
+    r.check("통계 — 지출 | 수입 | 저축 탭", kinds == ["지출", "수입", "저축"], str(kinds))
+    page.click('#viewRoot [data-action="stats-kind"][data-val="expense"]'); page.wait_for_timeout(180)
+    exp_center = page.inner_text(".donut-center .v").strip(); exp_label = page.inner_text(".donut-center .l").strip()
+    page.click('#viewRoot [data-action="stats-kind"][data-val="transfer"]'); page.wait_for_timeout(200)
+    sav_center = page.inner_text(".donut-center .v").strip(); sav_label = page.inner_text(".donut-center .l").strip()
+    exp_all2 = _demo_sums(page, None)
+    r.check("통계 — 총 지출과 총 저축이 따로 표시되고 모델 합계와 일치",
+            exp_label == "총 지출" and sav_label == "총 저축" and _won_int(exp_center.replace("원", "")) == exp_all2["expense"] and _won_int(sav_center.replace("원", "")) == exp_all2["savings"],
+            f"exp={exp_center}({exp_all2['expense']}) sav={sav_center}({exp_all2['savings']})")
+    list_txt = page.inner_text("#statsListCard")
+    r.check("통계 저축 탭 — 목록 라벨 '분류그룹별 저축' + 저축 그룹 표시",
+            "분류그룹별 저축" in list_txt and "저축" in list_txt, list_txt.replace("\n", " ")[:120])
+    if width == 390:
+        try:
+            SAVINGS_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(SAVINGS_SHOT_DIR / "03-mobile-390-stats-savings.png"))
+        except Exception:
+            pass
+
+    # 7) 보고서 — 분류별 지출 합계에 저축이 섞이지 않고 저축 합계를 따로 표기
+    go_view(page, "tags", width); page.wait_for_timeout(250)
+    rep = page.evaluate("""() => ({total: (document.querySelector('.cat-report-total .crt-v') || {}).textContent || '', sub: (document.querySelector('#viewRoot .row.small.muted.mb8 span') || {}).textContent || ''}) """)
+    r.check("보고서 — 분류별 지출 합계는 지출만, 저축 합계는 별도 표기",
+            rep["total"].strip() == f"{exp_all2['expense']:,}원" and "지출과 별도" in rep["sub"] and "저축" in rep["sub"], str(rep))
+
+    r.check(f"{name} 저축 개편 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+run_savings_demo.__doc__ = run_savings_demo.__doc__
+
+
+def run_savings_supabase_mock(browser):
+    """저축 개편 — Supabase mock: 저축+상조(도착 계좌 없음) 저장 payload · 운영 DB 쓰기 0회."""
+    r = Runner("savings-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    sav_sang = "aaaaaaaa-0000-4000-8000-000000000011"
+    sav_jeok = "aaaaaaaa-0000-4000-8000-000000000012"
+    mock.rows["ledger_categories"].extend([
+        {"id": sav_sang, "book_id": None, "parent_name": "저축", "name": "상조", "kind": "transfer", "is_savings_or_insurance": True, "sort_order": 119, "is_active": True},
+        {"id": sav_jeok, "book_id": None, "parent_name": "저축", "name": "적금", "kind": "transfer", "is_savings_or_insurance": True, "sort_order": 120, "is_active": True},
+    ])
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "savings-mock")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test"); page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(500)
+
+    # 요약: DB seed 의 transfer 100,000원이 저축으로 따로 집계(공용 지출 42,000 에 미포함)
+    vals = _summary_vals(page)
+    r.check("mock 요약 — DB 저축 100,000원이 지출과 분리(지출 42,000 · 저축 100,000)",
+            vals.get("savings") == 100000 and vals.get("expense") == 42000, str(vals))
+
+    # 신규 저축(상조, 도착 계좌 없음) 저장 → POST payload
+    open_entry(page, desktop=False); page.wait_for_timeout(150)
+    page.click('[data-action="entry-kind-menu"]'); page.wait_for_timeout(100)
+    page.click('#entryKindMenu [data-action="entry-kind"][data-kind="transfer"]'); page.wait_for_timeout(150)
+    quick = page.eval_on_selector_all(".entry-field-category .tx-cat-quick-btn", "els => els.filter(e => e.offsetParent !== null).map(e => e.textContent.trim())")
+    r.check("mock 신규 입력 — 저축 분류 칩에 상조·적금 노출", "상조" in quick and "적금" in quick, str(quick))
+    page.locator(".entry-field-category .tx-cat-quick-btn", has_text="상조").first.click(); page.wait_for_timeout(100)
+    page.fill('#txEntryForm input[name="merchant"]', "mock상조QA")
+    page.click(".entry-amount-display"); page.wait_for_timeout(90)
+    calc_keys(page, ["7", "7", "0", "0", "0", "OK"]); page.wait_for_timeout(120)
+    page.click("#entrySaveBtn"); page.wait_for_timeout(500)
+    posts = [q for q in mock.rest(method="POST") if q["path"].endswith("/rest/v1/ledger_transactions")]
+    row = None
+    for q in posts:
+        b = q["body"]
+        items = b if isinstance(b, list) else [b]
+        for it in items:
+            if isinstance(it, dict) and it.get("merchant") == "mock상조QA":
+                row = it
+    r.check("mock 저축+상조 저장 payload — kind='transfer' · category_id=상조 · to_asset_id=null · amount=77,000",
+            bool(row) and row.get("kind") == "transfer" and row.get("category_id") == sav_sang and row.get("to_asset_id") is None and row.get("amount") == 77000,
+            str(row))
+    vals2 = _summary_vals(page)
+    r.check("mock 저장 후 요약 — 저축 177,000원 · 지출 42,000원 유지", vals2.get("savings") == 177000 and vals2.get("expense") == 42000, str(vals2))
+    r.check("mock 달력 — 저축 금액 .cal-amt.sav 색이 지출 빨강과 다름", page.evaluate("""() => { const sa = document.querySelector('.cal-cell .cal-amt.sav'); const ex = document.querySelector('.cal-cell .cal-amt.exp'); return !!sa && !!ex && getComputedStyle(sa).color !== getComputedStyle(ex).color; }"""))
+    r.check("운영 DB 쓰기 0회 — 모든 REST 쓰기는 브라우저 mock 이 응답", len([q for q in mock.rest(method="POST") if q["path"].endswith("/rest/v1/ledger_transactions")]) >= 1, f"mock POST={len(posts)}")
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -10433,6 +10695,10 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_integrated_demo(browser, name, w, h))
             runners.append(run_integrated_supabase_mock(browser))
+        if want("savings"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_savings_demo(browser, name, w, h))
+            runners.append(run_savings_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

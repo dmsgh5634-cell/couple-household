@@ -23,6 +23,7 @@
   --accent:#0f766e; --accent-ink:#0b5a53; --accent-soft:#e2f2ef;
   --income:#2563eb; --income-soft:#e8effd;
   --expense:#d63c53; --expense-soft:#fcebed;
+  --saving:#0891b2; --saving-ink:#0e7490; --saving-soft:#e0f4f8;
   --warn:#b45309; --warn-soft:#fdf1dd;
   --ok:#15803d; --ok-soft:#e6f5eb;
   --radius:16px; --radius-sm:10px;
@@ -55,7 +56,7 @@ a{color:var(--accent)}
 .grow{flex:1;min-width:0}
 .ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .num{font-variant-numeric:tabular-nums}
-.inc{color:var(--income)} .exp{color:var(--expense)} .okc{color:var(--ok)} .warnc{color:var(--warn)}
+.inc{color:var(--income)} .exp{color:var(--expense)} .sav{color:var(--saving-ink)} .okc{color:var(--ok)} .warnc{color:var(--warn)}
 li{list-style:none}
 ul{margin:0;padding:0}
 
@@ -90,6 +91,7 @@ ul{margin:0;padding:0}
 .badge.warn{background:var(--warn-soft);color:var(--warn)}
 .badge.ok{background:var(--ok-soft);color:var(--ok)}
 .badge.blue{background:var(--income-soft);color:var(--income)}
+.badge.saving{background:var(--saving-soft);color:var(--saving-ink)}
 .tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--surface-3);color:var(--ink-2);font-size:10.5px;font-weight:600}
 .tag.blue{background:var(--income-soft);color:var(--income)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none}
@@ -233,7 +235,7 @@ ul{margin:0;padding:0}
 .cal-cell.sel .cal-day{color:var(--accent-ink)}
 .cal-cell .cal-amt{font-size:9.5px;line-height:1.22;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:clip;letter-spacing:-.03em}
 @media (min-width:760px){ .cal-cell .cal-day{font-size:12.5px} .cal-cell .cal-amt{font-size:10.5px;letter-spacing:-.02em} }
-.cal-amt.inc{color:var(--income)} .cal-amt.exp{color:var(--expense)} .cal-amt.net{color:var(--ink-2)}
+.cal-amt.inc{color:var(--income)} .cal-amt.exp{color:var(--expense)} .cal-amt.sav{color:var(--saving-ink)} .cal-amt.net{color:var(--ink-2)}
 .cal-legend{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:11px;color:var(--muted)}
 .side-col{display:flex;flex-direction:column;gap:12px;min-width:0}
 .week-list li+li{border-top:1px dashed var(--line)}
@@ -242,7 +244,8 @@ ul{margin:0;padding:0}
 .week-row.sel{background:var(--accent-soft)}
 .week-row .wd{width:62px;flex:none;font-weight:700;color:var(--ink-2)}
 .week-row .wa{flex:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;font-weight:600}
-.mini-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.mini-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.mini-stat .v.sav{color:var(--saving-ink)}
 .mini-stat{background:var(--surface-2);border-radius:10px;padding:7px 8px;min-width:0}
 .mini-stat .l{font-size:10px;color:var(--muted);font-weight:700}
 .mini-stat .v{font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -261,6 +264,9 @@ ul{margin:0;padding:0}
 .tx-sub{font-size:11px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .tx-right{display:flex;flex-direction:column;align-items:flex-end;gap:3px;min-width:0}
 .tx-amount{font-weight:800;font-size:13.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tx-amount.sav{color:var(--saving-ink)}
+.tx-cat-quick{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.tx-cat-quick-btn.active{background:var(--saving-soft);border-color:var(--saving);color:var(--saving-ink)}
 .tx-actions{display:flex;gap:2px}
 .tx-actions .icon-btn{width:26px;height:26px;font-size:12px}
 .date-group-title{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 2px 4px;font-size:12px;font-weight:800;color:var(--ink-2)}
@@ -356,10 +362,12 @@ ul{margin:0;padding:0}
 .rec-sum-item{flex:1 1 140px;min-width:0;border:1px solid var(--line);border-radius:12px;padding:9px 11px;background:var(--surface-2)}
 .rec-sum-item.expense{border-left:3px solid var(--expense)}
 .rec-sum-item.income{border-left:3px solid var(--income)}
+.rec-sum-item.transfer{border-left:3px solid var(--saving)}
 .rec-sum-label{font-size:11px;font-weight:700;color:var(--ink-2)}
 .rec-sum-amount{font-size:16px;font-weight:800;letter-spacing:-.01em;margin-top:1px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .rec-sum-item.expense .rec-sum-amount{color:var(--expense)}
 .rec-sum-item.income .rec-sum-amount{color:var(--income)}
+.rec-sum-item.transfer .rec-sum-amount{color:var(--saving-ink)}
 .rec-sum-sub{font-size:10.5px;color:var(--muted);margin-top:1px}
 .rec-group{min-width:0}
 .rec-group+.rec-group{margin-top:12px;padding-top:2px;border-top:1px dashed var(--line)}
@@ -486,16 +494,17 @@ ul{margin:0;padding:0}
 .summary-wrap{padding:6px 12px 4px;min-width:0}
 @media (min-width:1024px){ .summary-wrap{padding:6px 26px 6px} }
 .summary-line{display:flex;align-items:center;justify-content:space-between;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px 7px 6px 10px;min-width:0;box-shadow:0 1px 2px rgba(30,36,33,.04)}
-.sum-items{display:flex;align-items:baseline;gap:5px;min-width:0;overflow-x:auto;scrollbar-width:none;white-space:nowrap}
+.sum-items{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px 8px;min-width:0;white-space:nowrap}
 .sum-items::-webkit-scrollbar{display:none}
 .sum-item{display:inline-flex;align-items:baseline;gap:3px;font-size:11px;font-weight:700;white-space:nowrap}
 .sum-item .sum-lbl{font-size:9.5px;font-weight:800;opacity:.85}
 .sum-item b{font-size:12px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .sum-item.sum-income,.sum-item.sum-income .sum-lbl{color:var(--income)}
 .sum-item.sum-expense,.sum-item.sum-expense .sum-lbl{color:var(--expense-warm)}
+.sum-item.sum-savings,.sum-item.sum-savings .sum-lbl{color:var(--saving-ink)}
 .sum-item.sum-total,.sum-item.sum-total .sum-lbl{color:var(--ink)}
 .sum-item.sum-pure,.sum-item.sum-pure .sum-lbl{color:var(--accent-ink)}
-.sum-sep{color:var(--line-strong);font-size:10px}
+.sum-sep{display:none;color:var(--line-strong);font-size:10px}
 .opt-btn{flex:none;padding:4px 7px;border-radius:8px;border:1px solid var(--line-strong);background:var(--surface-2);font-size:10px;font-weight:800;color:var(--ink-2);white-space:nowrap}
 .opt-btn:hover{background:var(--surface-3)}
 .opt-row{width:100%;text-align:left;background:#fff}
@@ -526,7 +535,7 @@ ul{margin:0;padding:0}
 .cal-cell .cal-amt{font-size:10.5px;line-height:1.18;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:clip;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
 .cal-cell .cal-amt.long{font-size:9px;letter-spacing:-.05em}
 @media (min-width:760px) and (max-width:1023px){ .cal-cell .cal-amt{font-size:11px} .cal-cell .cal-amt.long{font-size:10px} }
-.cal-amt.inc{color:var(--income)} .cal-amt.exp{color:var(--expense-warm)} .cal-amt.net{color:var(--ink-2)}
+.cal-amt.inc{color:var(--income)} .cal-amt.exp{color:var(--expense-warm)} .cal-amt.sav{color:var(--saving-ink)} .cal-amt.net{color:var(--ink-2)}
 .cal-sep{display:flex;align-items:center;justify-content:center;gap:8px;height:12px;margin:0 2px}
 .cal-sep::before,.cal-sep::after{content:"";height:1px;flex:1;background:var(--line)}
 .cal-sep-dot{width:20px;height:4px;border-radius:999px;background:var(--line-strong)}
@@ -561,6 +570,7 @@ ul{margin:0;padding:0}
 .tx-compact .tx-amount{font-weight:800;font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .tx-compact .tx-amount.exp{color:var(--expense-warm)}
 .tx-compact .tx-amount.inc{color:var(--income)}
+.tx-compact .tx-amount.sav{color:var(--saving-ink)}
 .tx-registrant{font-size:9.5px;color:var(--muted);font-weight:600;white-space:nowrap}
 
 /* 하단 풀폭 5칸 내비게이션 — 화면 좌우 끝까지 이어지는 고정 바 + 얇은 상단 구분선 · 흰 배경은 홈 인디케이터(safe-area)까지 채우고 아이콘 줄은 그 위 · 중앙 돌출 + · 미니멀 선형 SVG 아이콘 */
@@ -670,7 +680,7 @@ ul{margin:0;padding:0}
 .bar-row.sel{background:var(--accent-soft);border-radius:8px}
 .stats-drill{margin:2px 0 8px;padding:8px 9px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);min-width:0}
 .drill-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-.trend-bars .trend-bar.trf{background:var(--accent)}
+.trend-bars .trend-bar.trf{background:var(--saving)}
 .trend-month-list{display:flex;flex-direction:column;gap:0;margin-top:10px}
 .trend-month-row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 2px;border-bottom:1px dashed var(--line);font-size:12px}
 .trend-month-row:last-child{border-bottom:0}
@@ -701,6 +711,7 @@ ul{margin:0;padding:0}
 .cal-weekcell .wk-l{font-size:8.5px;font-weight:800;color:var(--muted)}
 .cal-weekcell .wk-inc{color:var(--income)}
 .cal-weekcell .wk-exp{color:var(--expense-warm)}
+.cal-weekcell .wk-sav{color:var(--saving-ink)}
 .cal-weekcell .wk-tot{color:var(--ink-2)}
 .cal-weekcell.cur{box-shadow:inset 0 0 0 1.5px var(--accent)}
 .day-tools{display:flex;align-items:center;gap:4px;flex:none}
@@ -1164,7 +1175,8 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
   .mn-btn{width:30px;height:30px;font-size:16px}
   .period-note{font-size:12px}
   .summary-line{padding:9px 12px 9px 16px;border-radius:14px}
-  .sum-items{gap:14px;overflow:visible;flex-wrap:wrap}
+  .sum-items{display:flex;align-items:baseline;gap:14px;overflow:visible;flex-wrap:wrap}
+  .sum-sep{display:inline}
   .sum-item{font-size:13px;gap:5px}
   .sum-item .sum-lbl{font-size:11px}
   .sum-item b{font-size:16.5px;letter-spacing:-.02em}
@@ -1196,8 +1208,10 @@ input[type="month"]{-webkit-appearance:none;appearance:none;display:block;width:
   .cal-item-line{display:flex;align-items:center;gap:4px;font-size:10px;line-height:1.35;font-weight:700;color:var(--ink-2);white-space:nowrap;overflow:hidden;min-width:0}
   .cal-item-line .ci-dot{flex:none;width:4px;height:4px;border-radius:50%;background:var(--muted)}
   .cal-item-line .ci-dot.inc{background:var(--income)}
+  .cal-item-line .ci-dot.sav{background:var(--saving)}
   .cal-item-line .ci-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .cal-item-line .ci-t.inc{color:var(--income)}
+  .cal-item-line .ci-t.sav{color:var(--saving-ink)}
   .cal-item-more{font-size:9.5px;color:var(--muted);font-weight:700;padding-left:1px}
   .day-head{padding:2px 2px 8px}
   .day-title{font-size:15px}

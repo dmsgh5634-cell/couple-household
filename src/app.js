@@ -47,7 +47,34 @@
   var ASSET_TYPE_LABEL = { bank_account: '은행 계좌', cash: '현금', savings: '저축', investment: '투자', card_settlement: '카드 정산', other: '기타' };
   var CARD_TYPE_LABEL = { credit: '신용카드', debit: '체크카드', prepaid: '선불카드', instant: '즉시결제' };
   var ISSUERS = ['신한', '삼성', '현대', 'KB국민', '롯데', 'NH농협', '하나', '우리', '네이버페이', '기타'];
-  var KIND_LABEL = { expense: '지출', income: '수입', transfer: '이체' };
+  // DB kind 값 'transfer' 는 그대로 유지하고 화면 표시만 '저축'으로 바꾼다(bright-function·sms-ingest·기존 데이터 호환).
+  var KIND_LABEL = { expense: '지출', income: '수입', transfer: '저축' };
+  var SAVINGS_PARENT = '저축';
+  var SAVINGS_QUICK_ORDER = ['상조', '청약', '적금'];
+  // 저축 대분류('저축') 소분류나 kind='transfer' 분류는 저축(상조·청약·적금) 전용 분류로 다룬다.
+  // 기존 DB 에 '저축/적금' 이 kind='expense' 로 남아 있어도 화면에서는 저축 분류로 매핑한다.
+  function isSavingsCategory(c) { return !!c && (c.kind === 'transfer' || c.parent === SAVINGS_PARENT); }
+  function catEffectiveKind(c) { if (!c) return ''; return isSavingsCategory(c) ? 'transfer' : (c.kind || 'expense'); }
+  function catMatchesKind(c, kind) {
+    if (!c) return false;
+    var k = catEffectiveKind(c);
+    return k === kind || (k === 'both') || (k === 'expense' && kind === 'both');
+  }
+  function savingsCategories() {
+    var list = (store && store.categories ? store.categories : []).filter(function (c) { return c && c.active !== false && isSavingsCategory(c); });
+    return list.sort(function (a, b) {
+      var ai = SAVINGS_QUICK_ORDER.indexOf(a.name), bi = SAVINGS_QUICK_ORDER.indexOf(b.name);
+      if (ai >= 0 || bi >= 0) return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+      return categorySortCmp(a, b);
+    });
+  }
+  function savingsQuickChipsHtml(selectedId) {
+    var list = savingsCategories();
+    if (!list.length) return '';
+    return list.map(function (c) {
+      return '<button type="button" class="chip tx-cat-quick-btn' + (c.id === selectedId ? ' active' : '') + '" data-action="cat-quick" data-id="' + esc(c.id) + '">' + esc(c.name) + '</button>';
+    }).join('');
+  }
   var SETTLE_LABEL = { none: '해당 없음', unsettled: '미정산', settled: '정산 완료' };
   var SOURCE_LABEL = { manual: '수동', sms: '문자', excel_import: '엑셀', recurring: '고정' };
 
@@ -584,7 +611,7 @@
       ['의류·미용', '의류', 'expense', false, 90], ['의류·미용', '미용', 'expense', false, 91],
       ['경조사', '축의·조의', 'expense', false, 100], ['경조사', '선물', 'expense', false, 101],
       ['보험', '종신보험', 'expense', true, 110], ['보험', '실손·건강보험', 'expense', false, 111], ['보험', '자동차보험', 'expense', false, 112],
-      ['저축', '적금', 'expense', true, 120], ['저축', '청약', 'expense', true, 121], ['저축', '연금저축', 'expense', true, 122],
+      ['저축', '상조', 'transfer', true, 119], ['저축', '적금', 'transfer', true, 120], ['저축', '청약', 'transfer', true, 121], ['저축', '연금저축', 'transfer', true, 122],
       ['세금·공과', '세금', 'expense', false, 130], ['세금·공과', '벌금·과태료', 'expense', false, 131],
       ['기타', '기타지출', 'expense', false, 140]
     ];
@@ -721,8 +748,9 @@
     var recurringDefs = [
       { id: 'rec_1', name: '월세', day: 1, amount: 600000, catKey: '주거/월세', assetId: 'as_2', autoPost: false, tags: ['고정'] },
       { id: 'rec_2', name: '관리비', day: 1, amount: 180000, catKey: '주거/관리비', assetId: 'as_3', autoPost: false, tags: ['고정'], jitter: true },
-      { id: 'rec_3', name: '적금 자동이체', day: 3, amount: 500000, catKey: '저축/적금', assetId: 'as_2', autoPost: true, tags: ['저축'] },
-      { id: 'rec_4', name: '청약 자동이체', day: 3, amount: 100000, catKey: '저축/청약', assetId: 'as_2', autoPost: true, tags: ['저축'] },
+      { id: 'rec_3', name: '적금 자동이체', day: 3, amount: 500000, kind: 'transfer', catKey: '저축/적금', assetId: 'as_2', toAssetId: 'as_4', autoPost: true, tags: ['저축'] },
+      { id: 'rec_4', name: '청약 자동이체', day: 3, amount: 100000, kind: 'transfer', catKey: '저축/청약', assetId: 'as_2', toAssetId: 'as_5', autoPost: true, tags: ['저축'] },
+      { id: 'rec_4b', name: '상조 자동이체', day: 3, amount: 100000, kind: 'transfer', catKey: '저축/상조', assetId: 'as_2', autoPost: true, tags: ['저축'] },
       { id: 'rec_5', name: '종신보험', day: 5, amount: 85000, catKey: '보험/종신보험', assetId: 'as_2', autoPost: true, tags: ['보험'] },
       { id: 'rec_6', name: '실손의료비보험', day: 8, amount: 48000, catKey: '보험/실손·건강보험', assetId: 'as_2', autoPost: false, tags: ['보험'] },
       { id: 'rec_7', name: '통신비', day: 10, amount: 55000, catKey: '생활/통신비', assetId: 'as_3', autoPost: false, tags: ['고정'] },
@@ -738,8 +766,8 @@
         if (!ds) return;
         var amt = r.jitter ? Math.round(r.amount * (0.9 + rnd() * 0.2) / 100) * 100 : r.amount;
         addTxn({
-          bookId: BOOK_FIXED, date: ds, time: '08:00', kind: 'expense', amount: amt, catKey: r.catKey,
-          assetId: r.assetId || null, cardId: r.cardId || null, merchant: r.name, tags: r.tags,
+          bookId: BOOK_FIXED, date: ds, time: '08:00', kind: r.kind || 'expense', amount: amt, catKey: r.catKey,
+          assetId: r.assetId || null, toAssetId: r.toAssetId || null, cardId: r.cardId || null, merchant: r.name, tags: r.tags,
           recurringRuleId: r.id, source: 'recurring'
         });
       });
@@ -748,8 +776,8 @@
     var recurring = recurringDefs.map(function (r) {
       var c = catIndex[r.catKey];
       return {
-        id: r.id, bookId: BOOK_FIXED, name: r.name, kind: 'expense', amount: r.amount, categoryId: c.id,
-        assetId: r.assetId || null, cardId: r.cardId || null, dayOfMonth: r.day, intervalMonths: 1,
+        id: r.id, bookId: BOOK_FIXED, name: r.name, kind: r.kind || 'expense', amount: r.amount, categoryId: c.id,
+        assetId: r.assetId || null, toAssetId: r.toAssetId || null, cardId: r.cardId || null, dayOfMonth: r.day, intervalMonths: 1,
         startMonth: mk2 + '-01', endMonth: null, autoPost: !!r.autoPost, tags: r.tags || [], memo: '',
         active: true
       };
@@ -960,7 +988,7 @@
     memoSort: 'desc',
     summaryOpts: loadSummaryOpts()
   };
-  function defaultSummaryOpts() { return { income: true, expense: true, total: true }; }
+  function defaultSummaryOpts() { return { income: true, expense: true, savings: true, total: true }; }
   function loadSummaryOpts() {
     var base = defaultSummaryOpts();
     try {
@@ -1968,8 +1996,9 @@
     var vis = allSibs.filter(function (x) {
       if (kindFilter == null) return true;
       if (x.active === false) return false;
-      if (x.kind === 'transfer') return false;
-      return !kindFilter || x.kind === kindFilter || x.kind === 'both';
+      var ek = catEffectiveKind(x);
+      if (!kindFilter) return ek !== 'transfer';
+      return ek === kindFilter || ek === 'both';
     }).sort(categorySortCmp).map(function (x) { return x.id; });
     var vi = vis.indexOf(catId);
     var vj = vi + dir;
@@ -2231,12 +2260,14 @@
     });
   }
   function summarize(txns) {
-    var income = 0, expense = 0;
+    var income = 0, expense = 0, savings = 0;
     txns.forEach(function (t) {
       if (t.kind === 'income') income += t.amount;
       else if (t.kind === 'expense') expense += t.amount;
+      else if (t.kind === 'transfer') savings += t.amount;
     });
-    return { income: income, expense: expense, total: income - expense };
+    // 합계 = 수입 − 지출. 저축(kind='transfer')은 지출과 섞지 않고 savings 로 따로 합산한다.
+    return { income: income, expense: expense, savings: savings, total: income - expense };
   }
   function assetBalance(a) {
     var b = a.initialBalance;
@@ -2707,6 +2738,7 @@
     var parts = [];
     if (o.income) parts.push(summaryItemHtml('income', '수입', s.income, 'inc'));
     if (o.expense) parts.push(summaryItemHtml('expense', '지출', s.expense, 'exp', true));
+    if (o.savings) parts.push(summaryItemHtml('savings', '저축', s.savings, 'sav'));
     if (o.total) parts.push(summaryItemHtml('total', '합계', total, 'total', true));
     var items = parts.length ? parts.join('<span class="sum-sep" aria-hidden="true">·</span>') : '<span class="muted small">표시 항목을 선택하세요</span>';
     bar.innerHTML = '<div class="summary-line">' +
@@ -2840,6 +2872,7 @@
         '<div class="sheet-group-title">표시 항목</div>' +
         sw('income', '수입', '이번 달 수입 합계') +
         sw('expense', '지출', '이번 달 지출 합계') +
+        sw('savings', '저축', '이번 달 저축(상조 · 청약 · 적금) 합계 — 지출과 따로 합산') +
         sw('total', '합계', '수입 − 지출') +
         '<p class="note mt8">요약 바에 표시할 항목을 선택합니다. 선택은 이 브라우저에 저장됩니다.</p>' +
         '<div class="modal-foot"><button type="button" class="btn" data-action="summary-opts-reset">기본값 복원</button><button type="button" class="btn primary" data-action="modal-close">완료</button></div>' +
@@ -2917,9 +2950,9 @@
     opts = opts || {};
     var c = catById(t.categoryId);
     var color = c ? (PALETTE[(c.sortOrder || 0) % PALETTE.length]) : '#8b918b';
-    var amountCls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'ink2';
+    var amountCls = t.kind === 'income' ? 'inc' : t.kind === 'expense' ? 'exp' : 'sav';
     var sign = t.kind === 'income' ? '+' : t.kind === 'expense' ? '−' : '';
-    var catName = c ? (c.parent + ' · ' + c.name) : (t.kind === 'transfer' ? '이체' : '분류 없음');
+    var catName = c ? (c.parent + ' · ' + c.name) : (t.kind === 'transfer' ? '저축' : '분류 없음');
     var bookBadgeHtml = '';
     if (opts.showBook) {
       var bc = bookColor(t.bookId);
@@ -2930,7 +2963,7 @@
       var tc = tagColor(tg);
       meta += '<span class="badge tag-dash" style="color:' + tc + ';border-color:' + tc + ';background:' + tc + '12">#' + esc(tg) + '</span>';
     });
-    if (t.kind === 'transfer') meta += '<span class="badge blue">이체</span>';
+    if (t.kind === 'transfer') meta += '<span class="badge saving">저축</span>' + (c && c.name ? '' : '');
     // 출처(source: 문자·엑셀·고정 등) 배지는 내역 목록에 표시하지 않음 — DB의 source 값은 그대로 보존
     var extras = [];
     if (opts.showDate) extras.push(t.date + (t.time ? ' ' + t.time : ''));
@@ -2996,6 +3029,7 @@
     return '<div class="mini-stats">' +
       '<div class="mini-stat"><div class="l">수입</div><div class="v inc">' + fmtWon(s.income) + '</div></div>' +
       '<div class="mini-stat"><div class="l">지출</div><div class="v exp">' + fmtWon(s.expense) + '</div></div>' +
+      '<div class="mini-stat mini-stat-sav"><div class="l">저축</div><div class="v sav">' + fmtWon(s.savings) + '</div></div>' +
       '<div class="mini-stat"><div class="l">합계</div><div class="v">' + fmtWon(s.total) + '</div></div>' +
     '</div>';
   }
@@ -3114,7 +3148,7 @@
         '<b class="day-title">' + esc(dateLabelKo(ds)) + '</b>' +
         (allMode ? '<span class="badge accent day-all-badge">통합</span>' : '') +
         '<span class="day-count">' + txns.length + '건</span>' +
-        (txns.length ? '<span class="day-sums">' + (s.income > 0 ? '<span class="inc">+' + fmtNum(s.income) + '</span> ' : '') + (s.expense > 0 ? '<span class="exp">−' + fmtNum(s.expense) + '</span>' : '') + '</span>' : '') +
+        (txns.length ? '<span class="day-sums">' + (s.income > 0 ? '<span class="inc">+' + fmtNum(s.income) + '</span> ' : '') + (s.expense > 0 ? '<span class="exp">−' + fmtNum(s.expense) + '</span> ' : '') + (s.savings > 0 ? '<span class="sav">저축 ' + fmtNum(s.savings) + '</span>' : '') + '</span>' : '') +
       '</div>' +
       '<div class="day-tools">' +
         (txns.length ? '<button type="button" class="btn xs' + (selecting ? ' primary' : '') + '" data-action="select-mode" data-scope="day">' + (selecting ? '선택 중' : '선택') + '</button>' : '') +
@@ -3148,8 +3182,9 @@
     items.forEach(function (t) {
       var title = String(txnTitle(t) || '');
       if (title.length > 10) title = title.slice(0, 10) + '…';
-      h += '<span class="cal-item-line"><span class="ci-dot' + (t.kind === 'income' ? ' inc' : '') + '"></span>' +
-        '<span class="ci-t' + (t.kind === 'income' ? ' inc' : '') + '">' + esc(title) + '</span></span>';
+      var itemKindCls = t.kind === 'income' ? ' inc' : (t.kind === 'transfer' ? ' sav' : '');
+      h += '<span class="cal-item-line"><span class="ci-dot' + itemKindCls + '"></span>' +
+        '<span class="ci-t' + itemKindCls + '">' + esc(title) + '</span></span>';
     });
     if (more > 0) h += '<span class="cal-item-more">+' + more + '건 더</span>';
     h += '</span>';
@@ -3186,8 +3221,8 @@
     var grid = '';
     cells.forEach(function (ds, idx) {
       var list = byDate[ds] || [];
-      var inc = 0, exp = 0;
-      list.forEach(function (t) { if (t.kind === 'income') inc += t.amount; else if (t.kind === 'expense') exp += t.amount; });
+      var inc = 0, exp = 0, sav = 0;
+      list.forEach(function (t) { if (t.kind === 'income') inc += t.amount; else if (t.kind === 'expense') exp += t.amount; else if (t.kind === 'transfer') sav += t.amount; });
       var cls = 'cal-cell';
       if (ds.slice(0, 7) !== mk) cls += ' out';
       if (ds === todayYMD()) cls += ' today';
@@ -3197,19 +3232,22 @@
       var amts = '';
       if (inc > 0) { var incTxt = '+' + fmtShort(inc); amts += '<span class="cal-amt inc' + (incTxt.length >= 7 ? ' long' : '') + '">' + incTxt + '</span>'; }
       if (exp > 0) { var expTxt = fmtShort(exp); amts += '<span class="cal-amt exp' + (expTxt.length >= 7 ? ' long' : '') + '">' + expTxt + '</span>'; }
-      grid += '<button type="button" class="' + cls + '" data-action="cal-day" data-date="' + ds + '" data-dow="' + dowNum + '" data-income="' + inc + '" data-expense="' + exp + '" title="' + ds + '">' +
+      // 저축(상조·청약·적금)은 지출(빨강)과 다른 저축 전용 색(.sav)으로 표기한다.
+      if (sav > 0) { var savTxt = fmtShort(sav); amts += '<span class="cal-amt sav' + (savTxt.length >= 7 ? ' long' : '') + '">' + savTxt + '</span>'; }
+      grid += '<button type="button" class="' + cls + '" data-action="cal-day" data-date="' + ds + '" data-dow="' + dowNum + '" data-income="' + inc + '" data-expense="' + exp + '" data-savings="' + sav + '" title="' + ds + '">' +
         '<span class="cal-day">' + dayNum + '</span>' + amts + calCellItemsHtml(list) + '</button>';
       if ((idx + 1) % 7 === 0) {
         var wkDays = cells.slice(idx - 6, idx + 1);
-        var wkInc = 0, wkExp = 0;
+        var wkInc = 0, wkExp = 0, wkSav = 0;
         wkDays.forEach(function (dd) {
-          (byDate[dd] || []).forEach(function (t) { if (t.kind === 'income') wkInc += t.amount; else if (t.kind === 'expense') wkExp += t.amount; });
+          (byDate[dd] || []).forEach(function (t) { if (t.kind === 'income') wkInc += t.amount; else if (t.kind === 'expense') wkExp += t.amount; else if (t.kind === 'transfer') wkSav += t.amount; });
         });
         var curWk = wkDays.indexOf(todayYMD()) >= 0;
-        grid += '<div class="cal-weekcell' + (curWk ? ' cur' : '') + '" data-week-start="' + wkDays[0] + '" data-income="' + wkInc + '" data-expense="' + wkExp + '" data-total="' + (wkInc - wkExp) + '" title="' + wkDays[0] + ' ~ ' + wkDays[6] + ' 주간 합계">' +
+        grid += '<div class="cal-weekcell' + (curWk ? ' cur' : '') + '" data-week-start="' + wkDays[0] + '" data-income="' + wkInc + '" data-expense="' + wkExp + '" data-savings="' + wkSav + '" data-total="' + (wkInc - wkExp) + '" title="' + wkDays[0] + ' ~ ' + wkDays[6] + ' 주간 합계">' +
           '<span class="wk-l">' + Number(wkDays[0].slice(5, 7)) + '/' + Number(wkDays[0].slice(8, 10)) + '~</span>' +
           (wkInc > 0 ? '<span class="wk-inc">+' + fmtShort(wkInc) + '</span>' : '') +
           (wkExp > 0 ? '<span class="wk-exp">−' + fmtShort(wkExp) + '</span>' : '') +
+          (wkSav > 0 ? '<span class="wk-sav">저축 ' + fmtShort(wkSav) + '</span>' : '') +
           '<span class="wk-tot">합 ' + fmtShort(wkInc - wkExp) + '</span>' +
         '</div>';
       }
@@ -3222,14 +3260,15 @@
     var weekTxns = bookTxns.filter(function (t) { return t.date >= weekDays[0] && t.date <= weekDays[6]; });
     var weekRows = weekDays.map(function (ds) {
       var list = byDate[ds] || [];
-      var inc = 0, exp = 0;
-      list.forEach(function (t) { if (t.kind === 'income') inc += t.amount; else if (t.kind === 'expense') exp += t.amount; });
+      var inc = 0, exp = 0, sav = 0;
+      list.forEach(function (t) { if (t.kind === 'income') inc += t.amount; else if (t.kind === 'expense') exp += t.amount; else if (t.kind === 'transfer') sav += t.amount; });
       var txt = [];
       if (inc > 0) txt.push('+' + fmtShort(inc));
       if (exp > 0) txt.push('−' + fmtShort(exp));
+      if (sav > 0) txt.push('저축 ' + fmtShort(sav));
       return '<li><button type="button" class="week-row' + (ds === ui.selectedDate ? ' sel' : '') + '" data-action="cal-day" data-date="' + ds + '">' +
         '<span class="wd">' + Number(ds.slice(5, 7)) + '/' + Number(ds.slice(8, 10)) + ' (' + weekdayLabel(ds) + ')' + (ds === todayYMD() ? ' <span class="badge accent">오늘</span>' : '') + '</span>' +
-        '<span class="wa">' + (txt.length ? '<span class="inc">' + (inc > 0 ? '+' + fmtShort(inc) : '') + '</span> <span class="exp">' + (exp > 0 ? '−' + fmtShort(exp) : '') + '</span>' : '<span class="muted">—</span>') + '</span>' +
+        '<span class="wa">' + (txt.length ? '<span class="inc">' + (inc > 0 ? '+' + fmtShort(inc) : '') + '</span> <span class="exp">' + (exp > 0 ? '−' + fmtShort(exp) : '') + '</span>' + (sav > 0 ? ' <span class="sav">저축 ' + fmtShort(sav) + '</span>' : '') : '<span class="muted">—</span>') + '</span>' +
       '</button></li>';
     }).join('');
 
@@ -3331,14 +3370,15 @@
     dates.forEach(function (ds) {
       var list = orderedDayTxns(ds, byDate[ds]);
       var s = summarize(list);
-      h += '<div class="card daily-day-group" data-date="' + esc(ds) + '" data-count="' + list.length + '" data-income="' + s.income + '" data-expense="' + s.expense + '">' +
+      h += '<div class="card daily-day-group" data-date="' + esc(ds) + '" data-count="' + list.length + '" data-income="' + s.income + '" data-expense="' + s.expense + '" data-savings="' + s.savings + '">' +
         '<div class="daily-day-head">' +
           '<div class="daily-day-title"><b>' + esc(dateLabelKo(ds)) + '</b>' + (ds === todayYMD() ? ' <span class="badge accent">오늘</span>' : '') + '</div>' +
           '<div class="daily-day-meta">' +
             '<span class="badge">' + list.length + '건</span>' +
             (s.income > 0 ? '<span class="daily-sum inc">수입 ' + fmtWon(s.income) + '</span>' : '') +
             (s.expense > 0 ? '<span class="daily-sum exp">지출 ' + fmtWon(s.expense) + '</span>' : '') +
-            (s.income === 0 && s.expense === 0 ? '<span class="muted small">이체</span>' : '') +
+            (s.savings > 0 ? '<span class="daily-sum sav">저축 ' + fmtWon(s.savings) + '</span>' : '') +
+            (s.income === 0 && s.expense === 0 && s.savings === 0 ? '<span class="muted small">내역</span>' : '') +
           '</div>' +
         '</div>' +
         '<div class="tx-list">' + (selecting
@@ -3458,7 +3498,7 @@
     var filterOn = !!(q.from || q.to || q.category || q.tag || q.card || q.registrant || kw || q.min !== '' || q.max !== '' || (q.scope && q.scope !== 'book'));
     var h = '<div class="card">' +
       '<div class="between wrap mb8"><div><b>' + list.length + '건</b> <span class="muted small">검색 결과' + (filterOn ? ' · 필터 적용' : '') + '</span></div>' +
-      '<div class="small"><span class="inc">수입 ' + fmtWon(s.income) + '</span> · <span class="exp">지출 ' + fmtWon(s.expense) + '</span> · 합계 ' + fmtWon(s.total) + '</div></div>';
+      '<div class="small"><span class="inc">수입 ' + fmtWon(s.income) + '</span> · <span class="exp">지출 ' + fmtWon(s.expense) + '</span> · <span class="sav">저축 ' + fmtWon(s.savings) + '</span> · 합계 ' + fmtWon(s.total) + '</div></div>';
     if (!list.length) {
       h += '<div class="empty"><span class="big">🔍</span>조건에 맞는 내역이 없어요.</div>';
     } else {
@@ -3637,10 +3677,11 @@
       catBudgets = monthBudgets.filter(function (b) { return !!b.categoryId; });
     }
 
-    function spentFor(pred) {
+    function spentFor(pred, kind) {
+      var want = kind || 'expense';
       var sum = 0;
       txns.forEach(function (t) {
-        if (t.kind !== 'expense') return;
+        if (t.kind !== want) return;
         if (pred(t)) sum += t.amount;
       });
       return sum;
@@ -3676,7 +3717,9 @@
         return ((ca && ca.sortOrder) || 0) - ((cb && cb.sortOrder) || 0);
       }).forEach(function (b) {
         var c = catById(b.categoryId);
-        var spent = spentFor(function (t) { return t.categoryId === b.categoryId; });
+        // 저축(상조·청약·적금) 분류의 예산은 지출이 아닌 저축(kind='transfer') 실적으로 센다.
+        var savBudget = isSavingsCategory(c);
+        var spent = savBudget ? spentFor(function (t) { return t.categoryId === b.categoryId; }, 'transfer') : spentFor(function (t) { return t.categoryId === b.categoryId; });
         var pct = b.amount > 0 ? Math.round(spent / b.amount * 100) : 0;
         var over = pct >= 100;
         h += '<div class="card-perf">' +
@@ -3706,19 +3749,19 @@
   }
   function statsGroupKey(t, level) {
     var c = catById(t.categoryId);
-    if (level === 'cat') return t.categoryId ? ('cat:' + t.categoryId) : ('cat:none:' + (t.kind === 'transfer' ? '이체' : '미분류'));
-    var g = c ? c.parent : (t.kind === 'transfer' ? '이체' : '미분류');
+    if (level === 'cat') return t.categoryId ? ('cat:' + t.categoryId) : ('cat:none:' + (t.kind === 'transfer' ? '저축' : '미분류'));
+    var g = c ? c.parent : (t.kind === 'transfer' ? '저축' : '미분류');
     return 'group:' + g;
   }
   function statsGroupLabel(t, level, key) {
     if (level === 'cat') {
       var c = catById(t.categoryId);
       if (c) return (PARENT_EMOJI[c.parent] || '📌') + ' ' + c.parent + ' · ' + c.name;
-      return t.kind === 'transfer' ? '🔁 이체' : '📎 미분류';
+      return t.kind === 'transfer' ? '🏦 저축' : '📎 미분류';
     }
     if (key.indexOf('group:') === 0) {
       var g = key.slice(6);
-      return (PARENT_EMOJI[g] || (g === '이체' ? '🔁' : '📌')) + ' ' + g;
+      return (PARENT_EMOJI[g] || (g === '저축' ? '🏦' : '📌')) + ' ' + g;
     }
     return key;
   }
@@ -3832,7 +3875,7 @@
             '<button type="button" class="' + (level === 'group' ? 'active' : '') + '" data-action="stats-level" data-val="group">분류그룹</button>' +
             '<button type="button" class="' + (level === 'cat' ? 'active' : '') + '" data-action="stats-level" data-val="cat">분류</button>' +
           '</div>' +
-          '<div class="seg" role="tablist" aria-label="수입 지출 이체" id="statsKindSeg">' +
+          '<div class="seg" role="tablist" aria-label="지출 수입 저축" id="statsKindSeg">' +
             ['expense', 'income', 'transfer'].map(function (k) {
               return '<button type="button" class="' + (kind === k ? 'active' : '') + '" data-action="stats-kind" data-val="' + k + '">' + statsKindLabel(k) + '</button>';
             }).join('') +
@@ -3865,11 +3908,11 @@
             return '<div class="trend-col" data-month="' + r.mk + '"><div class="trend-bars">' +
               '<span class="trend-bar" style="height:' + Math.max(2, Math.round(r.income / maxV * 100)) + '%" title="수입 ' + fmtWon(r.income) + '"></span>' +
               '<span class="trend-bar exp" style="height:' + Math.max(2, Math.round(r.expense / maxV * 100)) + '%" title="지출 ' + fmtWon(r.expense) + '"></span>' +
-              '<span class="trend-bar trf" style="height:' + Math.max(2, Math.round(r.transfer / maxV * 100)) + '%" title="이체 ' + fmtWon(r.transfer) + '"></span>' +
+              '<span class="trend-bar trf" style="height:' + Math.max(2, Math.round(r.transfer / maxV * 100)) + '%" title="저축 ' + fmtWon(r.transfer) + '"></span>' +
             '</div><span class="trend-lbl">' + Number(r.mk.slice(5, 7)) + '월</span></div>';
           }).join('') +
         '</div>' +
-        '<div class="row small muted mt8" style="gap:12px;flex-wrap:wrap"><span><span class="dot" style="background:var(--income);margin-right:4px"></span>수입</span><span><span class="dot" style="background:var(--expense);margin-right:4px"></span>지출</span><span><span class="dot" style="background:var(--accent);margin-right:4px"></span>이체</span></div>' +
+        '<div class="row small muted mt8" style="gap:12px;flex-wrap:wrap"><span><span class="dot" style="background:var(--income);margin-right:4px"></span>수입</span><span><span class="dot" style="background:var(--expense);margin-right:4px"></span>지출</span><span><span class="dot" style="background:var(--saving);margin-right:4px"></span>저축</span></div>' +
         '<div class="trend-month-list mt8" id="statsTrendList">' +
           trows.map(function (r, idx) {
             var prev = idx > 0 ? trows[idx - 1] : null;
@@ -3886,7 +3929,7 @@
             }
             return '<div class="trend-month-row" data-month="' + r.mk + '">' +
               '<span class="tm-m">' + Number(r.mk.slice(5, 7)) + '월</span>' +
-              '<span class="tm-vals"><span class="inc">수입 ' + fmtShort(r.income) + '</span><span class="exp">지출 ' + fmtShort(r.expense) + '</span><span class="ink2">이체 ' + fmtShort(r.transfer) + '</span></span>' +
+              '<span class="tm-vals"><span class="inc">수입 ' + fmtShort(r.income) + '</span><span class="exp">지출 ' + fmtShort(r.expense) + '</span><span class="sav">저축 ' + fmtShort(r.transfer) + '</span></span>' +
               '<span class="tm-chg">' + chg + '</span>' +
             '</div>';
           }).join('') +
@@ -3932,7 +3975,7 @@
     });
     var calloutsHtml = donutCalloutsHtml(calloutItems);
     if (!segs) segs = '<circle cx="84" cy="84" r="' + r + '" fill="none" stroke="#e9e5db" stroke-width="24"></circle>';
-    var centerLabel = kind === 'expense' ? '총 지출' : (kind === 'income' ? '총 수입' : '총 이체');
+    var centerLabel = kind === 'expense' ? '총 지출' : (kind === 'income' ? '총 수입' : '총 저축');
     var centerTxt = fmtWon(total);
     var centerFs = donutValueFontSize(centerTxt);
 
@@ -3980,7 +4023,7 @@
     var label = d.label || '분류';
     var h = '<div class="stats-drill" id="statsDrillPanel">' +
       '<div class="drill-head"><div><b>' + esc(label) + '</b> <span class="muted small">' + list.length + '건 · ' + fmtWon(list.reduce(function (sum, t) { return sum + t.amount; }, 0)) + '</span>' +
-      (list.length ? ' <span class="small muted">지출 ' + fmtWon(s.expense) + '</span>' : '') +
+      (list.length ? (ui.statsKind === 'transfer' ? ' <span class="small muted sav">저축 ' + fmtWon(s.savings) + '</span>' : ' <span class="small muted">지출 ' + fmtWon(s.expense) + '</span>') : '') +
       '</div><button type="button" class="btn xs" data-action="stats-drill-clear">닫기</button></div>';
     if (!list.length) h += '<div class="empty">해당 분류의 거래가 없어요.</div>';
     else h += '<div class="tx-list">' + list.slice(0, 60).map(function (t) { return txItemHtml(t, { showDate: true, showBook: isAllBooks(ui.bookId) }); }).join('') + '</div>' + (list.length > 60 ? '<p class="note mt4">최근 60건만 표시합니다 (전체 ' + list.length + '건).</p>' : '');
@@ -4019,7 +4062,7 @@
     var rows = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.expense - a.expense || b.count - a.count; });
     if (!rows.length) return '<div class="empty">이 기간에 태그가 붙은 내역이 없어요.</div>';
     var periodTxt = tagReportPeriodTxt(report);
-    var h = '<div class="row small muted mb8"><span>태그 ' + rows.length + '개</span><span>·</span><span>지출 합계 기준</span></div>';
+    var h = '<div class="row small muted mb8"><span>태그 ' + rows.length + '개</span><span>·</span><span>지출 합계 기준</span>' + (savingsSumOfList(list) > 0 ? '<span>·</span><span class="sav">저축 ' + fmtWon(savingsSumOfList(list)) + ' 별도</span>' : '') + '</div>';
     h += '<div class="tag-total-list">';
     rows.slice(0, 12).forEach(function (r) {
       var tc = tagColor(r.tag);
@@ -4124,6 +4167,16 @@
     if (period === 'all') return '전체 기간';
     return (TAG_PERIOD_LABEL[period] || TAG_PERIOD_LABEL.month) + ' · ' + rangeLabel(rr);
   }
+  // 보고서의 지출 합계와 섞지 않고 저축(kind='transfer')만 따로 합산해 표시하기 위한 헬퍼
+  function savingsSumOfList(list) {
+    var s = 0;
+    (list || []).forEach(function (t) { if (t && t.kind === 'transfer') s += Number(t.amount) || 0; });
+    return s;
+  }
+  function savingsReportNoteHtml(list) {
+    var sv = savingsSumOfList(list);
+    return sv > 0 ? ' · <span class="sav">저축 ' + fmtWon(sv) + ' (지출과 별도)</span>' : '';
+  }
   function tagCardBody(list, report, groupId) {
     var rows = cardReportRows(list);
     var rf = ((report && report.tags) || []).filter(Boolean);
@@ -4132,7 +4185,7 @@
     var maxAmt = rows[0].amount || 1;
     var grpAttr = esc(groupId || '');
     var rpAttr = esc((report && report.id) || '');
-    var h = '<div class="row small muted mb8"><span>카드별 지출 · ' + esc(tagReportPeriodTxt(report)) + esc(tagNote) + '</span></div>';
+    var h = '<div class="row small muted mb8"><span>카드별 지출 · ' + esc(tagReportPeriodTxt(report)) + esc(tagNote) + savingsReportNoteHtml(list) + '</span></div>';
     rows.forEach(function (r) {
       h += '<button type="button" class="bar-row card-report-row" data-action="card-drill" data-group="' + grpAttr + '" data-report="' + rpAttr + '" data-card-key="' + esc(r.key) + '" data-card-name="' + esc(r.name) + '" data-drill-label="' + esc(r.name) + '" aria-label="' + esc(r.name) + ' 내역 보기" title="' + esc(r.name) + ' 내역 보기">' +
         '<span class="ellipsis">' + esc(r.name) + '</span>' +
@@ -4181,7 +4234,7 @@
     parents.forEach(function (g) { parentColor[g.parent] = g.color; });
     var maxGroup = parents[0].amount || 1;
     var maxCat = rows[0].amount || 1;
-    var h = '<div class="row small muted mb8"><span>분류별 지출 · ' + esc(periodTxt) + esc(excludedNote) + '</span></div>';
+    var h = '<div class="row small muted mb8"><span>분류별 지출 · ' + esc(periodTxt) + esc(excludedNote) + savingsReportNoteHtml(list) + '</span></div>';
     h += '<div class="cat-report-total">' +
       '<div class="crt-main"><span class="crt-l">총 지출</span><span class="crt-v">' + fmtWon(total) + '</span></div>' +
       '<span class="crt-s">' + totalCount + '건 · 대분류 ' + parents.length + '개 · 소분류 ' + rows.length + '개</span>' +
@@ -5209,7 +5262,7 @@
         h += '<button type="button" class="btn xs cat-sub-add-btn" data-action="cat-add-sub" data-parent="' + esc(p) + '" title="' + esc(p) + ' 대분류에 소분류 추가">＋ 소분류 추가</button></span></div>';
         items.forEach(function (c, ci) {
           h += '<div class="settings-row" data-cat-id="' + esc(c.id) + '" data-cat-parent="' + esc(c.parent) + '" data-cat-name="' + esc(c.name) + '">' +
-            '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(KIND_LABEL[c.kind] || c.kind) + '</span></div>' +
+            '<div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge' + (isSavingsCategory(c) ? ' saving' : '') + '">' + esc(KIND_LABEL[catEffectiveKind(c)] || c.kind) + '</span></div>' +
             '<div class="sr-sub">' + esc(c.bookId ? bookName(c.bookId) : '모든 가계부 공통') + '</div></div>' +
             '<div class="sr-actions">' +
               (catOrderEdit
@@ -5291,17 +5344,16 @@
     var allRec = store.recurring || [];
     var recKindOf = function (r) { return r.kind === 'income' ? 'income' : (r.kind === 'transfer' ? 'transfer' : 'expense'); };
     var kindDefs = [['all', '전체'], ['expense', '지출'], ['income', '수입']];
-    if (allRec.some(function (r) { return recKindOf(r) === 'transfer'; })) kindDefs.push(['transfer', '이체']);
+    if (allRec.some(function (r) { return recKindOf(r) === 'transfer'; })) kindDefs.push(['transfer', KIND_LABEL.transfer]);
     if (recKind !== 'all' && !kindDefs.some(function (d) { return d[0] === recKind; })) recKind = 'all';
     var kindCounts = { all: allRec.length, expense: 0, income: 0, transfer: 0 };
-    var sumByKind = { expense: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 }, income: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 } };
+    var sumByKind = { expense: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 }, income: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 }, transfer: { active: 0, activeN: 0, inactive: 0, inactiveN: 0 } };
     allRec.forEach(function (r) {
       var k = recKindOf(r);
       kindCounts[k] = (kindCounts[k] || 0) + 1;
-      if (k === 'expense' || k === 'income') {
-        var b = sumByKind[k], amt = Number(r.amount) || 0;
-        if (r.active) { b.active += amt; b.activeN++; } else { b.inactive += amt; b.inactiveN++; }
-      }
+      var b = sumByKind[k], amt = Number(r.amount) || 0;
+      if (!b) return;
+      if (r.active) { b.active += amt; b.activeN++; } else { b.inactive += amt; b.inactiveN++; }
     });
     var kindList = allRec.filter(function (r) { return recKind === 'all' || recKindOf(r) === recKind; });
     var activeAll = kindList.filter(function (r) { return !!r.active; });
@@ -5323,9 +5375,10 @@
         }).join('') + '</div>' +
       '</div>';
     h += '<div class="rec-summary" id="recSummary">';
-    [['expense', '지출'], ['income', '수입']].forEach(function (kd) {
+    [['expense', KIND_LABEL.expense], ['income', KIND_LABEL.income], ['transfer', KIND_LABEL.transfer]].forEach(function (kd) {
       if (recKind !== 'all' && recKind !== kd[0]) return;
       var sb = sumByKind[kd[0]];
+      if (kd[0] === 'transfer' && !sb.activeN && !sb.inactiveN) return;
       h += '<div class="rec-sum-item ' + kd[0] + '" data-rec-summary="' + kd[0] + '" data-active-count="' + sb.activeN + '" data-active-sum="' + sb.active + '" data-inactive-count="' + sb.inactiveN + '" data-inactive-sum="' + sb.inactive + '">' +
         '<div class="rec-sum-label">사용 중 ' + kd[1] + ' 합계</div>' +
         '<div class="rec-sum-amount">' + fmtWon(sb.active) + '</div>' +
@@ -5359,7 +5412,7 @@
         var postedThisMonth = store.transactions.some(function (t) { return t.recurringRuleId === r.id && t.date.slice(0, 7) === ui.month; });
         var dupThisMonth = !postedThisMonth && !!recurringDupReason(r, ui.month);
         h += '<div class="settings-row rec-row ' + (r.active ? 'rec-active' : 'rec-inactive') + '" data-rec-id="' + esc(r.id) + '" data-kind="' + recKindOf(r) + '" data-auto-post="' + (r.autoPost ? '1' : '0') + '" data-active="' + (r.active ? '1' : '0') + '">' +
-          '<div class="sr-main"><div class="sr-title"><span class="rec-name">' + esc(r.name) + '</span>' + '<span class="badge ' + (r.kind === 'income' ? 'income' : 'expense') + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? '<span class="badge accent">자동 반영</span>' : '') + (!r.active ? '<span class="badge">중지</span>' : '') + (postedThisMonth ? '<span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? '<span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
+          '<div class="sr-main"><div class="sr-title"><span class="rec-name">' + esc(r.name) + '</span>' + '<span class="badge ' + (r.kind === 'income' ? 'income' : (r.kind === 'transfer' ? 'saving' : 'expense')) + '">' + esc(KIND_LABEL[r.kind] || r.kind) + '</span>' + (r.autoPost ? '<span class="badge accent">자동 반영</span>' : '') + (!r.active ? '<span class="badge">중지</span>' : '') + (postedThisMonth ? '<span class="badge ok">이번 달 반영됨</span>' : (dupThisMonth ? '<span class="badge">동일 내역 있음</span>' : '')) + '</div>' +
           '<div class="sr-sub">' + esc(bookName(r.bookId)) + ' · 매월 ' + r.dayOfMonth + '일 · ' + fmtWon(r.amount) + ' · ' + esc(c ? c.parent + ' · ' + c.name : '분류 없음') + (card ? ' · ' + card.name : asset ? ' · ' + asset.name : '') + '</div></div>' +
           '<div class="rec-bottom">' +
             '<div class="rec-toggle-bar">' +
@@ -5467,7 +5520,7 @@
       '<button type="button" class="btn primary" data-action="excel-import-open">Excel 복원/가져오기 열기</button>' +
       '<details class="mt12"><summary class="small bold" style="cursor:pointer">지원 헤더 · 동작 방식 보기</summary>' +
         '<div class="small ink2 mt8" style="line-height:1.7">' +
-          '• 필수: <b>날짜</b>(또는 거래일/사용일), <b>구분</b>(지출/수입/이체), <b>금액</b><br>' +
+          '• 필수: <b>날짜</b>(또는 거래일/사용일), <b>구분</b>(지출/수입/저축), <b>금액</b><br>' +
           '• 선택: 시간, 대분류·소분류(또는 분류), 자산/결제수단, 카드, 가계부, 가맹점/사용처, 태그, 메모<br>' +
           '• 미등록 분류·자산·카드는 옵션에 따라 자동 생성되며, 중복은 ingest_hash(SHA-256)와 같은 날짜·금액·구분으로 검사합니다.<br>' +
           '• 반영은 배치(importBatch) 단위로 기록되어 <b>마지막 가져오기 되돌리기</b>로 전체 취소할 수 있습니다.<br>' +
@@ -5927,14 +5980,16 @@
   // 18. 모달 폼: 거래 / TODO / 메모
   // ===========================================================================
   function categoryOptionsHtml(selectedId) {
-    var list = store.categories.filter(function (c) { return c.kind !== 'transfer'; });
+    // 모든 분류를 넣고 data-kind 에 '화면 기준 구분'(저축 대분류·kind='transfer' → 'transfer')을 적는다.
+    // 폼의 종류(지출/수입/저축)에 맞는 옵션만 남기고 나머지는 숨긴다(syncTxnForm · updateEntryKindUi).
+    var list = store.categories.filter(function (c) { return c && c.active !== false; });
     var byParent = categoryGroupsMap(list);
     var parents = categoryParentOrder(list);
     var h = '<option value="">분류 없음</option>';
     parents.forEach(function (p) {
       h += '<optgroup label="' + esc(p) + '">';
       byParent[p].slice().sort(categorySortCmp).forEach(function (c) {
-        h += '<option value="' + esc(c.id) + '" data-kind="' + esc(c.kind) + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(PARENT_EMOJI[p] || '📌') + ' ' + esc(c.name) + '</option>';
+        h += '<option value="' + esc(c.id) + '" data-kind="' + esc(catEffectiveKind(c)) + '"' + (c.id === selectedId ? ' selected' : '') + '>' + esc(PARENT_EMOJI[p] || '📌') + ' ' + esc(c.name) + '</option>';
       });
       h += '</optgroup>';
     });
@@ -5960,10 +6015,12 @@
   }
   function pickerCategoryGroups(kind) {
     var list = store.categories.filter(function (c) {
-      if (c.active === false) return false;
-      if (kind && c.kind !== kind && c.kind !== 'both') return false;
-      if (c.kind === 'transfer') return false;
-      return true;
+      if (!c || c.active === false) return false;
+      // 저축(kind='transfer')을 고른 경우에는 저축 대분류(상조·청약·적금…)만, 그 외에는 저축 분류를 제외하고 보여 준다.
+      if (kind === 'transfer') return isSavingsCategory(c) && (catEffectiveKind(c) === 'transfer' || c.kind === 'both');
+      if (isSavingsCategory(c)) return false;
+      if (!kind) return true;
+      return c.kind === kind || c.kind === 'both';
     });
     var byParent = categoryGroupsMap(list);
     return categoryParentOrder(list).map(function (p) {
@@ -6048,7 +6105,7 @@
     return moveCategoryItem(catId, dir, pickerFormCategoryKind());
   }
   function pickerCatAddFormHtml() {
-    var parentList = store.categories.filter(function (c) { return c.active !== false && c.kind !== 'transfer'; });
+    var parentList = store.categories.filter(function (c) { return c && c.active !== false; });
     var parents = categoryParentOrder(parentList);
     var curGroup = txPicker && txPicker.group && txPicker.group !== 'fav' && parents.indexOf(txPicker.group) >= 0 ? txPicker.group : '';
     return '<div class="picker-cat-add-form" id="pickerCatAddForm">' +
@@ -6057,7 +6114,7 @@
       '</select></div>' +
       '<div class="field"><label>또는 새 그룹 이름</label><input type="text" class="input" id="pickerCatAddNewGroup" maxlength="40" placeholder="예: 반려동물" autocomplete="off"></div>' +
       '<div class="field"><label>분류 이름</label><input type="text" class="input" id="pickerCatAddName" maxlength="40" placeholder="예: 사료·용품" autocomplete="off"></div>' +
-      '<div class="field"><label>구분</label><select class="select" id="pickerCatAddKind"><option value="expense">지출</option><option value="income">수입</option></select></div>' +
+      '<div class="field"><label>구분</label><select class="select" id="pickerCatAddKind"><option value="expense">지출</option><option value="income">수입</option><option value="transfer">저축</option></select></div>' +
       '<div class="row"><button type="button" class="btn sm" data-action="picker-cat-add-cancel">취소</button><button type="button" class="btn sm primary" data-action="picker-cat-add-save">저장</button></div>' +
     '</div>';
   }
@@ -6174,7 +6231,9 @@
       var lbl = catBtn.querySelector('.tx-pick-label');
       if (lbl) {
         var c = catSel && catSel.value ? catById(catSel.value) : null;
-        lbl.textContent = c ? ((PARENT_EMOJI[c.parent] || '📌') + ' ' + c.parent + ' · ' + c.name) : '분류 선택';
+        var kindInpL = form.querySelector('input[name="kind"]');
+        var defLbl = (kindInpL && kindInpL.value === 'transfer') ? '저축 분류 선택' : '분류 선택';
+        lbl.textContent = c ? ((PARENT_EMOJI[c.parent] || '📌') + ' ' + c.parent + ' · ' + c.name) : defLbl;
       }
     }
     var cardBtn = form.querySelector('.tx-pick-field[data-picker="card"]');
@@ -6226,6 +6285,8 @@
     if (txPicker.type === 'category') {
       var csel = form.querySelector('select[name="categoryId"]');
       if (csel) csel.value = val;
+      var kindInp = form.querySelector('input[name="kind"]');
+      applyKindToCategoryField(form, kindInp ? kindInp.value : 'expense');
       updateFavActive(form);
     } else if (txPicker.type === 'asset') {
       var asel = form.querySelector('select[name="assetId"]');
@@ -6436,9 +6497,10 @@
           '</div>' +
         '</div>' +
         '<div class="mt8">' +
-          '<div class="field field-category"><label>분류</label>' +
+          '<div class="field field-category"><label class="cat-field-label">' + (kind === 'transfer' ? '저축 분류' : '분류') + '</label>' +
             '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="category"><span class="tx-pick-label">' + esc(catLbl) + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
             '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml(t ? t.categoryId : '') + '</select>' +
+            '<div class="tx-cat-quick' + (kind === 'transfer' ? '' : ' hide') + '" role="group" aria-label="저축 분류 빠른 선택">' + savingsQuickChipsHtml(t ? t.categoryId : '') + '</div>' +
           '</div>' +
         '</div>' +
         '<div class="form-grid two tx-datetime mt8">' +
@@ -6449,7 +6511,7 @@
             '<select class="select native-hidden" name="cardId" aria-hidden="true" tabindex="-1">' + cardOptionsHtml(t ? t.cardId : '') + '</select>' +
           '</div>' +
         '</div>' +
-        '<div class="mt8"><div class="field field-transfer"><label>이체 도착 계좌</label><select class="select" name="toAssetId">' + assetOptionsHtml(t ? t.toAssetId : '', '도착 계좌 선택') + '</select></div></div>' +
+        '<div class="mt8"><div class="field field-transfer' + (kind === 'transfer' ? '' : ' hide') + '"><label>저축 도착 계좌 (선택)</label><select class="select" name="toAssetId">' + assetOptionsHtml(t ? t.toAssetId : '', '선택 안 함') + '</select></div></div>' +
         '<div class="form-grid two mt8">' +
           '<div class="field span2"><label>가맹점 / 거래처 (선택)</label><input type="text" class="input" name="merchant" maxlength="80" placeholder="예: 이마트" value="' + esc(t ? t.merchant : '') + '"></div>' +
           '<div class="field span2"><label>태그 (쉼표 구분)</label><input type="text" class="input" name="tags" placeholder="예: 장보기, 육아" value="' + esc(t && t.tags ? t.tags.join(', ') : '') + '"></div>' +
@@ -6470,7 +6532,39 @@
     '</div></div>';
     openModal(h);
     var form = byId('modalRoot').querySelector('form[data-form="tx"]');
-    if (form) { syncTxnForm(form); syncTxFieldLabels(form); }
+    if (form) {
+      form.setAttribute('data-initial-kind', kind);
+      form.setAttribute('data-initial-cat', t ? (t.categoryId || '') : '');
+      syncTxnForm(form); syncTxFieldLabels(form);
+    }
+  }
+
+  // 분류 select 옵션을 현재 종류(지출/수입/저축)에 맞게 숨김·비활성화하고, 저축 빠른 선택 칩·라벨을 맞춘다.
+  function applyKindToCategoryField(form, kind) {
+    var catSel = form.querySelector('select[name="categoryId"]');
+    if (!catSel) return;
+    var initialCat = form.getAttribute('data-initial-cat') || '';
+    var initialKind = form.getAttribute('data-initial-kind') || '';
+    for (var i = 0; i < catSel.options.length; i++) {
+      var opt = catSel.options[i];
+      var ok = opt.value === '' || opt.getAttribute('data-kind') === kind || opt.getAttribute('data-kind') === 'both';
+      opt.hidden = !ok;
+      opt.disabled = !ok;
+    }
+    if (catSel.selectedIndex >= 0 && catSel.options[catSel.selectedIndex].disabled) {
+      // 기존 내역의 분류가 아직 지출(kind='expense')인 저축 분류일 때 이전 작업 없이 저장해도 분류가 지워지지 않게 유지
+      var keepLegacy = !!(catSel.value && catSel.value === initialCat && kind === initialKind && kind !== 'transfer');
+      if (!keepLegacy) catSel.value = '';
+    }
+    var catField = catSel.parentElement;
+    if (catField) {
+      var lab = catField.querySelector('.cat-field-label');
+      if (lab) lab.textContent = kind === 'transfer' ? '저축 분류' : '분류';
+      var quick = catField.querySelector('.tx-cat-quick');
+      if (quick) quick.classList.toggle('hide', kind !== 'transfer');
+      var qbtns = catField.querySelectorAll('.tx-cat-quick-btn');
+      for (var q = 0; q < qbtns.length; q++) qbtns[q].classList.toggle('active', qbtns[q].getAttribute('data-id') === catSel.value);
+    }
   }
 
   function syncTxnForm(form) {
@@ -6479,20 +6573,10 @@
     var kind = kindEl.value;
     var cardField = form.querySelector('.field-card');
     var transferField = form.querySelector('.field-transfer');
-    var catField = form.querySelector('.field-category');
     if (cardField) cardField.classList.toggle('hide', kind !== 'expense');
     if (transferField) transferField.classList.toggle('hide', kind !== 'transfer');
-    if (catField) catField.classList.toggle('hide', kind === 'transfer');
-    var catSel = form.querySelector('select[name="categoryId"]');
-    if (catSel) {
-      for (var i = 0; i < catSel.options.length; i++) {
-        var opt = catSel.options[i];
-        var ok = opt.value === '' || opt.getAttribute('data-kind') === kind || opt.getAttribute('data-kind') === 'both';
-        opt.hidden = !ok;
-        opt.disabled = !ok;
-      }
-      if (catSel.selectedIndex >= 0 && catSel.options[catSel.selectedIndex].disabled) catSel.value = '';
-    }
+    // 저축(kind='transfer')도 분류 칸을 숨기지 않고 상조/청약/적금 분류를 고를 수 있게 그대로 보여 준다.
+    applyKindToCategoryField(form, kind);
     syncTxFieldLabels(form);
   }
 
@@ -6510,10 +6594,16 @@
     var cardId = String(fd.get('cardId') || '') || null;
     var cardNameTxt = String(fd.get('cardName') || '').trim();
     var toAssetId = String(fd.get('toAssetId') || '') || null;
-    if (kind === 'transfer' && !toAssetId) { showFormError(form, '이체는 도착 계좌를 선택해 주세요.'); return; }
-    if (kind === 'transfer' && assetId === toAssetId) { showFormError(form, '출금 계좌와 도착 계좌가 같습니다.'); return; }
+    // 저축은 도착 계좌가 선택 사항이다. 출금·도착 계좌를 둘 다 골랐고 같을 때만 막는다.
+    if (kind === 'transfer' && assetId && toAssetId && assetId === toAssetId) { showFormError(form, '출금 계좌와 도착 계좌가 같습니다.'); return; }
     if (kind !== 'expense') { cardId = null; cardNameTxt = ''; }
     if (kind !== 'transfer') toAssetId = null;
+    // 분류는 현재 종류에 맞는 것만 저장한다(저축 → 저축 분류만, 지출/수입 → 저축 분류 제외).
+    if (categoryId) {
+      var catPick = catById(categoryId);
+      if (kind === 'transfer') { if (!isSavingsCategory(catPick)) categoryId = null; }
+      else if (catPick && catPick.kind === 'transfer') categoryId = null;
+    }
     // 카드: 목록 선택(newcard:이름) · 직접 입력 이름을 실제 ledger_cards 행과 연결
     var cardText = null;
     if (kind === 'expense') {
@@ -6699,9 +6789,10 @@
             '<input type="text" class="entry-input" name="tags" placeholder="태그 입력" autocomplete="off">' +
           '</div>' +
           '<div class="entry-more">' +
-            '<div class="field entry-field-category"><label>분류</label>' +
+            '<div class="field entry-field-category"><label class="cat-field-label">' + (kind === 'transfer' ? '저축 분류' : '분류') + '</label>' +
               '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="category"><span class="tx-pick-label">분류 선택</span><span class="chev" aria-hidden="true">⌄</span></button>' +
-              '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml('') + '</select></div>' +
+              '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml('') + '</select>' +
+              '<div class="tx-cat-quick' + (kind === 'transfer' ? '' : ' hide') + '" role="group" aria-label="저축 분류 빠른 선택">' + savingsQuickChipsHtml('') + '</div></div>' +
             '<div class="entry-two">' +
               '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(bookId) + '</select></div>' +
               '<div class="field dt-field"><label>시간 (선택)</label><input type="time" class="input" name="time" value=""></div>' +
@@ -6713,7 +6804,7 @@
                 '<input type="hidden" name="cardName" value="">' +
                 '<select class="select native-hidden" name="cardId" aria-hidden="true" tabindex="-1">' + cardOptionsHtml('') + '</select></div>' +
             '</div>' +
-            '<div class="field entry-field-transfer hide"><label>이체 도착 계좌</label><select class="select" name="toAssetId">' + assetOptionsHtml('', '도착 계좌 선택') + '</select></div>' +
+            '<div class="field entry-field-transfer' + (kind === 'transfer' ? '' : ' hide') + '"><label>저축 도착 계좌 (선택)</label><select class="select" name="toAssetId">' + assetOptionsHtml('', '선택 안 함') + '</select></div>' +
             '<div class="field"><label>메모 (선택)</label><input type="text" class="input entry-input" name="memo" maxlength="200" placeholder="메모를 입력하세요"></div>' +
           '</div>' +
           '<div class="form-error alert err hide"></div>' +
@@ -6958,7 +7049,8 @@
     var lbl = byId('entryKindLbl');
     if (lbl) lbl.textContent = KIND_LABEL[kind] || kind;
     var catField = form.querySelector('.entry-field-category');
-    if (catField) catField.classList.toggle('hide', kind === 'transfer');
+    // 저축도 분류 칸을 숨기지 않는다 — 저축 선택 시 저축 대분류(상조·청약·적금)만 보이고 빠른 선택 칩을 보여 준다.
+    if (catField) { catField.classList.remove('hide'); }
     var cardField = form.querySelector('.entry-field-card');
     if (cardField) cardField.classList.toggle('hide', kind !== 'expense');
     var transferField = form.querySelector('.entry-field-transfer');
@@ -6978,16 +7070,7 @@
       fav.classList.toggle('hide', kind !== 'expense');
       if (kind === 'expense') fav.innerHTML = entryFavHtml(kind);
     }
-    var catSel = form.querySelector('select[name="categoryId"]');
-    if (catSel) {
-      for (var i = 0; i < catSel.options.length; i++) {
-        var opt = catSel.options[i];
-        var ok = opt.value === '' || opt.getAttribute('data-kind') === kind || opt.getAttribute('data-kind') === 'both';
-        opt.hidden = !ok;
-        opt.disabled = !ok;
-      }
-      if (catSel.selectedIndex >= 0 && catSel.options[catSel.selectedIndex].disabled) catSel.value = '';
-    }
+    applyKindToCategoryField(form, kind);
     var menu = byId('entryKindMenu');
     if (menu) {
       menu.classList.add('hide');
@@ -7279,7 +7362,7 @@
         '<div class="form-grid two">' +
           '<div class="field"><label>대분류</label><input class="input" name="parent" list="parentList" maxlength="40" required value="' + esc(c ? c.parent : lockedParent) + '" placeholder="예: 식비"' + (lockedParent ? ' readonly aria-readonly="true"' : '') + '><datalist id="parentList">' + parentOpts.map(function (p) { return '<option value="' + esc(p[0]) + '"></option>'; }).join('') + '</datalist></div>' +
           '<div class="field"><label>소분류</label><input class="input" name="name" maxlength="40" required value="' + esc(c ? c.name : '') + '" placeholder="예: 마트·장보기"></div>' +
-          '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입'], ['both', '공용']], c ? c.kind : 'expense') + '</select></div>' +
+          '<div class="field"><label>구분</label><select class="select" name="kind">' + optionsHtml([['expense', '지출'], ['income', '수입'], ['transfer', '저축'], ['both', '공용']], c ? catEffectiveKind(c) : 'expense') + '</select></div>' +
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + optionsHtml(store.books.map(function (b) { return [b.id, displayBookName(b)]; }), c ? (c.bookId || '') : '', '모든 가계부 공통') + '</select></div>' +
         '</div>' +
         '<div class="form-error alert err mt8 hide"></div>' +
@@ -7351,9 +7434,10 @@
           '<div class="field"><label>가계부</label><select class="select" name="bookId">' + bookOptionsHtml(r ? r.bookId : BOOK_FIXED) + '</select></div>' +
         '</div>' +
         '<div class="mt8">' +
-          '<div class="field field-category"><label>분류</label>' +
+          '<div class="field field-category"><label class="cat-field-label">' + (kind === 'transfer' ? '저축 분류' : '분류') + '</label>' +
             '<button type="button" class="tx-pick-field" data-action="open-picker" data-picker="category"><span class="tx-pick-label">' + esc(catLbl) + '</span><span class="chev" aria-hidden="true">⌄</span></button>' +
             '<select class="select native-hidden" name="categoryId" aria-hidden="true" tabindex="-1">' + categoryOptionsHtml(r ? r.categoryId : '') + '</select>' +
+            '<div class="tx-cat-quick' + (kind === 'transfer' ? '' : ' hide') + '" role="group" aria-label="저축 분류 빠른 선택">' + savingsQuickChipsHtml(r ? r.categoryId : '') + '</div>' +
           '</div>' +
         '</div>' +
         '<div class="form-grid two tx-datetime mt8">' +
@@ -7375,7 +7459,7 @@
             '<input type="hidden" name="cardName" value="' + esc(cardText) + '">' +
             '<select class="select native-hidden" name="cardId" aria-hidden="true" tabindex="-1">' + cardOptionsHtml(r ? r.cardId : '') + '</select>' +
           '</div>' +
-          '<div class="field field-transfer"><label>이체 도착 계좌</label><select class="select" name="toAssetId">' + assetOptionsHtml(r ? r.toAssetId : '', '도착 계좌 선택') + '</select></div>' +
+          '<div class="field field-transfer"><label>저축 도착 계좌 (선택)</label><select class="select" name="toAssetId">' + assetOptionsHtml(r ? r.toAssetId : '', '선택 안 함') + '</select></div>' +
           '<div class="field span2"><label>태그 (쉼표)</label><input class="input" name="tags" value="' + esc(r && r.tags ? r.tags.join(', ') : '') + '"></div>' +
           '<div class="field span2"><label>메모</label><input class="input" name="memo" maxlength="120" value="' + esc(r ? r.memo : '') + '"></div>' +
         '</div>' +
@@ -7398,7 +7482,11 @@
     '</div></div>';
     openModal(h);
     var form = byId('recForm');
-    if (form) { recCalcInit(); syncTxnForm(form); }
+    if (form) {
+      form.setAttribute('data-initial-kind', kind);
+      form.setAttribute('data-initial-cat', r ? (r.categoryId || '') : '');
+      recCalcInit(); syncTxnForm(form);
+    }
   }
 
   function openSmsRuleModal(id) {
@@ -7426,7 +7514,7 @@
     var g = null;
     for (var i = 0; i < groups.length; i++) { if (groups[i].uid === uid) { g = groups[i]; break; } }
     var books = (store.books || []).filter(function (b) { return b.active !== false; }).slice().sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
-    var cats = (store.categories || []).filter(function (c) { return c && c.id && c.active !== false && c.kind !== 'transfer'; });
+    var cats = (store.categories || []).filter(function (c) { return c && c.id && c.active !== false && !isSavingsCategory(c); });
     var byParent = categoryGroupsMap(cats);
     var parents = categoryParentOrder(cats);
     var catOpt = '<option value="">변경 안 함</option>';
@@ -8107,7 +8195,7 @@
   // ===========================================================================
   // 21. Excel 백업 내보내기 / 가져오기 (SheetJS)
   // ===========================================================================
-  var KIND_TO_KO = { expense: '지출', income: '수입', transfer: '이체' };
+  var KIND_TO_KO = { expense: '지출', income: '수입', transfer: '저축' };
   var SETTLE_TO_KO = { none: '', unsettled: '미정산', settled: '정산 완료' };
   var SOURCE_TO_KO = { manual: '수동', sms: '문자', excel_import: '엑셀', recurring: '고정' };
 
@@ -8262,7 +8350,8 @@
   function parseKindCell(v) {
     var s = String(v == null ? '' : v).toLowerCase().replace(/\s+/g, '');
     if (!s) return null;
-    var transfer = ['이체', '이동', '송금', 'transfer'];
+    var transfer = ['저축', '이체', '이동', '송금', 'transfer']; // '이체'는 기존 엑셀 백업 호환용
+    
     var income = ['수입', '입금', '받음', '급여', 'income'];
     var expense = ['지출', '출금', '사용', '결제', '카드', '현금', '변동지출', '고정지출', 'spent', 'expense', 'out'];
     var i;
@@ -9252,16 +9341,21 @@
         var catKindNew = pKind ? String(pKind.value || 'expense') : 'expense';
         if (!parentName || !catNameNew) { toast('그룹과 분류 이름을 입력해 주세요', 'err'); break; }
         if (store.categories.some(function (c) { return c.parent === parentName && c.name === catNameNew; })) { toast('같은 이름의 분류가 이미 있습니다', 'err'); break; }
+        // 저축 대분류 아래 분류는 항상 저축(kind='transfer')으로 저장한다.
+        var isSavParent = (parentName === SAVINGS_PARENT || catKindNew === 'transfer');
+        if (isSavParent) catKindNew = 'transfer';
         var maxSortC = store.categories.reduce(function (m, c) { return Math.max(m, Number(c.sortOrder) || 0); }, 0);
-        var newCat = { id: uid('cat'), bookId: null, parent: parentName, name: catNameNew, kind: catKindNew, savings: false, sortOrder: nextCategorySortOrder(parentName), active: true };
+        var newCat = { id: uid('cat'), bookId: null, parent: parentName, name: catNameNew, kind: catKindNew, savings: !!isSavParent, sortOrder: nextCategorySortOrder(parentName), active: true };
         store.categories.push(newCat);
         var txf = byId(txPicker.formId);
         if (txf) {
           var cselAdd = txf.querySelector('select[name="categoryId"]');
           if (cselAdd) {
             var optAdd = document.createElement('option');
-            optAdd.value = newCat.id; optAdd.textContent = newCat.name; optAdd.setAttribute('data-kind', newCat.kind);
+            optAdd.value = newCat.id; optAdd.textContent = newCat.name; optAdd.setAttribute('data-kind', catEffectiveKind(newCat));
             cselAdd.appendChild(optAdd);
+            syncTxFieldLabels(txf);
+            if (txf.id === 'txEntryForm') updateEntryKindUi(txf); else syncTxnForm(txf);
           }
         }
         persist();
@@ -9975,6 +10069,21 @@
         }
         break;
       }
+      case 'cat-quick': {
+        var qform = el.closest('form');
+        if (!qform) break;
+        var qsel = qform.querySelector('select[name="categoryId"]');
+        if (qsel) {
+          qsel.value = el.dataset.id || '';
+          if (qform.id === 'txEntryForm' && txEntry) txEntry.extraTouched = true;
+          var qkindEl = qform.querySelector('input[name="kind"]');
+          applyKindToCategoryField(qform, qkindEl ? qkindEl.value : 'expense');
+          syncTxFieldLabels(qform);
+          updateFavActive(qform);
+          if (qform.id === 'txEntryForm') updateEntryCalcUi();
+        }
+        break;
+      }
 
       case 'confirm-ok': {
         var fn = pendingConfirm;
@@ -10079,8 +10188,12 @@
       var existing4 = id4 ? catById(id4) : null;
       var dup = store.categories.filter(function (c) { return (!existing4 || c.id !== existing4.id) && c.parent === parent && c.name === cname && (c.bookId || null) === (String(f4.get('bookId') || '') || null); })[0];
       if (dup) { showFormError(form, '같은 이름의 분류가 이미 있습니다.'); return; }
+      var kindVal4 = String(f4.get('kind') || 'expense');
+      // 저축 대분류('저축') 아래 분류는 항상 저축(kind='transfer', is_savings_or_insurance=true)으로 저장한다.
+      var parentIsSav4 = (parent === SAVINGS_PARENT || kindVal4 === 'transfer');
+      if (parentIsSav4) kindVal4 = 'transfer';
       var obj4 = {
-        parent: parent, name: cname, kind: String(f4.get('kind') || 'expense'), savings: existing4 ? !!existing4.savings : false,
+        parent: parent, name: cname, kind: kindVal4, savings: parentIsSav4 ? true : (existing4 ? !!existing4.savings : false),
         bookId: String(f4.get('bookId') || '') || null
       };
       if (existing4) Object.assign(existing4, obj4);
@@ -10132,17 +10245,23 @@
       var rkind = String(f6.get('kind') || 'expense');
       if (['expense', 'income', 'transfer'].indexOf(rkind) < 0) rkind = 'expense';
       var rToAsset = String(f6.get('toAssetId') || '') || null;
-      if (rkind === 'transfer' && !rToAsset) { showFormError(form, '이체는 도착 계좌를 선택해 주세요.'); return; }
+      // 저축은 도착 계좌가 선택 사항 — 둘 다 골라 같을 때만 막는다.
       if (rkind !== 'transfer') rToAsset = null;
       if (rToAsset) {
         var rAsset = String(f6.get('assetId') || '') || null;
         if (rAsset && rAsset === rToAsset) { showFormError(form, '출금 계좌와 도착 계좌가 같습니다.'); return; }
       }
+      var rCatId = String(f6.get('categoryId') || '') || null;
+      if (rCatId) {
+        var rCatObj = catById(rCatId);
+        if (rkind === 'transfer') { if (!isSavingsCategory(rCatObj)) rCatId = null; }
+        else if (rCatObj && rCatObj.kind === 'transfer') rCatId = null;
+      }
       var id6 = form.getAttribute('data-id');
       var existing6 = id6 ? store.recurring.filter(function (x) { return x.id === id6; })[0] : null;
       var obj6 = {
         bookId: String(f6.get('bookId') || BOOK_FIXED), name: rname, kind: rkind, amount: ramt,
-        categoryId: rkind === 'transfer' ? null : (String(f6.get('categoryId') || '') || null),
+        categoryId: rCatId,
         assetId: String(f6.get('assetId') || '') || null, toAssetId: rToAsset,
         cardId: rkind === 'expense' ? (String(f6.get('cardId') || '') || null) : null,
         dayOfMonth: Math.min(31, Math.max(1, Number(f6.get('dayOfMonth')) || 1)),

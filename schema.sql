@@ -138,8 +138,9 @@ create unique index if not exists ledger_books_one_default_uidx
 
 -- -----------------------------------------------------------------------------
 -- 4. ledger_categories — 분류(대분류 / 소분류)
---    is_savings_or_insurance = true 인 분류(저축·종신보험 등)는
---    "순수 지출" 집계에서 자동 제외된다.
+--    저축 대분류(parent_name = '저축') 아래 상조·청약·적금·연금저축은 kind = 'transfer'(화면 표시 '저축'),
+--    is_savings_or_insurance = true 로 둔다. 저축 거래는 지출과 섞지 않고 따로 합산한다.
+--    (기존 DB의 종신보험 → 적금 이관 등은 2026-12-24_savings_transfer_migration.sql 참고)
 -- -----------------------------------------------------------------------------
 create table if not exists public.ledger_categories (
   id                       uuid primary key default gen_random_uuid(),
@@ -287,8 +288,10 @@ create table if not exists public.ledger_transactions (
   created_by            uuid default auth.uid() references auth.users(id) on delete set null,
   created_at            timestamptz not null default now(),
   updated_at            timestamptz not null default now(),
+  -- 저축(kind='transfer')은 도착 계좌(to_asset_id)가 선택 사항이다. 출금·도착을 둘 다 골랐을 때만 서로 달라야 한다.
+  -- (기존 DB에 남아 있는 'to_asset_id is not null' 제약은 2026-12-24_savings_transfer_migration.sql 로 해제한다)
   constraint ledger_transactions_transfer_target_chk
-    check (kind <> 'transfer' or to_asset_id is not null),
+    check (kind <> 'transfer' or to_asset_id is null or asset_id is null or to_asset_id <> asset_id),
   constraint ledger_transactions_settlement_flag_chk
     check (
       (is_instant_settlement and settlement_status in ('unsettled', 'settled'))
@@ -652,10 +655,11 @@ insert into public.ledger_categories (parent_name, name, kind, is_savings_or_ins
   ('보험', '종신보험',      'expense', true, 110),
   ('보험', '실손·건강보험', 'expense', false, 111),
   ('보험', '자동차보험',    'expense', false, 112),
-  -- 저축
-  ('저축', '적금',      'expense', true, 120),
-  ('저축', '청약',      'expense', true, 121),
-  ('저축', '연금저축',  'expense', true, 122),
+  -- 저축 (화면 표시 '저축' — DB kind='transfer', is_savings_or_insurance=true)
+  ('저축', '상조',      'transfer', true, 119),
+  ('저축', '적금',      'transfer', true, 120),
+  ('저축', '청약',      'transfer', true, 121),
+  ('저축', '연금저축',  'transfer', true, 122),
   -- 세금·공과
   ('세금·공과', '세금',        'expense', false, 130),
   ('세금·공과', '벌금·과태료', 'expense', false, 131),
@@ -740,8 +744,9 @@ end $$;
 
 -- =============================================================================
 -- 끝. 설계 메모
---   * "순수 지출" = kind='expense' 이면서 분류의 is_savings_or_insurance = false 인 합계.
---     저축/종신보험은 지출 합계에는 포함하되 순수 지출에서는 뺀다(앱 상단 요약에서 분리 표시).
+--   * 수입(kind='income') · 지출(kind='expense') · 저축(kind='transfer')은 각각 따로 합산해 표시한다.
+--     저축 대분류(상조·청약·적금·연금저축 등)는 kind='transfer' · is_savings_or_insurance=true 이고,
+--     앱에서는 '저축'으로 표시하며 지출 합계와 달력 빨간색 표기에서 제외한다.
 --   * 즉시결제(은호네이버/은호에너지/은호롯데): cards.is_instant_settlement = true 인 카드로
 --     결제된 거래는 transactions.is_instant_settlement = true, settlement_status='unsettled' 로
 --     생성되고, 정산판에서 '정산 완료' 처리 시 settlement_status='settled', settled_date=오늘.
