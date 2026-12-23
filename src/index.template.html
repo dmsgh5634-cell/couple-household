@@ -284,6 +284,24 @@ ul{margin:0;padding:0}
 .card-perf.card-perf-tap:hover,.card-perf.card-perf-tap:active{background:var(--surface-2)}
 .card-perf.card-perf-tap:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
 .card-perf.card-perf-tap .cp-chev{position:absolute;right:5px;top:50%;transform:translateY(-50%);font-size:18px;font-weight:800;line-height:1;color:var(--muted);pointer-events:none}
+/* 복지카드 잔액 게이지 — 카드 실적과 섞이지 않는 전용 영역 */
+.welfare-list{display:grid;gap:8px}
+.welfare-card{padding:14px 14px 12px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:14px;background:var(--surface)}
+.welfare-card .wf-head{gap:8px;flex-wrap:wrap}
+.welfare-card .wf-title{flex-wrap:wrap;min-width:0;gap:5px}
+.welfare-card .wf-edit-btn{flex:none}
+.wf-remain{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin-top:8px}
+.wf-remain-label{font-size:12px;font-weight:800;color:var(--ink-2)}
+.wf-remain-value{font-size:26px;font-weight:900;letter-spacing:-.02em;color:var(--accent-ink);line-height:1.1;font-variant-numeric:tabular-nums}
+.wf-remain-of{font-size:12px;font-weight:600}
+.wf-progress{height:10px}
+.wf-detail,.wf-baseline{line-height:1.45}
+.wf-baseline{margin-top:2px}
+.wf-enabled-row{gap:8px;align-items:flex-start;line-height:1.45}
+/* 카드 관리 순서 편집 버튼 — 390px 터치 친화적 크기 */
+.icon-btn.card-order-btn{width:34px;height:34px;font-size:15px}
+.card-order-actions{gap:3px}
+.card-order-hint{background:var(--accent-soft);color:var(--accent-ink);border-radius:10px;padding:7px 9px}
 .board-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 10px}
 .board-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--line)}
 .board-item:last-child{border-bottom:0}

@@ -284,6 +284,24 @@ ul{margin:0;padding:0}
 .card-perf.card-perf-tap:hover,.card-perf.card-perf-tap:active{background:var(--surface-2)}
 .card-perf.card-perf-tap:focus-visible{outline:2px solid var(--accent-soft);outline-offset:1px}
 .card-perf.card-perf-tap .cp-chev{position:absolute;right:5px;top:50%;transform:translateY(-50%);font-size:18px;font-weight:800;line-height:1;color:var(--muted);pointer-events:none}
+/* 복지카드 잔액 게이지 — 카드 실적과 섞이지 않는 전용 영역 */
+.welfare-list{display:grid;gap:8px}
+.welfare-card{padding:14px 14px 12px;border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:14px;background:var(--surface)}
+.welfare-card .wf-head{gap:8px;flex-wrap:wrap}
+.welfare-card .wf-title{flex-wrap:wrap;min-width:0;gap:5px}
+.welfare-card .wf-edit-btn{flex:none}
+.wf-remain{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin-top:8px}
+.wf-remain-label{font-size:12px;font-weight:800;color:var(--ink-2)}
+.wf-remain-value{font-size:26px;font-weight:900;letter-spacing:-.02em;color:var(--accent-ink);line-height:1.1;font-variant-numeric:tabular-nums}
+.wf-remain-of{font-size:12px;font-weight:600}
+.wf-progress{height:10px}
+.wf-detail,.wf-baseline{line-height:1.45}
+.wf-baseline{margin-top:2px}
+.wf-enabled-row{gap:8px;align-items:flex-start;line-height:1.45}
+/* 카드 관리 순서 편집 버튼 — 390px 터치 친화적 크기 */
+.icon-btn.card-order-btn{width:34px;height:34px;font-size:15px}
+.card-order-actions{gap:3px}
+.card-order-hint{background:var(--accent-soft);color:var(--accent-ink);border-radius:10px;padding:7px 9px}
 .board-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 10px}
 .board-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--line)}
 .board-item:last-child{border-bottom:0}
@@ -1602,6 +1620,87 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function saveSettingsExtra() {
     if (store && store.settings) saveExtraFallback(settingsExtra());
   }
+  // ---- 복지카드 연간 한도·잔액 차감 (ledger_settings.extra.welfareCards · SQL 변경 없음) ----
+  // 카드별 { enabled, annualLimit, resetMonth, baselineDate, baselineYear, baselineUsed } 를 카드 ID 키로 저장한다.
+  // 이름이 '은호행복'인 카드는 설정이 아직 없어도 기본값(2026-11-20 기준 3,490,125원 사용 / 잔여 9,875원)으로 바로 보여 주고,
+  // 사용자가 수정·저장·해제하면 그 값이 welfareCards 에 저장된다.
+  var WELFARE_DEFAULT_CARD_NAME = '은호행복';
+  function welfareDefaults() {
+    return { enabled: true, annualLimit: 3500000, resetMonth: 1, baselineYear: 2026, baselineDate: '2026-11-20', baselineUsed: 3490125 };
+  }
+  function isWelfareDefaultCard(card) {
+    if (!card) return false;
+    var nk = normKey(card.name || '');
+    var want = normKey(WELFARE_DEFAULT_CARD_NAME);
+    return nk === want || nk.indexOf(want) >= 0;
+  }
+  function welfareCardsMap() {
+    var ex = settingsExtra();
+    if (!ex.welfareCards || typeof ex.welfareCards !== 'object' || Array.isArray(ex.welfareCards)) ex.welfareCards = {};
+    return ex.welfareCards;
+  }
+  function normalizeWelfareConfig(cfg) {
+    var d = welfareDefaults();
+    cfg = cfg || {};
+    var lim = Math.max(0, Math.round(Number(cfg.annualLimit != null ? cfg.annualLimit : d.annualLimit) || 0));
+    var rm = Math.min(12, Math.max(1, Math.round(Number(cfg.resetMonth) || d.resetMonth)));
+    var bd = String(cfg.baselineDate || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(bd)) bd = '';
+    var bu = Math.max(0, Math.round(Number(cfg.baselineUsed) || 0));
+    return {
+      enabled: cfg.enabled !== false,
+      annualLimit: lim,
+      resetMonth: rm,
+      baselineDate: bd || null,
+      baselineYear: bd ? Number(bd.slice(0, 4)) : null,
+      baselineUsed: bd ? bu : 0
+    };
+  }
+  function welfareConfigFor(card) {
+    if (!card) return null;
+    var mapW = welfareCardsMap();
+    if (mapW[card.id] && typeof mapW[card.id] === 'object') return normalizeWelfareConfig(mapW[card.id]);
+    if (isWelfareDefaultCard(card)) return normalizeWelfareConfig(welfareDefaults());
+    return null;
+  }
+  function welfareState(card, cfg, todayDate) {
+    cfg = cfg ? normalizeWelfareConfig(cfg) : normalizeWelfareConfig(welfareConfigFor(card));
+    var now = todayDate || new Date();
+    var y = now.getFullYear();
+    if (now < new Date(y, cfg.resetMonth - 1, 1)) y -= 1;
+    var cycleStart = y + '-' + pad2(cfg.resetMonth) + '-01';
+    var cycleEndExclusive = (y + 1) + '-' + pad2(cfg.resetMonth) + '-01';
+    // 기준 연도(baselineYear)일 때만 기준일 기사용액을 더하고, 다음 해에는 0 에서 시작해 그 해 거래만 차감한다.
+    var baselineApplied = !!(cfg.baselineDate && cfg.baselineYear === y);
+    var extraUsed = 0;
+    (store && store.transactions ? store.transactions : []).forEach(function (t) {
+      if (!t || t.kind !== 'expense' || t.cardId !== card.id || !t.date) return;
+      if (t.date < cycleStart || t.date >= cycleEndExclusive) return;
+      if (baselineApplied && !(t.date > cfg.baselineDate)) return; // 기준일 당일까지는 기사용액에 포함
+      extraUsed += Number(t.amount) || 0;
+    });
+    var used = (baselineApplied ? cfg.baselineUsed : 0) + extraUsed;
+    var limit = cfg.annualLimit;
+    var remaining = Math.max(0, limit - used);
+    var over = Math.max(0, used - limit);
+    var rawPct = limit > 0 ? (used / limit * 100) : 0;
+    return {
+      config: cfg, cycleYear: y, cycleStart: cycleStart, limit: limit, used: used, extraUsed: extraUsed,
+      baselineApplied: baselineApplied, remaining: remaining, over: over, rawPct: rawPct, usedPct: Math.min(100, rawPct)
+    };
+  }
+  function welfarePctText(v) { return (Math.round(v * 10) / 10).toFixed(1); }
+  function moveCardOrder(cardId, dir) {
+    if (!cardId || !dir) return false;
+    var idx = -1;
+    for (var i = 0; i < store.cards.length; i++) { if (store.cards[i].id === cardId) { idx = i; break; } }
+    var j = idx + dir;
+    if (idx < 0 || j < 0 || j >= store.cards.length) return false;
+    var tmp = store.cards[idx]; store.cards[idx] = store.cards[j]; store.cards[j] = tmp;
+    store.cards.forEach(function (c, k) { c.sortOrder = k + 1; });
+    persist();
+    return true;
+  }
   // ---- 문자 키워드 → 가계부 자동 이동(라우팅) 규칙 (ledger_settings.extra.smsRoutes · DB 스키마 변경 없음) ----
   function smsRoutes() {
     var ex = settingsExtra();
@@ -2009,11 +2108,12 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     ];
 
     var cards = [
-      { id: 'cd_1', name: '소이신한', issuer: '신한', type: 'credit', last4: '4821', defaultBookId: BOOK_SOEUN, monthlyTarget: 400000, perfStartDay: 1, paymentDay: 14, instant: false, settlementAssetId: null, settlementDay: null, color: '#2563eb', memo: '생활비 메인 카드' },
-      { id: 'cd_2', name: '은호현대', issuer: '현대', type: 'credit', last4: '9034', defaultBookId: BOOK_EUNHO, monthlyTarget: 500000, perfStartDay: 1, paymentDay: 12, instant: false, settlementAssetId: null, settlementDay: null, color: '#0f766e', memo: '은호 개인 카드' },
-      { id: 'cd_3', name: '은호네이버', issuer: '네이버페이', type: 'instant', last4: null, defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 25, color: '#03c75a', memo: '네이버페이 즉시결제' },
-      { id: 'cd_4', name: '은호에너지', issuer: '기타', type: 'instant', last4: null, defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 20, color: '#f59e0b', memo: '에너지 즉시결제' },
-      { id: 'cd_5', name: '은호롯데', issuer: '롯데', type: 'instant', last4: '7777', defaultBookId: BOOK_EUNHO, monthlyTarget: 300000, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 25, color: '#dc2626', memo: '롯데 즉시결제' }
+      { id: 'cd_1', name: '소이신한', issuer: '신한', type: 'credit', last4: '4821', defaultBookId: BOOK_SOEUN, monthlyTarget: 400000, perfStartDay: 1, paymentDay: 14, instant: false, settlementAssetId: null, settlementDay: null, color: '#2563eb', memo: '생활비 메인 카드', sortOrder: 1 },
+      { id: 'cd_2', name: '은호현대', issuer: '현대', type: 'credit', last4: '9034', defaultBookId: BOOK_EUNHO, monthlyTarget: 500000, perfStartDay: 1, paymentDay: 12, instant: false, settlementAssetId: null, settlementDay: null, color: '#0f766e', memo: '은호 개인 카드', sortOrder: 2 },
+      { id: 'cd_3', name: '은호네이버', issuer: '네이버페이', type: 'instant', last4: null, defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 25, color: '#03c75a', memo: '네이버페이 즉시결제', sortOrder: 3 },
+      { id: 'cd_4', name: '은호에너지', issuer: '기타', type: 'instant', last4: null, defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 20, color: '#f59e0b', memo: '에너지 즉시결제', sortOrder: 4 },
+      { id: 'cd_5', name: '은호롯데', issuer: '롯데', type: 'instant', last4: '7777', defaultBookId: BOOK_EUNHO, monthlyTarget: 300000, perfStartDay: 1, paymentDay: null, instant: true, settlementAssetId: 'as_2', settlementDay: 25, color: '#dc2626', memo: '롯데 즉시결제', sortOrder: 5 },
+      { id: 'cd_6', name: '은호행복', issuer: '하나', type: 'credit', last4: '6913', defaultBookId: BOOK_EUNHO, monthlyTarget: 0, perfStartDay: 1, paymentDay: null, instant: false, settlementAssetId: null, settlementDay: null, color: '#7c3aed', memo: '복지카드(연간 350만원)', sortOrder: 6 }
     ];
 
     var today = new Date();
@@ -2688,7 +2788,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       books: raw.books.map(TABLE_BY_KEY.books.fromDb),
       categories: raw.categories.map(TABLE_BY_KEY.categories.fromDb),
       assets: raw.assets.map(TABLE_BY_KEY.assets.fromDb),
-      cards: raw.cards.map(TABLE_BY_KEY.cards.fromDb),
+      // 카드 순서 편집(sort_order)이 서버 정렬과 상관없이 항상 같은 순서로 보이도록 로드 시 sortOrder 순 정렬
+      cards: raw.cards.map(TABLE_BY_KEY.cards.fromDb).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); }),
       recurring: raw.recurring.map(TABLE_BY_KEY.recurring.fromDb),
       importBatches: raw.importBatches.map(TABLE_BY_KEY.importBatches.fromDb),
       budgets: raw.budgets.map(TABLE_BY_KEY.budgets.fromDb),
@@ -4939,6 +5040,34 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
   function viewCards() {
     var range = periodRange(ui.month);
     var h = '';
+    // --- 복지카드 잔액(연간 한도에서 차감) — 월 실적 목표 카드와 섞이지 않게 카드 탭 맨 위 전용 영역 ---
+    var welfareItems = [];
+    store.cards.forEach(function (c) {
+      if (c.active === false) return;
+      var rawW = welfareConfigFor(c);
+      if (!rawW || !rawW.enabled) return;
+      welfareItems.push({ card: c, st: welfareState(c, rawW) });
+    });
+    if (welfareItems.length) {
+      h += '<div class="section-head"><h2>🎁 복지카드 잔액 <span class="sub">연간 한도에서 쓸 때마다 차감</span></h2></div>';
+      h += '<div class="welfare-list">';
+      welfareItems.forEach(function (it) {
+        var c = it.card, st = it.st, cfg = st.config;
+        var usedPctTxt = welfarePctText(st.rawPct);
+        var remPctTxt = welfarePctText(Math.max(0, 100 - st.rawPct));
+        h += '<div class="card welfare-card" data-welfare-card="' + esc(c.id) + '" data-welfare-limit="' + st.limit + '" data-welfare-used="' + st.used + '" data-welfare-remaining="' + st.remaining + '" data-welfare-extra="' + st.extraUsed + '" data-welfare-year="' + st.cycleYear + '" data-welfare-baseline="' + (st.baselineApplied ? '1' : '0') + '">' +
+          '<div class="between wf-head"><div class="row wf-title"><span class="dot" style="background:' + esc(c.color || '#334155') + ';width:10px;height:10px"></span><b>' + esc(c.name) + '</b>' +
+            (c.issuer ? '<span class="badge">' + esc(c.issuer) + '</span>' : '') + '<span class="badge accent">복지카드</span></div>' +
+            '<button type="button" class="btn sm wf-edit-btn" data-action="welfare-edit" data-id="' + esc(c.id) + '">설정 수정</button></div>' +
+          '<div class="wf-remain"><span class="wf-remain-label">잔여</span><b class="wf-remain-value num">' + fmtWon(st.remaining) + '</b><span class="wf-remain-of muted">/ ' + fmtWon(st.limit) + '</span></div>' +
+          '<div class="progress wf-progress mt8' + (st.over > 0 ? ' over' : st.rawPct >= 90 ? ' warn' : '') + '"><span style="width:' + st.usedPct.toFixed(1) + '%"></span></div>' +
+          '<div class="between mt4 wf-pct-row"><span class="small muted wf-pct">' + esc(usedPctTxt) + '% 사용 · 잔여 ' + esc(remPctTxt) + '%' + (st.over > 0 ? ' · 한도 초과 ' + fmtWon(st.over) : '') + '</span></div>' +
+          '<div class="small muted mt4 wf-detail">사용 ' + fmtWon(st.used) + ' · 매년 ' + esc(cfg.resetMonth) + '/1 초기화</div>' +
+          (st.baselineApplied ? '<div class="small muted mt2 wf-baseline">기준일 ' + esc(cfg.baselineDate) + ' 기사용 ' + fmtWon(cfg.baselineUsed) + (st.extraUsed > 0 ? ' · 기준일 이후 +' + fmtWon(st.extraUsed) + ' 반영' : '') + '</div>' : (st.extraUsed > 0 ? '<div class="small muted mt2 wf-baseline">' + esc(st.cycleYear) + '년 사용 ' + fmtWon(st.extraUsed) + ' 반영</div>' : '')) +
+        '</div>';
+      });
+      h += '</div>';
+    }
     // --- 카드 실적 ---
     h += '<div class="section-head"><h2>💳 카드 실적 <span class="sub">' + esc(monthLabel(ui.month)) + ' · 전체 가계부 합산</span></h2><button type="button" class="btn sm" data-action="goto-cards-manage">카드 관리</button></div>';
     h += '<div class="card">';
@@ -6703,11 +6832,21 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       if (!store.assets.length) h += '<div class="empty">등록된 자산이 없어요.</div>';
       h += '</div></div>';
     } else if (mt === 'cards') {
-      h += '<div class="card"><div class="between mb8"><h3>카드 관리</h3><button type="button" class="btn sm primary" data-action="card-add">＋ 카드 추가</button></div><div class="master-list">';
-      store.cards.forEach(function (c) {
-        h += '<div class="settings-row"><div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(CARD_TYPE_LABEL[c.type] || c.type) + '</span>' + (c.instant ? ' <span class="badge warn">즉시결제 정산판</span>' : '') + '</div>' +
+      h += '<div class="card"><div class="between mb8"><h3>카드 관리 <span class="muted small">' + store.cards.length + '개</span></h3><button type="button" class="btn sm primary" data-action="card-add">＋ 카드 추가</button></div>' +
+        '<p class="note mb8 card-order-hint">↑ ↓ 로 카드를 위아래로 옮기면 카드 탭·카드 선택 팝업의 순서가 함께 바뀌고 저장됩니다. 🎁 는 복지카드 연간 한도 설정입니다.</p>' +
+        '<div class="master-list card-order-list">';
+      store.cards.forEach(function (c, ci) {
+        var wfcC = welfareConfigFor(c);
+        var wfBadge = (wfcC && wfcC.enabled) ? ' <span class="badge accent">🎁 복지카드</span>' : '';
+        h += '<div class="settings-row card-manage-row" data-card-row="' + esc(c.id) + '" data-card-order="' + (ci + 1) + '"><div class="sr-main"><div class="sr-title">' + esc(c.name) + ' <span class="badge">' + esc(CARD_TYPE_LABEL[c.type] || c.type) + '</span>' + (c.instant ? ' <span class="badge warn">즉시결제 정산판</span>' : '') + wfBadge + '</div>' +
           '<div class="sr-sub">' + esc([c.issuer, c.last4 ? '끝 ' + c.last4 : null, c.monthlyTarget ? '월 실적 ' + fmtWon(c.monthlyTarget) : '실적 목표 없음', '기본 ' + (c.defaultBookId ? bookName(c.defaultBookId) : '-'), c.settlementDay ? '매월 ' + c.settlementDay + '일 정산' : null].filter(Boolean).join(' · ')) + '</div></div>' +
-          '<div class="sr-actions"><button type="button" class="icon-btn" data-action="card-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button><button type="button" class="icon-btn" data-action="card-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button></div></div>';
+          '<div class="sr-actions card-order-actions">' +
+            '<button type="button" class="icon-btn cat-order-btn card-order-btn" data-action="card-move-up" data-id="' + esc(c.id) + '"' + (ci === 0 ? ' disabled' : '') + ' title="위로" aria-label="' + esc(c.name) + ' 카드 위로 이동">↑</button>' +
+            '<button type="button" class="icon-btn cat-order-btn card-order-btn" data-action="card-move-down" data-id="' + esc(c.id) + '"' + (ci >= store.cards.length - 1 ? ' disabled' : '') + ' title="아래로" aria-label="' + esc(c.name) + ' 카드 아래로 이동">↓</button>' +
+            '<button type="button" class="icon-btn" data-action="welfare-edit" data-id="' + esc(c.id) + '" title="복지카드 설정" aria-label="' + esc(c.name) + ' 복지카드 설정">🎁</button>' +
+            '<button type="button" class="icon-btn" data-action="card-edit" data-id="' + esc(c.id) + '" title="수정">✏️</button>' +
+            '<button type="button" class="icon-btn" data-action="card-delete" data-id="' + esc(c.id) + '" title="삭제">🗑️</button>' +
+          '</div></div>';
       });
       if (!store.cards.length) h += '<div class="empty">등록된 카드가 없어요.</div>';
       h += '</div></div>';
@@ -6878,7 +7017,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       '<button type="button" class="btn sm" data-action="sms-fill" data-sample="naver">네이버페이 예시</button>' +
       '<button type="button" class="btn sm" data-action="sms-fill" data-sample="lotte">롯데 즉시결제 예시</button>' +
       '<button type="button" class="btn sm" data-action="sms-fill" data-sample="hyundai">현대 네이버 예시</button>' +
-      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="hyundai-check">현대 체크 예시</button></div>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="hyundai-check">현대 체크 예시</button>' +
+      '<button type="button" class="btn sm" data-action="sms-fill" data-sample="hana6913">하나6913 예시</button></div>' +
       '<div id="smsTestResult" class="mt12"></div>' +
     '</div>';
     return h;
@@ -7418,11 +7558,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     var cards = store.cards.filter(function (c) { return c.active !== false; });
     return ['은호', '소이', '이체'].map(function (owner) {
       var seen = {}, items = [];
-      fixed[owner].forEach(function (name) {
-        var c = findCardByName(name);
-        items.push({ key: name, value: c ? c.id : ('newcard:' + name), name: name, group: owner, cardId: c ? c.id : null });
-        seen[normKey(name)] = true;
-      });
+      // 1) 등록된 카드부터 store.cards 순서(카드 관리 ↑↓ 순서)대로
       cards.forEach(function (c) {
         if (seen[normKey(c.name)]) return;
         var guess = '';
@@ -7430,6 +7566,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         else if (/소이/.test(c.name) || c.defaultBookId === BOOK_SOI) guess = '소이';
         else if (/이체/.test(c.name)) guess = '이체';
         if (guess === owner) { items.push({ key: c.name, value: c.id, name: c.name, group: owner, cardId: c.id }); seen[normKey(c.name)] = true; }
+      });
+      // 2) 아직 등록되지 않은 고정 빠른 선택 카드
+      fixed[owner].forEach(function (name) {
+        if (seen[normKey(name)]) return;
+        var c = findCardByName(name);
+        items.push({ key: name, value: c ? c.id : ('newcard:' + name), name: name, group: owner, cardId: c ? c.id : null });
+        seen[normKey(name)] = true;
       });
       return { key: owner, label: owner, items: items };
     });
@@ -8776,6 +8919,49 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
     openModal(h);
   }
 
+  function syncWelfareModalFields(form, sourceName) {
+    var limEl = form.querySelector('[name="annualLimit"]');
+    var usedEl = form.querySelector('[name="baselineUsed"]');
+    var remEl = form.querySelector('[name="baselineRemaining"]');
+    if (!limEl || !usedEl || !remEl) return;
+    var toNum = function (v) { return Math.max(0, Math.round(Number(String(v == null ? '' : v).replace(/[^0-9.-]/g, '')) || 0)); };
+    var lim = toNum(limEl.value);
+    if (sourceName === 'baselineRemaining') {
+      usedEl.value = String(Math.max(0, lim - toNum(remEl.value)));
+    } else {
+      remEl.value = String(Math.max(0, lim - toNum(usedEl.value)));
+    }
+  }
+
+  function openWelfareModal(cardId) {
+    var c = cardId ? cardById(cardId) : null;
+    if (!c) return;
+    var mapW = welfareCardsMap();
+    var hasOwn = !!(mapW[c.id] && typeof mapW[c.id] === 'object');
+    var cfg;
+    if (hasOwn) cfg = normalizeWelfareConfig(mapW[c.id]);
+    else if (isWelfareDefaultCard(c)) cfg = normalizeWelfareConfig(welfareDefaults());
+    else cfg = normalizeWelfareConfig({ enabled: false, annualLimit: 3500000, resetMonth: 1, baselineDate: null, baselineUsed: 0 });
+    var baselineRem = Math.max(0, cfg.annualLimit - cfg.baselineUsed);
+    var h = '<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog" aria-modal="true" id="welfareModal" data-card-id="' + esc(c.id) + '">' +
+      modalHead('복지카드 설정 · ' + c.name) +
+      '<form data-form="welfare" data-card-id="' + esc(c.id) + '">' +
+        '<label class="row small bold wf-enabled-row" style="cursor:pointer"><input type="checkbox" name="enabled"' + (cfg.enabled ? ' checked' : '') + '> <span>복지카드 연간 한도 사용 (카드 탭에 잔액 게이지 표시)</span></label>' +
+        '<div class="form-grid two mt8">' +
+          '<div class="field"><label>연간 한도 (원)</label><input type="number" class="input" name="annualLimit" min="0" step="1000" inputmode="numeric" value="' + esc(cfg.annualLimit) + '"></div>' +
+          '<div class="field"><label>리셋 기준 월 (1~12)</label><input type="number" class="input" name="resetMonth" min="1" max="12" value="' + esc(cfg.resetMonth) + '"><span class="hint">매년 이 달 1일에 한도가 새로 시작됩니다 (기본 1월)</span></div>' +
+          '<div class="field"><label>기준일 (선택)</label><input type="date" class="input" name="baselineDate" value="' + esc(cfg.baselineDate || '') + '"><span class="hint">이 날까지의 사용액을 기사용액으로 보정합니다</span></div>' +
+          '<div class="field"><label>기준일 기사용액 (원)</label><input type="number" class="input" name="baselineUsed" min="0" step="1" inputmode="numeric" value="' + esc(cfg.baselineUsed) + '"></div>' +
+          '<div class="field"><label>기준일 잔여액 (원)</label><input type="number" class="input" name="baselineRemaining" min="0" step="1" inputmode="numeric" value="' + esc(baselineRem) + '"><span class="hint">기사용액과 잔여액 중 하나를 고치면 다른 쪽이 한도 − 값으로 자동 계산됩니다</span></div>' +
+        '</div>' +
+        '<p class="note mt8">기준일이 있는 해에는 “기준일 기사용액 + 기준일 이후 카드 결제”로 차감하고, 다음 해가 되면 0원부터 새 한도로 다시 시작합니다. 체크를 끄고 저장하면 카드 탭의 복지카드 표시가 사라집니다.</p>' +
+        '<div class="form-error alert err mt8 hide"></div>' +
+        '<div class="modal-foot"><button type="button" class="btn" data-action="modal-close">취소</button><button type="submit" class="btn primary">저장</button></div>' +
+      '</form>' +
+    '</div></div>';
+    openModal(h);
+  }
+
   function calcKeyButtonsHtml() {
     return [['1', '1'], ['2', '2'], ['3', '3'], ['÷', '÷'], ['⌫', '⌫'],
             ['4', '4'], ['5', '5'], ['6', '6'], ['×', '×'], ['C', 'C'],
@@ -9077,6 +9263,7 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       s = s.replace(/\d{1,2}\s*월\s*\d{1,2}\s*일/g, ' ');
       s = s.replace(/\d{1,2}\s*[\/.]\s*\d{1,2}/g, ' ');
       s = s.replace(/\d{1,2}:\d{2}/g, ' ');
+      s = s.replace(/총\s*[\d,]+\s*원/g, ' '); // '총3,490,125원' 하나카드 누적 사용액 표기
       s = s.replace(/[\d,]+\s*원/g, ' ');
       s = s.replace(/\b\d{4,}\b/g, ' ');
       s = s.replace(/(?:^|\s)님(?=\s|$)/g, ' ');
@@ -9086,7 +9273,15 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
       return s.slice(0, 80);
     }
     function extractMerchant(text) {
-      var source = text.replace(/\s*(?:잔액|누적|한도|가용|잔여|캐시백|적립)\s*[:：]?\s*[\d,]+\s*원.*$/, '').trim();
+      // "잔액 1,250,000원" · "누적 2,000,000원" · "총3,490,125원 잔여9,875원" 같은 꼬리 요약 문구를 먼저 잘라낸다.
+      // (parser.ts stripSummaryTail 과 동일: 문장 맨 앞 금액은 자르지 않고 뒤쪽 요약 문구만 반복 제거)
+      var source = String(text || '').trim();
+      var summaryRe = /\s*(?:총|잔액|누적|한도|가용|잔여|캐시백|적립)\s*[:：]?\s*[\d,]+\s*원.*$/;
+      for (var si = 0; si < 4; si++) {
+        var sm = summaryRe.exec(source);
+        if (!sm || sm.index === 0) break;
+        source = source.slice(0, sm.index).trim();
+      }
       var lastEnd = 0, m;
       STRUCTURAL_RE.lastIndex = 0;
       while ((m = STRUCTURAL_RE.exec(source)) !== null) {
@@ -11248,6 +11443,13 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 
       case 'card-add': openCardModal(); break;
       case 'card-edit': openCardModal(el.dataset.id); break;
+      case 'welfare-edit': openWelfareModal(el.dataset.id); break;
+      case 'card-move-up':
+      case 'card-move-down': {
+        var cMoveDir = el.dataset.action === 'card-move-up' ? -1 : 1;
+        if (moveCardOrder(el.dataset.id || '', cMoveDir)) { renderApp(); toast('카드 순서를 변경했습니다', 'ok'); }
+        break;
+      }
       case 'card-delete': {
         var cdid = el.dataset.id;
         var cd0 = cardById(cdid);
@@ -11409,7 +11611,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
             naver: '[네이버페이] 12/19 14:32 15,000원 결제 승인 스타벅스',
             lotte: '롯데카드(7777)승인 홍길동 24,900원 일시불 12/18 19:20 GS25 역삼점',
             hyundai: 'OOO 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명 \n누적500,000원',
-            'hyundai-check': 'OOO 님, 현대 체크 승인 \n10,000원 일시불, 11/30 17:26 \n가맹점명'
+            'hyundai-check': 'OOO 님, 현대 체크 승인 \n10,000원 일시불, 11/30 17:26 \n가맹점명',
+            'hana6913': '[Web발신]\n하나6913승인 이*호 92,700원 11/20 12:18 비움주식회사 총3,490,125원 잔여9,875원'
           };
           input.value = samples[el.dataset.sample] || '';
           smsTestRender();
@@ -11579,6 +11782,27 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         obj4.sortOrder = nextCategorySortOrder(parent); obj4.active = true; store.categories.push(obj4);
       }
       persist(); closeModal(); renderApp(); toast(existing4 ? '분류를 수정했습니다' : (form.getAttribute('data-preset-parent') ? '‘' + parent + '’에 소분류 “' + cname + '”를 추가했습니다' : '분류를 추가했습니다'), 'ok');
+      return;
+    }
+    if (kind === 'welfare') {
+      var wfCid = form.getAttribute('data-card-id');
+      var wfc = wfCid ? cardById(wfCid) : null;
+      if (!wfc) { showFormError(form, '카드를 찾을 수 없습니다.'); return; }
+      var fw = new FormData(form);
+      var wfEnabled = !!fw.get('enabled');
+      var wfLim = Math.max(0, Math.round(Number(fw.get('annualLimit')) || 0));
+      var wfRm = Math.min(12, Math.max(1, Math.round(Number(fw.get('resetMonth')) || 1)));
+      var wfBdRaw = String(fw.get('baselineDate') || '').trim();
+      if (wfBdRaw && !/^\d{4}-\d{2}-\d{2}$/.test(wfBdRaw)) { showFormError(form, '기준일은 YYYY-MM-DD 형식으로 입력해 주세요.'); return; }
+      if (wfEnabled && wfLim <= 0) { showFormError(form, '연간 한도를 1원 이상 입력해 주세요.'); return; }
+      var wfUsed = Math.max(0, Math.round(Number(fw.get('baselineUsed')) || 0));
+      var wfMap = welfareCardsMap();
+      wfMap[wfc.id] = {
+        enabled: wfEnabled, annualLimit: wfLim, resetMonth: wfRm,
+        baselineYear: wfBdRaw ? Number(wfBdRaw.slice(0, 4)) : null, baselineDate: wfBdRaw || null, baselineUsed: wfBdRaw ? wfUsed : 0
+      };
+      saveSettingsExtra(); persist(); closeModal(); renderApp();
+      toast(wfEnabled ? (wfc.name + ' 복지카드 설정을 저장했습니다') : (wfc.name + ' 복지카드 표시를 해제했습니다'), 'ok');
       return;
     }
     if (kind === 'card') {
@@ -12081,6 +12305,9 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
         var tf = sf.querySelector('select[name="targetField"]');
         // 치환(제목 변환)을 고르면 대상 기본값을 가맹점/제목(merchant)으로 맞춰 준다
         if (tf && el.value === 'replace' && tf.value === 'raw') tf.value = 'merchant';
+      }
+      if (el.closest && el.closest('form[data-form="welfare"]') && (el.name === 'baselineUsed' || el.name === 'baselineRemaining' || el.name === 'annualLimit')) {
+        syncWelfareModalFields(el.closest('form[data-form="welfare"]'), el.name);
       }
       if (el.closest && el.closest('form[data-form="tx"]') && el.name === 'cardName') {
         syncCardNameInput(el.closest('form[data-form="tx"]'));

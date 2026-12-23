@@ -94,6 +94,13 @@
      - 글씨 확대(모바일 8.5→10.5px · 데스크탑 12→13.5px) · 7자 이상 초긴 금액은 `.long`으로 축소
      - 123.4만 · 17.4만 · 1234.5만 · +234.5만 셀 안에 한 줄 · 잘림 0 · 가로 넘침 0 (거래 행·합계·통계·CSV 부호는 그대로)
 
+  17) 2026-12-24 개편 — 은호행복 복지카드 잔액·카드 순서 편집·하나6913 파싱(`welfare` 데모 390/1280 + 연도 전환 + Supabase mock):
+     - 카드 탭 맨 위 복지카드 전용 영역(.welfare-card, .card-perf 아님) — 잔여 9,875원 / 3,500,000원 · 99.7% 사용 게이지 · '사용 3,490,125원 · 매년 1/1 초기화' · '설정 수정'
+     - 설정 수정 모달 프리필(한도 3,500,000 · 리셋 1월 · 기준일 2026-11-20 · 기사용 3,490,125 · 잔여 9,875) · 기사용액↔잔여액 자동 계산 · 한도 4,000,000 저장 즉시 갱신 · 해제
+     - 기준일 이후 은호행복 거래 5,000원 → 잔여 4,875원 차감(기준일 당일 92,700원 중복 차감 없음) · 2027-01-05 전환 시 3,500,000원 리셋 + 2027년 거래만 차감
+     - 카드 관리 ↑↓ 순서 편집(sortOrder 1..6 · 첫 행 ↑/마지막 행 ↓ 비활성 · 터치 32px+) → 카드 탭·검색 필터·카드 선택 팝업 순서 일치 · mock ledger_cards.sort_order 저장
+     - 하나6913 메시지 파싱(하나 · 6913 · 92,700원 · 비움주식회사 · 2026-11-20 12:18 · 은호 · 은호행복 high) · ledger_settings.extra.welfareCards 저장 · 운영 DB 쓰기 0회
+
 실행:
   PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
   LD_LIBRARY_PATH=/workspace/.pw-libs/extracted/usr/lib/x86_64-linux-gnu:/workspace/.pw-libs/extracted/lib/x86_64-linux-gnu \
@@ -10587,6 +10594,369 @@ def run_savings_supabase_mock(browser):
     return r
 
 
+WELFARE_SHOT_DIR = ROOT.parent.parent / "downloads" / "couple-household-welfare-2026-12-24"
+WELFARE_CARD_ID = "cd_6"
+WELFARE_SMS = "[Web발신]\n하나6913승인 이*호 92,700원 11/20 12:18 비움주식회사 총3,490,125원 잔여9,875원"
+
+
+def _welfare_expected(limit=3500000, baseline_used=3490125, extra=0, baseline_year=2026, year=None):
+    year = date.today().year if year is None else year
+    baseline_applied = (baseline_year == year)
+    used = (baseline_used if baseline_applied else 0) + extra
+    return {"year": year, "used": used, "remaining": max(0, limit - used), "extra": extra,
+            "baseline": baseline_applied, "limit": limit}
+
+
+def _welfare_card_info(page, card_id=None):
+    """카드 탭 복지카드 잔액 영역(.welfare-card) 측정값."""
+    return page.evaluate("""(cid) => {
+      const els = Array.from(document.querySelectorAll('#viewRoot .welfare-card'));
+      const e = cid ? els.find(x => x.dataset.welfareCard === cid) : els[0];
+      if (!e) return null;
+      const bar = e.querySelector('.progress > span');
+      const val = e.querySelector('.wf-remain-value');
+      const btn = e.querySelector('[data-action="welfare-edit"]');
+      const r = e.getBoundingClientRect();
+      const cs = val ? getComputedStyle(val) : null;
+      return { id: e.dataset.welfareCard, limit: Number(e.dataset.welfareLimit), used: Number(e.dataset.welfareUsed),
+        remaining: Number(e.dataset.welfareRemaining), extra: Number(e.dataset.welfareExtra), year: Number(e.dataset.welfareYear),
+        baseline: e.dataset.welfareBaseline === '1', text: e.innerText,
+        remainTxt: val ? val.textContent.trim() : '', barW: bar ? bar.style.width : '',
+        isCardPerf: e.classList.contains('card-perf'), btnTxt: btn ? btn.textContent.trim() : '',
+        fontSize: cs ? parseFloat(cs.fontSize) : 0, fontWeight: cs ? Number(cs.fontWeight) || 0 : 0,
+        w: Math.round(r.width), right: Math.round(r.right), vw: window.innerWidth };
+    }""", card_id)
+
+
+def _welfare_store_cards(page):
+    return page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return { order: s.cards.map(c => c.id), sort: s.cards.map(c => c.sortOrder), names: s.cards.map(c => c.name) }; }")
+
+
+def run_welfare_demo(browser, name, width, height):
+    """복지카드(은호행복) 연간 한도·잔액 차감 게이지 · 설정 수정 · 카드 순서 편집 · 하나6913 파싱 (데모 390/1280)."""
+    r = Runner(f"welfare-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"welfare-{name}")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page); page.wait_for_timeout(200)
+    years = page.evaluate("() => new Date().getFullYear()")
+    exp0 = _welfare_expected(year=years)
+
+    # ---------- 1) 카드 탭 — 복지카드 잔액 게이지 ----------
+    go_view(page, "cards", width); page.wait_for_timeout(250)
+    info = _welfare_card_info(page, WELFARE_CARD_ID)
+    r.check("카드 탭 — 은호행복 복지카드 전용 잔액 영역(.welfare-card)이 월 실적 카드(.card-perf)와 섞이지 않고 별도로 표시",
+            info is not None and info["id"] == WELFARE_CARD_ID and not info["isCardPerf"]
+            and page.locator("#viewRoot .welfare-card.card-perf").count() == 0
+            and page.locator("#viewRoot .welfare-card").count() == 1
+            and info["right"] <= info["vw"] + 1,
+            str(info and {k: info[k] for k in ("id", "isCardPerf", "w", "right", "vw")}))
+    txt0 = info["text"] if info else ""
+    r.check("복지카드 잔액 — 3,500,000원 중 사용 3,490,125원 · 잔여 9,875원 (2026 기준일 프리필이 설정 없이도 바로 표시)",
+            info is not None and info["limit"] == 3500000 and info["used"] == exp0["used"] and info["remaining"] == exp0["remaining"]
+            and info["baseline"] == exp0["baseline"] and info["extra"] == 0
+            and f"{exp0['remaining']:,}원" in info["remainTxt"] and "3,500,000원" in txt0,
+            str(info and {k: info[k] for k in ("limit", "used", "remaining", "baseline", "remainTxt")}))
+    r.check("복지카드 게이지 — 사용률 99.7% · 잔여 0.3% · 진행 바 99.7% · '사용 3,490,125원 · 매년 1/1 초기화' · '설정 수정' 버튼",
+            info is not None and info["barW"].startswith("99.7") and "99.7% 사용" in txt0 and "잔여 0.3%" in txt0
+            and "사용 3,490,125원 · 매년 1/1 초기화" in txt0 and "기준일 2026-11-20" in txt0
+            and info["btnTxt"] == "설정 수정" and info["fontSize"] >= 22 and info["fontWeight"] >= 700,
+            str(info and {k: info[k] for k in ("barW", "btnTxt", "fontSize", "fontWeight")}) + " / " + txt0.replace("\n", " ")[:180])
+    if width == 390:
+        try:
+            WELFARE_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(WELFARE_SHOT_DIR / "01-mobile-390-card-welfare.png"))
+        except Exception:
+            pass
+
+    # ---------- 2) 설정 수정 모달 — 프리필 · 기사용액↔잔여액 자동 계산 ----------
+    page.click(f'#viewRoot .welfare-card[data-welfare-card="{WELFARE_CARD_ID}"] [data-action="welfare-edit"]'); page.wait_for_timeout(240)
+    pre = page.evaluate("""() => { const f = document.querySelector('#welfareModal form[data-form="welfare"]'); if (!f) return null;
+      const g = n => f.querySelector('[name="' + n + '"]');
+      return { modal: !!document.querySelector('#welfareModal'), cardId: f.getAttribute('data-card-id'), enabled: g('enabled').checked,
+        limit: g('annualLimit').value, month: g('resetMonth').value, date: g('baselineDate').value, used: g('baselineUsed').value, rem: g('baselineRemaining').value,
+        inView: (() => { const r = f.getBoundingClientRect(); return r.left >= -1 && r.right <= innerWidth + 1; })() }; }""")
+    r.check("설정 수정 모달 — 은호행복 프리필(연간 한도 3,500,000 · 리셋 1월 · 기준일 2026-11-20 · 기사용 3,490,125 · 잔여 9,875)",
+            bool(pre) and pre["modal"] and pre["cardId"] == WELFARE_CARD_ID and pre["enabled"] and pre["limit"] == "3500000"
+            and pre["month"] == "1" and pre["date"] == "2026-11-20" and pre["used"] == "3490125" and pre["rem"] == "9875" and pre["inView"],
+            str(pre))
+    if width == 390:
+        try:
+            WELFARE_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(WELFARE_SHOT_DIR / "02-mobile-390-welfare-edit.png"))
+        except Exception:
+            pass
+    page.fill('#welfareModal input[name="baselineUsed"]', "3495125"); page.wait_for_timeout(120)
+    rem_auto = page.input_value('#welfareModal input[name="baselineRemaining"]')
+    r.check("모달 자동 계산 — 기사용액을 고치면 잔여액이 한도 − 기사용액(4,875)으로 자동 계산", rem_auto == "4875", rem_auto)
+    page.fill('#welfareModal input[name="baselineRemaining"]', "9875"); page.wait_for_timeout(120)
+    used_auto = page.input_value('#welfareModal input[name="baselineUsed"]')
+    r.check("모달 자동 계산 — 잔여액을 고치면 기사용액이 한도 − 잔여액(3,490,125)으로 자동 계산", used_auto == "3490125", used_auto)
+    page.fill('#welfareModal input[name="annualLimit"]', "4000000"); page.wait_for_timeout(120)
+    rem_auto2 = page.input_value('#welfareModal input[name="baselineRemaining"]')
+    r.check("모달 자동 계산 — 연간 한도를 4,000,000원으로 바꾸면 잔여액 즉시 509,875원으로 재계산", rem_auto2 == "509875", rem_auto2)
+    page.click('#welfareModal button[type="submit"]'); page.wait_for_timeout(380)
+    info2 = _welfare_card_info(page, WELFARE_CARD_ID)
+    cfg2 = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return (((s.settings || {}).extra || {}).welfareCards) || {}; }")
+    r.check("연간 한도 수정 저장(4,000,000원) — 잔여 509,875원 즉시 갱신 · extra.welfareCards[은호행복] 에 저장",
+            info2 is not None and info2["limit"] == 4000000 and info2["remaining"] == 4000000 - exp0["used"]
+            and info2["used"] == exp0["used"] and (cfg2.get(WELFARE_CARD_ID) or {}).get("annualLimit") == 4000000
+            and (cfg2.get(WELFARE_CARD_ID) or {}).get("baselineDate") == "2026-11-20"
+            and (cfg2.get(WELFARE_CARD_ID) or {}).get("baselineUsed") == 3490125,
+            str(info2 and (info2["limit"], info2["remaining"])) + " / " + str(cfg2.get(WELFARE_CARD_ID)))
+    page.click(f'#viewRoot .welfare-card[data-welfare-card="{WELFARE_CARD_ID}"] [data-action="welfare-edit"]'); page.wait_for_timeout(220)
+    page.fill('#welfareModal input[name="annualLimit"]', "3500000"); page.wait_for_timeout(120)
+    page.click('#welfareModal button[type="submit"]'); page.wait_for_timeout(320)
+    info3 = _welfare_card_info(page, WELFARE_CARD_ID)
+    r.check("연간 한도 3,500,000원으로 되돌림 — 잔여 9,875원 복귀",
+            info3 is not None and info3["limit"] == 3500000 and info3["remaining"] == exp0["remaining"],
+            str(info3 and (info3["limit"], info3["remaining"])))
+
+    # ---------- 3) 기준일 이후 은호행복 거래 5,000원 추가 → 즉시 차감 ----------
+    add_date = "2026-12-01" if years == 2026 else today_iso()
+    page.evaluate("""(ds) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const c = s.categories.find(x => x.parent === '식비' && x.name === '외식') || s.categories[0];
+      const base = { bookId: '11111111-1111-4111-8111-111111111103', date: ds, time: '12:30', kind: 'expense', categoryId: c.id, assetId: null, toAssetId: null, cardId: 'cd_6', memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString() };
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qawelfare_after', amount: 5000, merchant: 'QA복지카드사용' }));
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qawelfare_base', date: '2026-11-20', time: '12:18', amount: 92700, merchant: '비움주식회사' }));
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""", add_date)
+    page.reload(wait_until="load"); page.wait_for_timeout(500)
+    go_view(page, "cards", width); page.wait_for_timeout(250)
+    exp1 = _welfare_expected(extra=5000, year=years)
+    info4 = _welfare_card_info(page, WELFARE_CARD_ID)
+    txt4 = info4["text"] if info4 else ""
+    r.check("기준일(11/20) 이후 은호행복 5,000원 추가 → 잔여 4,875원으로 즉시 차감(기준일 당일 92,700원은 중복 차감 없음)",
+            info4 is not None and info4["used"] == exp1["used"] and info4["remaining"] == exp1["remaining"] and info4["extra"] == 5000
+            and f"{exp1['remaining']:,}원" in info4["remainTxt"] and f"사용 {exp1['used']:,}원" in txt4
+            and (not exp1["baseline"] or "기준일 이후 +5,000원" in txt4),
+            str(info4 and {k: info4[k] for k in ("used", "remaining", "extra", "remainTxt")}) + " / " + txt4.replace("\n", " ")[:180])
+
+    # ---------- 4) 복지카드 해제(체크 끔) → 카드 탭에서 사라짐 ----------
+    page.click(f'#viewRoot .welfare-card[data-welfare-card="{WELFARE_CARD_ID}"] [data-action="welfare-edit"]'); page.wait_for_timeout(220)
+    page.uncheck('#welfareModal input[name="enabled"]')
+    page.click('#welfareModal button[type="submit"]'); page.wait_for_timeout(320)
+    off_cfg = page.evaluate("() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); return (((s.settings || {}).extra || {}).welfareCards || {})['cd_6'] || null; }")
+    r.check("복지카드 해제(체크 끔 저장) — 카드 탭 복지카드 영역에서 사라지고 welfareCards.enabled=false 저장",
+            page.locator("#viewRoot .welfare-card").count() == 0 and bool(off_cfg) and off_cfg.get("enabled") is False,
+            str(off_cfg))
+
+    # ---------- 5) 카드 관리 — ↑↓ 순서 편집 ----------
+    go_view(page, "settings", width); page.wait_for_timeout(200)
+    open_settings_tab(page, "master"); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="cards"]'); page.wait_for_timeout(220)
+    rows = page.evaluate("""() => Array.from(document.querySelectorAll('#viewRoot .card-manage-row')).map(r => {
+        const up = r.querySelector('[data-action="card-move-up"]'); const dn = r.querySelector('[data-action="card-move-down"]');
+        const ur = up ? up.getBoundingClientRect() : null; const dr = dn ? dn.getBoundingClientRect() : null;
+        return { id: r.dataset.cardRow, order: Number(r.dataset.cardOrder), up: !!up, down: !!dn,
+                 upDis: !!(up && up.disabled), dnDis: !!(dn && dn.disabled),
+                 upW: ur ? Math.round(ur.width) : 0, upH: ur ? Math.round(ur.height) : 0,
+                 dnW: dr ? Math.round(dr.width) : 0, dnH: dr ? Math.round(dr.height) : 0 };
+    })""")
+    r.check("카드 관리 — 모든 카드 행에 ↑/↓ 이동 버튼 · 첫 행 ↑ 비활성 · 마지막 행 ↓ 비활성 · 터치 크기 ≥32px",
+            len(rows) == 6 and rows[0]["up"] and rows[0]["upDis"] and not rows[0]["dnDis"]
+            and rows[-1]["down"] and rows[-1]["dnDis"] and not rows[-1]["upDis"]
+            and all((not x["upDis"] or i == 0) and (not x["dnDis"] or i == len(rows) - 1) for i, x in enumerate(rows))
+            and all(x["upW"] >= 32 and x["upH"] >= 32 and x["dnW"] >= 32 and x["dnH"] >= 32 for x in rows),
+            str([(x["id"], x["upDis"], x["dnDis"], x["upW"], x["upH"]) for x in rows]))
+    before_sc = _welfare_store_cards(page)
+    r.check("카드 관리 순서 = store.cards 순서 · 각 행 data-card-order 1..6",
+            [x["id"] for x in rows] == before_sc["order"] == ["cd_1", "cd_2", "cd_3", "cd_4", "cd_5", "cd_6"]
+            and [x["order"] for x in rows] == [1, 2, 3, 4, 5, 6], str(before_sc["order"]))
+    page.click('#viewRoot .card-manage-row[data-card-row="cd_1"] [data-action="card-move-down"]'); page.wait_for_timeout(320)
+    sc1 = _welfare_store_cards(page)
+    r.check("↓ 이동 — store.cards 배열 순서와 sortOrder(1..6) 즉시 갱신·저장",
+            sc1["order"] == ["cd_2", "cd_1", "cd_3", "cd_4", "cd_5", "cd_6"] and sc1["sort"] == [1, 2, 3, 4, 5, 6], str(sc1))
+    page.click('#viewRoot .card-manage-row[data-card-row="cd_6"] [data-action="card-move-up"]'); page.wait_for_timeout(320)
+    sc2 = _welfare_store_cards(page)
+    r.check("↑ 이동 — 마지막 카드(은호행복)가 한 칸 위로 · sortOrder 재부여",
+            sc2["order"] == ["cd_2", "cd_1", "cd_3", "cd_4", "cd_6", "cd_5"] and sc2["sort"] == [1, 2, 3, 4, 5, 6], str(sc2))
+    if width == 390:
+        try:
+            WELFARE_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.wait_for_timeout(2900)  # 토스트가 사라진 뒤 깔끔한 목록 화면 캡처
+            page.screenshot(path=str(WELFARE_SHOT_DIR / "03-mobile-390-card-reorder.png"))
+        except Exception:
+            pass
+    go_home(page, width); page.wait_for_timeout(160)
+    go_view(page, "cards", width); page.wait_for_timeout(260)
+    tab_order = page.eval_on_selector_all("#viewRoot .card-perf", "els => els.map(e => e.dataset.cardId)")
+    r.check("카드 탭 — 카드 실적 목록 순서가 편집한 store.cards 순서와 일치", tab_order == sc2["order"], str(tab_order))
+    if width < 1024:
+        page.click("#headerSearchBtn"); page.wait_for_timeout(240)
+    else:
+        go_view(page, "search", width); page.wait_for_timeout(220)
+    sel_order = page.eval_on_selector_all('#viewRoot [data-search="card"] option', "els => els.filter(e => e.value && e.value !== 'none').map(e => e.textContent.trim())")
+    r.check("검색 카드 필터 — 드롭다운 순서도 store.cards 순서와 일치", sel_order == sc2["names"], str(sel_order))
+    go_home(page, width); page.wait_for_timeout(180)
+    open_entry(page, desktop=(width >= 1024)); page.wait_for_timeout(220)
+    page.click('#txEntryForm .tx-pick-field[data-picker="card"]'); page.wait_for_timeout(220)
+    page.locator("#txPickerModal .picker-group-btn", has_text="은호").first.click(); page.wait_for_timeout(160)
+    pick_names = page.eval_on_selector_all("#txPickerModal .pick-card-name", "els => els.map(e => e.textContent.trim())")
+    r.check("카드 선택 팝업 — 은호 그룹의 등록 카드가 store.cards 순서대로 먼저 표시(은호현대·은호네이버·은호에너지·은호행복·은호롯데)",
+            pick_names[:5] == ["은호현대", "은호네이버", "은호에너지", "은호행복", "은호롯데"], str(pick_names))
+    page.click('#txPickerModal [data-action="picker-close"]'); page.wait_for_timeout(150)
+    close_entry(page); page.wait_for_timeout(120)
+
+    # ---------- 6) 하나6913 승인 문자 파싱(앱 JS 파서 · 문자 테스터) ----------
+    go_view(page, "settings", width); page.wait_for_timeout(200)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+    page.click('#viewRoot [data-action="sms-fill"][data-sample="hana6913"]'); page.wait_for_timeout(160)
+    fill_val = page.input_value("#smsTestInput")
+    r.check("문자 테스터 — 하나6913 예시 버튼이 실제 문자 그대로 채움",
+            "하나6913승인" in fill_val and "총3,490,125원 잔여9,875원" in fill_val, fill_val)
+    page.fill("#smsTestOwner", "")
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(220)
+    res_txt = page.inner_text("#smsTestResult")
+    sms_date = page.locator("#smsTestResult .kv", has_text="일시").first.inner_text()
+    sms_amt = page.locator("#smsTestResult .kv", has_text="금액").first.inner_text()
+    sms_mer = page.locator("#smsTestResult .kv", has_text="가맹점").first.inner_text()
+    sms_last4 = page.locator("#smsTestResult .kv", has_text="카드 끝4자리").first.inner_text()
+    sms_card = page.locator("#smsTestResult .kv", has_text="매칭 카드").first.inner_text()
+    sms_owner = page.locator("#smsTestResult .kv", has_text="소유자 힌트").first.inner_text()
+    r.check("문자 테스터(JS 파서) — 하나6913승인: 하나 · 92,700원(총3,490,125·잔여9,875 제외) · 가맹점 비움주식회사 · 2026-11-20 12:18",
+            "인식 성공 — 하나" in res_txt and "92,700원" in sms_amt and "비움주식회사" in sms_mer
+            and "총" not in sms_mer and "3,490,125" not in sms_mer and "9,875" not in sms_mer and "2026-11-20 12:18" in sms_date,
+            f"{sms_amt} / {sms_mer} / {sms_date}")
+    r.check("문자 테스터 — 끝4자리 6913 · 소유자 힌트 은호 · 은호행복 (high) 매칭",
+            "6913" in sms_last4 and "은호" in sms_owner and "은호행복" in sms_card and "high" in sms_card,
+            f"{sms_last4} / {sms_owner} / {sms_card}")
+
+    r.check(f"{name} 복지카드·카드 순서 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_welfare_rollover(browser):
+    """연도 전환(2027-01-05 고정 Date) — 복지카드 한도 3,500,000원 리셋 · 그 해 거래만 차감 (데모)."""
+    r = Runner("welfare-rollover: ")
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx.add_init_script("""(() => {
+      const RealDate = Date;
+      const FIXED = new RealDate('2027-01-05T09:00:00+09:00').getTime();
+      class MockDate extends RealDate {
+        constructor(...args) { if (args.length === 0) super(FIXED); else super(...args); }
+        static now() { return FIXED; }
+      }
+      window.Date = MockDate;
+    })();""")
+    page = ctx.new_page()
+    r.attach(page, "welfare-rollover")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page); page.wait_for_timeout(220)
+    go_view(page, "cards", 390); page.wait_for_timeout(250)
+    info = _welfare_card_info(page, WELFARE_CARD_ID)
+    r.check("2027년(1/5) 전환 — 은호행복 복지카드가 3,500,000원으로 리셋(기준일 기사용액 미적용 · 사용 0원 · 0.0% 사용)",
+            info is not None and info["year"] == 2027 and info["baseline"] is False and info["used"] == 0
+            and info["remaining"] == 3500000 and "3,500,000원" in info["remainTxt"] and "0.0% 사용" in info["text"]
+            and "기준일" not in info["text"],
+            str(info and {k: info[k] for k in ("year", "baseline", "used", "remaining", "remainTxt")}))
+    page.evaluate("""() => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      const c = s.categories.find(x => x.parent === '식비' && x.name === '외식') || s.categories[0];
+      const base = { bookId: '11111111-1111-4111-8111-111111111103', date: '2027-01-03', time: '10:00', kind: 'expense', categoryId: c.id, assetId: null, toAssetId: null, cardId: 'cd_6', memo: '', tags: [], instant: false, settlementStatus: 'none', settledDate: null, recurringRuleId: null, source: 'manual', ingestHash: null, rawSms: null, importBatchId: null, createdAt: new Date().toISOString() };
+      s.transactions.push(Object.assign({}, base, { id: 'tx_qawelfare_2027', amount: 12000, merchant: 'QA2027복지카드' }));
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""")
+    page.reload(wait_until="load"); page.wait_for_timeout(500)
+    go_view(page, "cards", 390); page.wait_for_timeout(250)
+    info2 = _welfare_card_info(page, WELFARE_CARD_ID)
+    r.check("2027년 거래 12,000원 추가 → 잔여 3,488,000원 (2026년 기사용 3,490,125원은 다시 더해지지 않음)",
+            info2 is not None and info2["used"] == 12000 and info2["remaining"] == 3488000
+            and info2["extra"] == 12000 and "3,488,000원" in info2["remainTxt"] and info2["baseline"] is False,
+            str(info2 and {k: info2[k] for k in ("used", "remaining", "extra", "remainTxt")}))
+    r.check("welfare-rollover 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
+def run_welfare_supabase_mock(browser):
+    """복지카드 설정·차감 · 카드 순서 편집 — Supabase mock(운영 DB 쓰기 0회)."""
+    r = Runner("welfare-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    wcard = "dddddddd-0000-4000-8000-000000000004"
+    card_naver = "dddddddd-0000-4000-8000-000000000001"
+    mock.rows["ledger_cards"].append({
+        "id": wcard, "name": "은호행복", "issuer": "하나", "card_type": "credit", "last4": "6913", "default_book_id": BOOK_EUNHO,
+        "monthly_target_amount": 0, "performance_start_day": 1, "payment_day": None, "is_instant_settlement": False,
+        "settlement_asset_id": None, "settlement_day": None, "color": "#7c3aed", "memo": "", "sort_order": 4, "is_active": True,
+    })
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "welfare-mock")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test"); page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(500)
+    cy = page.evaluate("() => new Date().getFullYear()")
+    exp0 = _welfare_expected(year=cy)
+
+    go_view(page, "cards", 390); page.wait_for_timeout(260)
+    info = _welfare_card_info(page, wcard)
+    r.check("mock 카드 탭 — DB 카드 은호행복(하나 6913)이 복지카드 기본값으로 잔여 9,875원 / 3,500,000원 표시",
+            info is not None and info["limit"] == 3500000 and info["used"] == exp0["used"] and info["remaining"] == exp0["remaining"],
+            str(info and {k: info[k] for k in ("limit", "used", "remaining", "baseline")}))
+    page.click(f'#viewRoot .welfare-card[data-welfare-card="{wcard}"] [data-action="welfare-edit"]'); page.wait_for_timeout(240)
+    page.fill('#welfareModal input[name="annualLimit"]', "4000000"); page.wait_for_timeout(120)
+    page.click('#welfareModal button[type="submit"]'); page.wait_for_timeout(700)
+    saved_wf = None
+    for q in mock.requests:
+        if q["method"] not in ("POST", "PATCH") or "ledger_settings" not in q["path"]:
+            continue
+        b = q.get("body"); items = b if isinstance(b, list) else [b]
+        for it in items:
+            if isinstance(it, dict) and isinstance(it.get("extra"), dict) and wcard in (it["extra"].get("welfareCards") or {}):
+                saved_wf = it["extra"]["welfareCards"][wcard]
+    r.check("mock 복지카드 설정 저장 — ledger_settings.extra.welfareCards[은호행복] (annualLimit 4,000,000 · 기준일 2026-11-20) 저장 요청",
+            bool(saved_wf) and saved_wf.get("annualLimit") == 4000000 and saved_wf.get("baselineDate") == "2026-11-20"
+            and saved_wf.get("baselineUsed") == 3490125 and saved_wf.get("resetMonth") == 1,
+            str(saved_wf))
+    info2 = _welfare_card_info(page, wcard)
+    r.check("mock 한도 4,000,000원 저장 후 잔여액 즉시 509,875원 갱신",
+            info2 is not None and info2["limit"] == 4000000 and info2["remaining"] == 4000000 - exp0["used"],
+            str(info2 and (info2["limit"], info2["remaining"])))
+
+    go_view(page, "settings", 390); page.wait_for_timeout(200)
+    open_settings_tab(page, "master"); page.wait_for_timeout(150)
+    page.click('#viewRoot [data-action="master-tab"][data-tab="cards"]'); page.wait_for_timeout(220)
+    page.click(f'#viewRoot .card-manage-row[data-card-row="{card_naver}"] [data-action="card-move-down"]'); page.wait_for_timeout(700)
+    rows_sorted = sorted(mock.rows["ledger_cards"], key=lambda x: x.get("sort_order", 0))
+    order_after = [x["id"] for x in rows_sorted]
+    r.check("mock ↓ 이동 — ledger_cards.sort_order 1..4 로 저장(은호네이버가 은호에너지 아래로)",
+            order_after == ["dddddddd-0000-4000-8000-000000000002", card_naver, "dddddddd-0000-4000-8000-000000000003", wcard]
+            and [x["sort_order"] for x in rows_sorted] == [1, 2, 3, 4], str(order_after) + " / " + str([x.get("sort_order") for x in rows_sorted]))
+    page.reload(wait_until="load"); page.wait_for_timeout(800)
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(400)
+    go_view(page, "cards", 390); page.wait_for_timeout(260)
+    tab_order = page.eval_on_selector_all("#viewRoot .card-perf", "els => els.map(e => e.dataset.cardId)")
+    r.check("mock 새로고침 후 — 카드 순서(sort_order)와 복지카드 한도 4,000,000원 설정 유지",
+            tab_order == order_after and (page.evaluate("() => { const e = document.querySelector('#viewRoot .welfare-card'); return e ? Number(e.dataset.welfareLimit) : 0; }") == 4000000),
+            str(tab_order))
+
+    after_date = "2026-12-01" if cy == 2026 else today_iso()
+    mock.add_txn(book_id=BOOK_EUNHO, date=after_date, time="12:30", kind="expense", amount=5000, merchant="QA복지사용", category_id=mock.cat_food, card_id=wcard, mid="eeeeeeee-0000-4000-8000-0000000000f1")
+    page.reload(wait_until="load"); page.wait_for_timeout(800)
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000)
+    page.wait_for_timeout(400)
+    go_view(page, "cards", 390); page.wait_for_timeout(260)
+    exp3 = _welfare_expected(limit=4000000, extra=5000, year=cy)
+    info3 = _welfare_card_info(page, wcard)
+    r.check("mock 기준일 이후 은호행복 5,000원 거래 → 잔여액 5,000원 즉시 추가 차감",
+            info3 is not None and info3["used"] == exp3["used"] and info3["remaining"] == exp3["remaining"] and info3["extra"] == 5000,
+            str(info3 and {k: info3[k] for k in ("used", "remaining", "extra")}))
+    r.check("운영 DB 쓰기 0회 — 모든 Supabase REST 요청은 브라우저 mock 이 응답",
+            len(mock.rest(table="ledger_settings")) >= 1 and len(mock.rest(table="ledger_cards")) >= 1,
+            f"settings={len(mock.rest(table='ledger_settings'))} cards={len(mock.rest(table='ledger_cards'))}")
+    ctx.close()
+    return r
+
+
 def main() -> int:
     failed = 0
     all_errors = []
@@ -10699,6 +11069,11 @@ def main() -> int:
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_savings_demo(browser, name, w, h))
             runners.append(run_savings_supabase_mock(browser))
+        if want("welfare"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_welfare_demo(browser, name, w, h))
+            runners.append(run_welfare_rollover(browser))
+            runners.append(run_welfare_supabase_mock(browser))
 
         for r in runners:
             bad = [x for x in r.results if not x[1]]

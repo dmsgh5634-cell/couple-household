@@ -79,6 +79,36 @@ export function runTests(): TestResult[] {
   // --- 카드사별 기본 파싱 ---
   for (const t of cardMessageTests()) results.push(t);
 
+  // --- 하나카드 6913(은호행복 복지카드) 승인 문자 — '총N원·잔여N원' 꼬리 금액은 가맹점·금액에서 제외 ---
+  {
+    const cWelfare: CardRecord = { id: "c-welfare", name: "은호행복", issuer: "하나", last4: "6913", is_instant_settlement: false, default_book_id: "b-eunho", is_active: true };
+    const tHana = "[Web발신]\n하나6913승인 이*호 92,700원 11/20 12:18 비움주식회사 총3,490,125원 잔여9,875원";
+    const rHana = processSms({ text: tHana, receivedAt: RECEIVED }, { rules: RULES, cards: [...CARDS, cWelfare] });
+    const pHana = rHana.parsed;
+    check(
+      "hana6913: 하나6913승인 → 발급사 하나 · 끝4자리 6913 · 금액 92,700원(총3,490,125·잔여9,875 제외) · 가맹점 비움주식회사 · 11/20 12:18",
+      rHana.status === "ok" && !!pHana && pHana.issuer === "하나" && pHana.card_last4 === "6913" && pHana.amount === 92700 &&
+        pHana.merchant === "비움주식회사" && pHana.date === "2026-11-20" && pHana.time === "12:18" && pHana.kind === "expense",
+      pHana,
+    );
+    check(
+      "hana6913: 마스킹 이름 '이*호' → 소유자 힌트 은호",
+      pHana?.owner === "은호",
+      { owner: pHana?.owner },
+    );
+    check(
+      "hana6913: 카드 {name:'은호행복', issuer:'하나', last4:'6913'} → high 신뢰도로 은호행복 매칭",
+      rHana.card?.id === "c-welfare" && rHana.card?.name === "은호행복" && rHana.card_confidence === "high",
+      { card: rHana.card?.name, conf: rHana.card_confidence },
+    );
+    const rowHana = toTransactionRow(rHana, { ingestHash: "hash-hana6913", fallbackBookId: "b-default" });
+    check(
+      "hana6913: 거래행 → 카드 은호행복 · 은호 가계부 · 일반 결제(즉시결제 아님)",
+      !!rowHana && rowHana.card_id === "c-welfare" && rowHana.book_id === "b-eunho" && rowHana.amount === 92700 && rowHana.is_instant_settlement === false,
+      rowHana,
+    );
+  }
+
   // --- 현대 제휴/서브카드 & '카드' 생략형 (실제 승인 문자 포맷) ---
   {
     const tNaver = "OOO 님, 현대 네이버 승인 \n100,000원 일시불, 12/16 16:09 \n가맹점명 \n누적500,000원";

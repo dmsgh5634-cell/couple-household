@@ -489,6 +489,7 @@ function cleanMerchantText(raw: string): string {
   s = s.replace(/\d{1,2}\s*월\s*\d{1,2}\s*일/g, " ");
   s = s.replace(/\d{1,2}\s*[\/.]\s*\d{1,2}/g, " ");
   s = s.replace(/\d{1,2}:\d{2}/g, " ");
+  s = s.replace(/총\s*[\d,]+\s*원/g, " "); // '총3,490,125원' 하나카드 누적 사용액 표기
   s = s.replace(/[\d,]+\s*원/g, " ");
   s = s.replace(/\b\d{4,}\b/g, " ");
   s = s.replace(/(?:^|\s)님(?=\s|$)/g, " ");
@@ -501,6 +502,22 @@ function cleanMerchantText(raw: string): string {
 const STRUCTURAL_RE = /(?:일시불|할부\s*\d{1,2}\s*개월|부분\s*무이자\s*\d{1,2}\s*개월|(?:\d{1,3}(?:,\d{3})+|\d+)\s*원|\d{1,2}\s*[\/.]\s*\d{1,2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})/g;
 
 /**
+ * 꼬리에 붙은 잔액·누적·총액 같은 요약 금액 문구를 가맹점 추출 전에 잘라낸다.
+ * 하나카드 '… 비움주식회사 총3,490,125원 잔여9,875원'처럼 요약 표기가 여러 개 이어질 수 있어
+ * 문장 맨 앞(금액이 먼저 오는 형식)은 자르지 않고, 뒤쪽 요약 문구부터 반복해서 떼어 낸다.
+ */
+function stripSummaryTail(text: string): string {
+  let s = text.trim();
+  const re = /\s*(?:총|잔액|누적|한도|가용|잔여|캐시백|적립)\s*[:：]?\s*[\d,]+\s*원.*$/;
+  for (let i = 0; i < 4; i++) {
+    const m = re.exec(s);
+    if (!m || m.index === 0) break;
+    s = s.slice(0, m.index).trim();
+  }
+  return s;
+}
+
+/**
  * 가맹점 추출 전략:
  *  1) 금액/일시불/날짜시간 같은 "구조 토큰" 중 가장 뒤에 있는 것 이후의 꼬리를 가맹점으로 본다.
  *     (한국 카드사 문자 대부분이 "... 15,000원 일시불 12/19 14:32 (주)스타벅스" 또는
@@ -508,8 +525,8 @@ const STRUCTURAL_RE = /(?:일시불|할부\s*\d{1,2}\s*개월|부분\s*무이자
  *  2) 꼬리가 비면(가맹점이 앞/중간에 있는 형식) 전체에서 구조 토큰·키워드를 지우고 남은 글자를 쓴다.
  */
 export function extractMerchant(text: string): string | null {
-  // "잔액 1,250,000원", "누적 2,000,000원" 같은 꼬리 문구는 가맹점 추출 전에 잘라낸다.
-  const source = text.replace(/\s*(?:잔액|누적|한도|가용|잔여|캐시백|적립)\s*[:：]?\s*[\d,]+\s*원.*$/, "").trim();
+  // "잔액 1,250,000원", "누적 2,000,000원", "총3,490,125원 잔여9,875원" 같은 꼬리 문구는 가맹점 추출 전에 잘라낸다.
+  const source = stripSummaryTail(text);
   let lastEnd = 0;
   let m: RegExpExecArray | null;
   STRUCTURAL_RE.lastIndex = 0;
