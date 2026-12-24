@@ -76,6 +76,12 @@
      - 역호환 병합(raw 치환은 치환 결과 키워드로 이동·분류 연결 · merchant 치환은 같은 키워드 · 꺼 둔 규칙 유지 · 데이터 손실 0) · 새로고침 유지 · 제외 규칙 별도 섹션 CRUD
      - 문자 테스터 연쇄(치환 → 자동 분류 → 자동 이동) + 꺼진 규칙 미적용 · 모바일 390 / 데스크탑 1280 가로 넘침 0 · 운영 DB 쓰기 0회
 
+  13-B) 2026-12-24 — 문자 자동화 규칙 다중 키워드(`mkw`/`mkwmock`/`demo` 390·1280):
+     - 키워드 칸에 쉼표(,·전각 ，)로 여러 키워드 입력(앞뒤 공백·빈 항목·중복 정리) → 목록에 “의원, 병원” 한 카드(N개 배지)
+     - 저장은 기존 형식 그대로 키워드별 개별 행으로 펼침(ledger_sms_rules.replace · extra.smsRoutes · extra.smsCategoryRules) + extra.smsRuleGroups 연결표(추가 SQL·Edge Function 재배포 없음)
+     - 문자 테스터: 의원/병원/약국 각 문자 모두 같은 제목 치환 · 분류 · 가계부 이동 매칭 · 제거한 키워드는 미매칭
+     - 수정(키워드 추가/제거 · 단일↔다중 전환) · ON/OFF · ↑↓(펼쳐진 행 모두 priority 재부여) · 삭제(행·메타 정리) · 새로고침 유지 · 기존 단일 키워드 회귀 · 가로 넘침 0 · 운영 DB 쓰기 0회
+
   14) 2026-12-23 개편 — 보고서 가계부별 분리(`bookscope`, 데모 390/1280 + Supabase mock):
      - 그룹/리포트 bookId 스코프(빈 값=모든 가계부 호환 · 특정 bookId=그 가계부에서만) · 그룹 스코프는 속한 리포트에 상속, 그룹이 모든 가계부일 때 리포트 개별 스코프
      - 생성 기본값=현재 가계부(리포트/그룹 모달의 표시 가계부 select) · 기존 리포트를 고정지출로 바꾸면 소은가게부에서 숨김 · 새로고침 후 유지
@@ -6755,6 +6761,278 @@ def run_sms_unified_legacy(browser, name, width, height):
 
 
 # =============================================================================
+# 2026-12-24 다중 키워드 문자 자동화 규칙 — 쉼표(,)로 여러 키워드를 한 규칙에 (데모 390/1280 + Supabase mock)
+#   저장은 키워드별 개별 행으로 펼침(기존 bright-function 파서 재배포 없이 각각 매칭) + extra.smsRuleGroups 로 UI 한 카드 묶음
+# =============================================================================
+def _mkw_store(page):
+    return page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1')); const ex = s.settings.extra || {}; return {
+      rep: s.smsRules.filter(r => r.ruleType === 'replace').map(r => ({p: r.pattern, rep: r.replacement, tf: r.targetField, pr: r.priority, act: r.active})),
+      routes: ex.smsRoutes || [], cats: ex.smsCategoryRules || [], groups: ex.smsRuleGroups || []}; }""")
+
+
+def run_multikeyword_demo(browser, name, width, height):
+    r = Runner(f"mkw-{name}: ")
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    page = ctx.new_page()
+    r.attach(page, f"mkw-{name}")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page)
+    go_view(page, "settings", width)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+    r.check("다중 키워드 — 기본 통합 규칙 3건 유지", page.locator('#viewRoot .sms-uni-row').count() == 3)
+
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(180)
+    ph_kw = page.get_attribute('form[data-form="sms-unified"] input[name="keyword"]', 'placeholder')
+    modal_txt = page.inner_text('#smsUnifiedModal')
+    r.check("모달 — 키워드 라벨·placeholder·안내에 쉼표(,) 다중 입력 표시",
+            "쉼표" in modal_txt and "에버온" in ph_kw and "," in ph_kw and "의원, 병원" in modal_txt, ph_kw)
+    # 전각 쉼표(，) · 앞뒤 공백 · 중복 · 빈 항목 → 의원, 병원 두 개로 정규화
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', " 의원 ， 병원 , 의원 ,, ")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "병원")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_SOEUN)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_26")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(300)
+    st = _mkw_store(page)
+    row = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 병원"]')
+    r.check("다중 키워드 규칙 추가 — 목록에 1개 카드(“의원, 병원” · 2개 배지 · 공용 · 의료·건강 > 병원)",
+            page.locator('#viewRoot .sms-uni-row').count() == 4 and row.count() == 1
+            and "의원, 병원" in row.inner_text() and "2개" in row.inner_text() and "공용" in row.inner_text() and "의료·건강 > 병원" in row.inner_text(),
+            page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)"))
+    r.check("저장 구조 — 키워드별 행으로 펼침(치환 2·이동 2·분류 2) + extra.smsRuleGroups 1개 · priority 40 동일",
+            sorted(x["p"] for x in st["rep"] if x["p"] in ("의원", "병원")) == ["병원", "의원"]
+            and len(st["routes"]) == 2 and sorted(x["keyword"] for x in st["routes"]) == ["병원", "의원"]
+            and len(st["cats"]) == 2 and all(c["categoryId"] == "cat_26" for c in st["cats"])
+            and len(st["groups"]) == 1 and st["groups"][0]["keywords"] == ["의원", "병원"]
+            and len(st["groups"][0]["replaceIds"]) == 2 and len(st["groups"][0]["routeIds"]) == 2 and len(st["groups"][0]["catIds"]) == 2
+            and all(x["pr"] == 40 for x in st["rep"] if x["p"] in ("의원", "병원"))
+            and all(x["priority"] == 40 for x in st["routes"]) and all(c["priority"] == 40 for c in st["cats"]),
+            str(st)[:320])
+    r.check("다중 키워드 카드 화면 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 15,000원 일시불 12/24 14:32 (주)우리의원')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    t1 = page.inner_text('#smsTestResult')
+    kv_mer1 = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat1 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    kv_route1 = page.locator('#smsTestResult .kv.sms-test-route').inner_text()
+    r.check("테스터 — '의원' 문자: 제목 병원 치환 · 분류 의료·건강 · 병원 · 공용 자동 이동",
+            "인식 성공" in t1 and "병원" in kv_mer1 and "의료·건강 · 병원" in kv_cat1 and "공용" in kv_route1,
+            f"mer={kv_mer1!r} cat={kv_cat1!r} route={kv_route1!r}")
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 22,000원 일시불 12/24 15:10 (주)서울병원')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    t2 = page.inner_text('#smsTestResult')
+    kv_cat2 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    kv_route2 = page.locator('#smsTestResult .kv.sms-test-route').inner_text()
+    r.check("테스터 — '병원' 문자도 같은 분류 의료·건강 · 병원 · 공용 자동 이동",
+            "인식 성공" in t2 and "의료·건강 · 병원" in kv_cat2 and "공용" in kv_route2,
+            f"cat={kv_cat2!r} route={kv_route2!r}")
+
+    # 수정 — 키워드 추가(약국) / 키워드 제거(병원) / ON·OFF / ↑↓ / 삭제
+    row.locator('[data-action="sms-unified-edit"]').click(); page.wait_for_timeout(200)
+    r.check("수정 모달 — 키워드 “의원, 병원” 이 그대로 채워짐", page.input_value('form[data-form="sms-unified"] input[name="keyword"]') == "의원, 병원")
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "의원, 병원, 약국")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(300)
+    st2 = _mkw_store(page)
+    row3 = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 병원, 약국"]')
+    r.check("키워드 추가 — 카드 1개(3개 배지) · 행 3개씩 · 메타 keywords 3개",
+            row3.count() == 1 and page.locator('#viewRoot .sms-uni-row').count() == 4
+            and "3개" in row3.inner_text()
+            and len([x for x in st2["rep"] if x["p"] in ("의원", "병원", "약국")]) == 3
+            and len(st2["routes"]) == 3 and len(st2["cats"]) == 3 and st2["groups"][0]["keywords"] == ["의원", "병원", "약국"],
+            str(st2)[:300])
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 8,000원 일시불 12/24 16:00 (주)행복약국')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    kv_cat3 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("테스터 — 추가한 '약국' 문자도 같은 분류 병원", "의료·건강 · 병원" in kv_cat3, kv_cat3)
+
+    row3.locator('[data-action="sms-unified-edit"]').click(); page.wait_for_timeout(200)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "의원, 약국")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(300)
+    st3 = _mkw_store(page)
+    row2b = page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"]')
+    r.check("키워드 제거 — 병원 행·키워드 삭제 · 카드 1개 유지",
+            row2b.count() == 1 and len(st3["routes"]) == 2 and sorted(x["keyword"] for x in st3["routes"]) == ["약국", "의원"]
+            and len(st3["cats"]) == 2 and st3["groups"][0]["keywords"] == ["의원", "약국"], str(st3)[:300])
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 22,000원 일시불 12/24 15:10 (주)서울병원')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    kv_cat4 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("제거한 '병원' 키워드는 더 이상 매칭되지 않음", "매칭 없음" in kv_cat4, kv_cat4)
+
+    row2b.locator('[data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(250)
+    st4 = _mkw_store(page)
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 15,000원 일시불 12/24 14:32 (주)우리의원')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    kv_cat5 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("다중 규칙 끄기 — 카드 꺼짐 · 펼쳐진 모든 행 active:false · 테스터 미적용",
+            "꺼짐" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"]').inner_text()
+            and all(x["act"] is False for x in st4["rep"] if x["p"] in ("의원", "약국"))
+            and all(x["active"] is False for x in st4["routes"]) and all(c["active"] is False for c in st4["cats"])
+            and "매칭 없음" in kv_cat5, str(st4)[:260])
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(250)
+    r.check("다중 규칙 다시 켜기", "사용 중" in page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"]').inner_text())
+
+    order1 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"] [data-action="sms-unified-up"]').click(); page.wait_for_timeout(220)
+    order2 = page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)")
+    st5 = _mkw_store(page)
+    r.check("다중 규칙 ↑ 이동 — 카드 순서 변경 + 펼쳐진 행 모두 새 priority(30)로 재부여 · 메타 유지",
+            order1[-1] == "의원, 약국" and order2 == ["스타벅스", "GS\\d{2}", "의원, 약국", "쿠팡"]
+            and all(x["pr"] == 30 for x in st5["rep"] if x["p"] in ("의원", "약국"))
+            and sorted(x["pr"] for x in st5["rep"]) == [10, 20, 30, 30, 40]
+            and [x["priority"] for x in st5["routes"]] == [30, 30] and [c["priority"] for c in st5["cats"]] == [30, 30]
+            and st5["groups"][0]["keywords"] == ["의원", "약국"],
+            str([order2, st5["groups"]])[:300])
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"] [data-action="sms-unified-down"]').click(); page.wait_for_timeout(220)
+    r.check("다중 규칙 ↓ 이동 — 원래 순서 복귀", page.eval_on_selector_all('#viewRoot .sms-uni-row', "els => els.map(e => e.dataset.uniKeyword)") == order1)
+
+    page.reload(wait_until="load"); page.wait_for_timeout(500)
+    if width < 1024:
+        go_view(page, "settings", width)
+    else:
+        page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+    r.check("새로고침 후 다중 키워드 카드 1개 유지(group 메타로 재결합)",
+            page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"]').count() == 1
+            and page.locator('#viewRoot .sms-uni-row').count() == 4)
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 약국"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
+    del_txt = page.inner_text('#modalRoot')
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(250)
+    st6 = _mkw_store(page)
+    r.check("다중 규칙 삭제 — 확인 문구 “의원, 약국” · 펼쳐진 행·메타 모두 제거 · 기본 3건만",
+            "의원, 약국" in del_txt and page.locator('#viewRoot .sms-uni-row').count() == 3
+            and len(st6["routes"]) == 0 and len(st6["cats"]) == 0 and len(st6["groups"]) == 0
+            and sorted(x["p"] for x in st6["rep"]) == sorted(["스타벅스", "GS\\d{2}", "쿠팡"]), str(st6)[:300])
+
+    # 기존 단일 키워드 회귀 + 단일 → 다중 확장 → 다시 단일 축소
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(160)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "에버온")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "전기차 충전")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_EUNHO)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value="cat_18")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(260)
+    st7 = _mkw_store(page)
+    r.check("단일 키워드 회귀 — 1행씩 저장 · 메타 없음 · priority 40 · 카드 “에버온” 1개",
+            len([x for x in st7["rep"] if x["p"] == "에버온"]) == 1 and len(st7["routes"]) == 1 and len(st7["cats"]) == 1
+            and len(st7["groups"]) == 0 and st7["routes"][0]["priority"] == 40 and st7["cats"][0]["priority"] == 40
+            and page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').count() == 1, str(st7)[:300])
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-edit"]').click(); page.wait_for_timeout(180)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "에버온, 차지비")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(260)
+    st8 = _mkw_store(page)
+    r.check("단일 → 다중 확장 — 기존 행 유지 + 두 번째 키워드 행 추가 · 카드 “에버온, 차지비” 1개",
+            page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온, 차지비"]').count() == 1
+            and len(st8["groups"]) == 1 and st8["groups"][0]["keywords"] == ["에버온", "차지비"]
+            and len(st8["routes"]) == 2 and len(st8["cats"]) == 2 and len([x for x in st8["rep"] if x["p"] in ("에버온", "차지비")]) == 2,
+            str(st8)[:300])
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 30,000원 일시불 12/19 14:32 (주)차지비코리아')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    kv_mer9 = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat9 = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("확장 규칙 테스터 — '차지비' 문자도 제목 전기차 충전 · 교통 · 주유",
+            "전기차 충전" in kv_mer9 and "교통 · 주유" in kv_cat9, f"mer={kv_mer9!r} cat={kv_cat9!r}")
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온, 차지비"] [data-action="sms-unified-edit"]').click(); page.wait_for_timeout(180)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "에버온")
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(260)
+    st9 = _mkw_store(page)
+    r.check("다중 → 단일 축소 — 메타 제거 · 1행씩 유지 · 카드 “에버온” 1개",
+            page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"]').count() == 1
+            and len(st9["groups"]) == 0 and len(st9["routes"]) == 1 and len(st9["cats"]) == 1
+            and st9["routes"][0]["keyword"] == "에버온" and st9["cats"][0]["keyword"] == "에버온", str(st9)[:300])
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="에버온"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(250)
+    r.check("정리 — 추가 규칙 삭제 후 기본 3건 · 가로 넘침 0", page.locator('#viewRoot .sms-uni-row').count() == 3 and r.overflow(page) <= 0)
+    ctx.close()
+    return r
+
+
+def run_multikeyword_supabase_mock(browser):
+    """다중 키워드 규칙 — Supabase mock 으로 펼친 행 저장·새로고침·토글·삭제 확인(운영 DB 쓰기 0회)."""
+    r = Runner("mkw-mock/", ignore_net_console=True)
+    mock = MockSupabase()
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(SUPA_URL + "/**", mock.handle)
+    install_ws_mock(ctx)
+    page = ctx.new_page()
+    r.attach(page, "mkw-mock")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(300)
+    page.fill("#suEmail", "soi@example.test")
+    page.fill("#suPw", "correct-password")
+    page.click('form[data-form="supabase-login"] button[type="submit"]')
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000); page.wait_for_timeout(400)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(200)
+    n_rules0 = len(mock.rows["ledger_sms_rules"])
+
+    page.click('#viewRoot [data-action="sms-unified-add"]'); page.wait_for_timeout(180)
+    page.fill('form[data-form="sms-unified"] input[name="keyword"]', "의원, 병원")
+    page.fill('form[data-form="sms-unified"] input[name="replacement"]', "병원")
+    page.select_option('form[data-form="sms-unified"] select[name="bookId"]', value=BOOK_SOEUN)
+    page.select_option('form[data-form="sms-unified"] select[name="categoryId"]', value=mock.cat_mart)
+    page.click('form[data-form="sms-unified"] button[type="submit"]'); page.wait_for_timeout(1000)
+    reps = [x for x in mock.rows["ledger_sms_rules"] if x.get("rule_type") == "replace"]
+    extra = mock.rows["ledger_settings"][0].get("extra") or {}
+    r.check("mock 다중 키워드 추가 — ledger_sms_rules replace 행 2개(의원·병원→병원, merchant, priority 10)",
+            len(mock.rows["ledger_sms_rules"]) == n_rules0 + 2
+            and sorted(x.get("pattern") for x in reps) == ["병원", "의원"]
+            and all(x.get("replacement") == "병원" and x.get("target_field") == "merchant" and x.get("priority") == 10 and x.get("is_active") is True for x in reps),
+            str(reps)[:300])
+    r.check("mock — extra.smsRoutes 2행 · smsCategoryRules 2행 · smsRuleGroups 1개(id 목록 연결)",
+            len(extra.get("smsRoutes") or []) == 2 and len(extra.get("smsCategoryRules") or []) == 2
+            and len(extra.get("smsRuleGroups") or []) == 1
+            and extra["smsRuleGroups"][0].get("keywords") == ["의원", "병원"]
+            and len(extra["smsRuleGroups"][0].get("replaceIds") or []) == 2
+            and len(extra["smsRuleGroups"][0].get("routeIds") or []) == 2
+            and len(extra["smsRuleGroups"][0].get("catIds") or []) == 2,
+            str(extra.get("smsRuleGroups"))[:260])
+    r.check("mock — UI 목록에 “의원, 병원” 카드 1개 · 가로 넘침 0",
+            page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 병원"]').count() == 1
+            and page.locator('#viewRoot .sms-uni-row').count() == 1 and r.overflow(page) <= 0)
+
+    page.reload(wait_until="load"); page.wait_for_timeout(500)
+    page.wait_for_selector("#appRoot:not([hidden])", timeout=15000); page.wait_for_timeout(500)
+    page.click('.sidebar [data-view="settings"]'); page.wait_for_timeout(180)
+    open_settings_tab(page, "sms"); page.wait_for_timeout(220)
+    r.check("mock 새로고침 후 — DB 에서 다시 읽어도 “의원, 병원” 카드 1개로 재결합",
+            page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 병원"]').count() == 1
+            and page.locator('#viewRoot .sms-uni-row').count() == 1)
+    page.fill('#smsTestInput', '[신한카드] 승인 홍*동 15,000원 일시불 12/24 14:32 (주)우리의원')
+    page.fill('#smsTestOwner', '')
+    page.click('#viewRoot [data-action="sms-test"]'); page.wait_for_timeout(200)
+    t1 = page.inner_text('#smsTestResult')
+    kv_mer = page.locator('#smsTestResult .kv', has_text="가맹점").first.inner_text()
+    kv_cat = page.locator('#smsTestResult .kv.sms-test-category').inner_text()
+    r.check("mock 테스터 — '의원' 문자 제목 병원 · 분류 식비·마트·장보기 · 공용 이동",
+            "인식 성공" in t1 and "병원" in kv_mer and "마트·장보기" in kv_cat and "공용" in page.locator('#smsTestResult .kv.sms-test-route').inner_text(),
+            f"{kv_mer!r} / {kv_cat!r}")
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 병원"] [data-action="sms-unified-toggle"]').click(); page.wait_for_timeout(1000)
+    extra_off = mock.rows["ledger_settings"][0].get("extra") or {}
+    reps_off = [x for x in mock.rows["ledger_sms_rules"] if x.get("rule_type") == "replace"]
+    r.check("mock 끄기 — ledger_sms_rules 2행 is_active:false + extra 규칙 4행 active:false",
+            len(reps_off) == 2 and all(x.get("is_active") is False for x in reps_off)
+            and all(x.get("active") is False for x in (extra_off.get("smsRoutes") or []) + (extra_off.get("smsCategoryRules") or [])),
+            str(reps_off)[:200])
+
+    page.locator('#viewRoot .sms-uni-row[data-uni-keyword="의원, 병원"] [data-action="sms-unified-delete"]').click(); page.wait_for_timeout(150)
+    page.click('[data-action="confirm-ok"]'); page.wait_for_timeout(1000)
+    extra_del = mock.rows["ledger_settings"][0].get("extra") or {}
+    r.check("mock 삭제 — ledger_sms_rules replace 2행 DELETE · extra 규칙·메타 비움",
+            len([x for x in mock.rows["ledger_sms_rules"] if x.get("rule_type") == "replace"]) == 0
+            and not (extra_del.get("smsRoutes") or []) and not (extra_del.get("smsCategoryRules") or [])
+            and not (extra_del.get("smsRuleGroups") or []) and page.locator('#viewRoot .sms-uni-row').count() == 0,
+            str(extra_del)[:200])
+    writes = [q for q in mock.requests if q["method"] in ("POST", "PATCH", "DELETE") and q["path"].startswith("/rest/v1/")]
+    r.check("mock 다중 키워드 저장·삭제 — 모든 REST 쓰기는 mock 응답(운영 DB 쓰기 0회) · ledger_* 외 테이블 없음",
+            len(writes) >= 4 and all(("/ledger_sms_rules" in q["path"] or "/ledger_settings" in q["path"]) for q in writes),
+            str(sorted(set(q["path"] for q in writes))))
+    ctx.close()
+    return r
+
+
+# =============================================================================
 # 보고서 → 분류별 → 분류별 추이(category_trend) 검증 (데모 + Supabase mock)
 # =============================================================================
 def _cattrend_expected(page, period="6m", category_group="", category_id="", report_tags=None, exclude_card_tag=False):
@@ -11025,6 +11303,11 @@ def main() -> int:
         if want("smsuni"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_sms_unified_legacy(browser, name, w, h))
+        if want("mkw"):
+            for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
+                runners.append(run_multikeyword_demo(browser, name, w, h))
+        if want("mkwmock"):
+            runners.append(run_multikeyword_supabase_mock(browser))
         if want("supa"):
             runners.append(run_recurring_supabase_mock(browser))
             runners.append(run_settle_summary_supabase_mock(browser))
