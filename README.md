@@ -30,6 +30,12 @@
 
 빌드: `python3 scripts/build_index.py` → `index.html` 재생성.
 
+## 앱 기능 (34차 — 복지카드 잔액 게이지 반전(잔여 비율), 2026-12-24)
+- **게이지가 이제 ‘남은 양’을 그립니다**: `카드` 탭 `🎁 복지카드 잔액`의 막대 폭을 `사용률`이 아니라 **잔여 비율** `remaining / annualLimit`(0~100으로 클램프 — 0원이면 0%, 사용 0원이면 100%)으로 바꿨습니다. 쓸수록 막대가 줄어들어 잔여 9,875원(0.3%)이면 막대가 거의 비어 보이고, 잔여 0원이면 완전히 빕니다. 0원보다 크면 0.3%처럼 아주 적어도 왼쪽에 3px 슬리버가 보이게 `min-width:3px`(`.wf-progress.has-remain`)를 주고, 0원이면 `has-remain` 없이 `0%`로 비웁니다.
+- **잔여 비율에 따른 색**: 잔여 **40% 이상 청록**(`--accent` `#0f766e`) · **15~39% 주황**(`#d98a1f`) · **15% 미만 빨강**(`--expense`) · **한도 초과**는 빨강(`over`)과 `한도 초과 N원`. 색 경계는 화면에 표시되는 소수 1자리 값 기준이라 “잔여 40.0%”가 주황으로 보이는 일이 없습니다.
+- **문구 순서도 막대에 맞춰 반전**: `사용 99.7% · 잔여 0.3%` → **`잔여 0.3% · 사용 99.7%`**. 금액(`잔여 9,875원 / 3,500,000원`), `사용 3,490,125원 · 매년 1/1 초기화`, `기준일 2026-11-20 기사용 3,490,125원`은 그대로입니다.
+- **변경 파일**: `src/app.js`(게이지 렌더) · `src/index.template.html`(`.wf-progress.has-remain>span{min-width:3px}` · `.progress.wf-progress.low>span{background:var(--expense)}`) → `index.html` 재빌드. `scripts/verify_ui.py` `welfare` 그룹(데모 390/1280 24/24 · 경계 `welfare-bar-edges` 9/9 · 2027 전환 4/4 · Supabase mock 7/7) 통과. `parser.ts` · `schema.sql` · `bright-function` 무변경, SQL 없음, 운영 DB 쓰기 0회. 캡처: `downloads/couple-household-welfare-bar-2026-12-24/`(01 0.3% · 02 50% · 03 15% · 04 0원 · 05 한도 초과 · 01-desktop 0.3%).
+
 ## 앱 기능 (33차 — 문자 자동화 규칙 다중 키워드(쉼표 입력), 2026-12-24)
 - **한 규칙에 여러 키워드(쉼표 구분)**: `더보기 → 문자 인식 규칙`의 규칙 추가/수정 모달 키워드 칸에 `의원, 병원`처럼 **쉼표(`,` · 전각 `，` · `、`)로 구분한 여러 키워드**를 넣을 수 있습니다. 앞뒤 공백 · 빈 항목 · 중복(공백/대소문자 무시)은 자동으로 정리되고, 각 키워드는 **OR 조건**(둘 중 하나만 문자에 들어와도 같은 제목 치환 · 가계부 이동 · 분류 자동 지정)으로 매칭됩니다. 목록에는 `“의원, 병원”` + `2개` 배지로 **한 카드**에 표시되고, 수정 모달에는 `의원, 병원`이 다시 채워집니다. 모달 라벨(`여러 개는 쉼표로`) · 입력칸 placeholder(`예: 에버온, 차지비`) · 안내 문구 · 카드 상단 안내에도 쉼표 입력을 표시했습니다.
 - **저장은 키워드별 개별 행으로 펼침 + `extra.smsRuleGroups` 연결표 (추가 SQL · Edge Function 재배포 없음)**: 이미 배포된 `bright-function`(`parser.ts` `3e658ec`)은 규칙 행 하나의 `keyword`/`pattern`을 그대로 포함 매칭하므로, 저장할 때 키워드마다 기존 형식의 행을 하나씩 만듭니다 — `ledger_sms_rules`(`rule_type='replace'`, `target_field='merchant'`) · `ledger_settings.extra.smsRoutes` · `ledger_settings.extra.smsCategoryRules`. 어떤 키워드로 문자가 와도 그 키워드 행이 그대로 매칭되므로 **`parser.ts` 재배포 없이 지금 즉시 동작**합니다. UI 에서 다시 한 카드로 묶기 위한 연결표(`{ id, keywords, replaceIds, routeIds, catIds }`)만 `ledger_settings.extra.smsRuleGroups`(JSON)에 저장하며, 연결표가 없는 기존 단일 키워드 규칙은 100% 예전 그대로 동작합니다.

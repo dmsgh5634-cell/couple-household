@@ -3748,14 +3748,21 @@
       welfareItems.forEach(function (it) {
         var c = it.card, st = it.st, cfg = st.config;
         var usedPctTxt = welfarePctText(st.rawPct);
-        var remPctTxt = welfarePctText(Math.max(0, 100 - st.rawPct));
+        // 게이지는 '남은 양'을 그린다 — 쓸수록 줄어들어 잔여가 적을수록 짧아진다(잔여 0원이면 완전히 빔).
+        var remainPct = st.limit > 0 ? Math.max(0, Math.min(100, (st.remaining / st.limit) * 100)) : 0;
+        var remPctTxt = welfarePctText(remainPct);
+        var remPctShown = Math.round(remainPct * 10) / 10;
+        // 잔여 40% 이상 청록(기본) · 15~39% 주황 · 15% 미만 빨강, 한도 초과는 빨강.
+        var barCls = st.over > 0 ? ' over' : remPctShown < 15 ? ' low' : remPctShown < 40 ? ' warn' : '';
+        // 0원보다 크면 0.3%처럼 아주 적어도 3px 슬리버가 보이게 한다(0원이면 폭 0%).
+        var barThin = st.remaining > 0 ? ' has-remain' : '';
         h += '<div class="card welfare-card" data-welfare-card="' + esc(c.id) + '" data-welfare-limit="' + st.limit + '" data-welfare-used="' + st.used + '" data-welfare-remaining="' + st.remaining + '" data-welfare-extra="' + st.extraUsed + '" data-welfare-year="' + st.cycleYear + '" data-welfare-baseline="' + (st.baselineApplied ? '1' : '0') + '">' +
           '<div class="between wf-head"><div class="row wf-title"><span class="dot" style="background:' + esc(c.color || '#334155') + ';width:10px;height:10px"></span><b>' + esc(c.name) + '</b>' +
             (c.issuer ? '<span class="badge">' + esc(c.issuer) + '</span>' : '') + '<span class="badge accent">복지카드</span></div>' +
             '<button type="button" class="btn sm wf-edit-btn" data-action="welfare-edit" data-id="' + esc(c.id) + '">설정 수정</button></div>' +
           '<div class="wf-remain"><span class="wf-remain-label">잔여</span><b class="wf-remain-value num">' + fmtWon(st.remaining) + '</b><span class="wf-remain-of muted">/ ' + fmtWon(st.limit) + '</span></div>' +
-          '<div class="progress wf-progress mt8' + (st.over > 0 ? ' over' : st.rawPct >= 90 ? ' warn' : '') + '"><span style="width:' + st.usedPct.toFixed(1) + '%"></span></div>' +
-          '<div class="between mt4 wf-pct-row"><span class="small muted wf-pct">' + esc(usedPctTxt) + '% 사용 · 잔여 ' + esc(remPctTxt) + '%' + (st.over > 0 ? ' · 한도 초과 ' + fmtWon(st.over) : '') + '</span></div>' +
+          '<div class="progress wf-progress mt8' + barCls + barThin + '"><span style="width:' + remainPct.toFixed(1) + '%"></span></div>' +
+          '<div class="between mt4 wf-pct-row"><span class="small muted wf-pct">잔여 ' + esc(remPctTxt) + '% · 사용 ' + esc(usedPctTxt) + '%' + (st.over > 0 ? ' · 한도 초과 ' + fmtWon(st.over) : '') + '</span></div>' +
           '<div class="small muted mt4 wf-detail">사용 ' + fmtWon(st.used) + ' · 매년 ' + esc(cfg.resetMonth) + '/1 초기화</div>' +
           (st.baselineApplied ? '<div class="small muted mt2 wf-baseline">기준일 ' + esc(cfg.baselineDate) + ' 기사용 ' + fmtWon(cfg.baselineUsed) + (st.extraUsed > 0 ? ' · 기준일 이후 +' + fmtWon(st.extraUsed) + ' 반영' : '') + '</div>' : (st.extraUsed > 0 ? '<div class="small muted mt2 wf-baseline">' + esc(st.cycleYear) + '년 사용 ' + fmtWon(st.extraUsed) + ' 반영</div>' : '')) +
         '</div>';

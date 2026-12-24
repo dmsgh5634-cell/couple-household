@@ -101,7 +101,8 @@
      - 123.4만 · 17.4만 · 1234.5만 · +234.5만 셀 안에 한 줄 · 잘림 0 · 가로 넘침 0 (거래 행·합계·통계·CSV 부호는 그대로)
 
   17) 2026-12-24 개편 — 은호행복 복지카드 잔액·카드 순서 편집·하나6913 파싱(`welfare` 데모 390/1280 + 연도 전환 + Supabase mock):
-     - 카드 탭 맨 위 복지카드 전용 영역(.welfare-card, .card-perf 아님) — 잔여 9,875원 / 3,500,000원 · 99.7% 사용 게이지 · '사용 3,490,125원 · 매년 1/1 초기화' · '설정 수정'
+     - 카드 탭 맨 위 복지카드 전용 영역(.welfare-card, .card-perf 아님) — 잔여 9,875원 / 3,500,000원 · 잔여 비율 게이지(0.3% 막대 · '잔여 0.3% · 사용 99.7%' · 빨강 3px 슬리버) · '사용 3,490,125원 · 매년 1/1 초기화' · '설정 수정'
+     - 17-B) 2026-12-24 게이지 반전 — 막대는 잔여 비율(remaining / annualLimit)로 쓴다: 40% 이상 청록 · 15~39% 주황 · 15% 미만 빨강 · 잔여 0원/한도 초과는 0% 빔(경계 100/50/40/39.9/15/14.9/0원/초과는 `welfare-bar-edges`) · 캡처 `downloads/couple-household-welfare-bar-2026-12-24/`
      - 설정 수정 모달 프리필(한도 3,500,000 · 리셋 1월 · 기준일 2026-11-20 · 기사용 3,490,125 · 잔여 9,875) · 기사용액↔잔여액 자동 계산 · 한도 4,000,000 저장 즉시 갱신 · 해제
      - 기준일 이후 은호행복 거래 5,000원 → 잔여 4,875원 차감(기준일 당일 92,700원 중복 차감 없음) · 2027-01-05 전환 시 3,500,000원 리셋 + 2027년 거래만 차감
      - 카드 관리 ↑↓ 순서 편집(sortOrder 1..6 · 첫 행 ↑/마지막 행 ↓ 비활성 · 터치 32px+) → 카드 탭·검색 필터·카드 선택 팝업 순서 일치 · mock ledger_cards.sort_order 저장
@@ -10873,8 +10874,13 @@ def run_savings_supabase_mock(browser):
 
 
 WELFARE_SHOT_DIR = ROOT.parent.parent / "downloads" / "couple-household-welfare-2026-12-24"
+WELFARE_BAR_SHOT_DIR = ROOT.parent.parent / "downloads" / "couple-household-welfare-bar-2026-12-24"
 WELFARE_CARD_ID = "cd_6"
 WELFARE_SMS = "[Web발신]\n하나6913승인 이*호 92,700원 11/20 12:18 비움주식회사 총3,490,125원 잔여9,875원"
+# 잔여 비율 게이지 색 (CSS 변수 --accent / #d98a1f / --expense 의 computed rgb)
+WELFARE_GREEN = "rgb(15, 118, 110)"
+WELFARE_AMBER = "rgb(217, 138, 31)"
+WELFARE_RED = "rgb(214, 60, 83)"
 
 
 def _welfare_expected(limit=3500000, baseline_used=3490125, extra=0, baseline_year=2026, year=None):
@@ -10891,15 +10897,22 @@ def _welfare_card_info(page, card_id=None):
       const els = Array.from(document.querySelectorAll('#viewRoot .welfare-card'));
       const e = cid ? els.find(x => x.dataset.welfareCard === cid) : els[0];
       if (!e) return null;
+      const barWrap = e.querySelector('.progress');
       const bar = e.querySelector('.progress > span');
       const val = e.querySelector('.wf-remain-value');
       const btn = e.querySelector('[data-action="welfare-edit"]');
       const r = e.getBoundingClientRect();
       const cs = val ? getComputedStyle(val) : null;
+      const bc = bar ? getComputedStyle(bar) : null;
+      const flags = barWrap ? Array.from(barWrap.classList).filter(c => ['over', 'warn', 'low', 'has-remain'].includes(c)) : [];
       return { id: e.dataset.welfareCard, limit: Number(e.dataset.welfareLimit), used: Number(e.dataset.welfareUsed),
         remaining: Number(e.dataset.welfareRemaining), extra: Number(e.dataset.welfareExtra), year: Number(e.dataset.welfareYear),
         baseline: e.dataset.welfareBaseline === '1', text: e.innerText,
         remainTxt: val ? val.textContent.trim() : '', barW: bar ? bar.style.width : '',
+        barPct: bar ? (parseFloat(bar.style.width) || 0) : 0,
+        barPx: bar ? Math.round(bar.getBoundingClientRect().width * 10) / 10 : 0,
+        barColor: bc ? bc.backgroundColor : '', barMinW: bc ? bc.minWidth : '',
+        barCls: flags.join(' '), barWrapW: barWrap ? Math.round(barWrap.getBoundingClientRect().width) : 0,
         isCardPerf: e.classList.contains('card-perf'), btnTxt: btn ? btn.textContent.trim() : '',
         fontSize: cs ? parseFloat(cs.fontSize) : 0, fontWeight: cs ? Number(cs.fontWeight) || 0 : 0,
         w: Math.round(r.width), right: Math.round(r.right), vw: window.innerWidth };
@@ -10936,15 +10949,26 @@ def run_welfare_demo(browser, name, width, height):
             and info["baseline"] == exp0["baseline"] and info["extra"] == 0
             and f"{exp0['remaining']:,}원" in info["remainTxt"] and "3,500,000원" in txt0,
             str(info and {k: info[k] for k in ("limit", "used", "remaining", "baseline", "remainTxt")}))
-    r.check("복지카드 게이지 — 사용률 99.7% · 잔여 0.3% · 진행 바 99.7% · '사용 3,490,125원 · 매년 1/1 초기화' · '설정 수정' 버튼",
-            info is not None and info["barW"].startswith("99.7") and "99.7% 사용" in txt0 and "잔여 0.3%" in txt0
+    r.check("복지카드 게이지(반전) — 잔여 비율 0.3% 막대(사용률 99.7% 아님) · '잔여 0.3% · 사용 99.7%' 순서 · 빨강 경고 · 3px 슬리버 보임 · '사용 3,490,125원 · 매년 1/1 초기화' · '설정 수정' 버튼",
+            info is not None and abs(info["barPct"] - 0.3) < 0.05 and "잔여 0.3% · 사용 99.7%" in txt0
+            and "99.7% 사용" not in txt0
+            and info["barColor"] == WELFARE_RED and "low" in info["barCls"] and "has-remain" in info["barCls"]
+            and 2.0 <= info["barPx"] <= 4.0
             and "사용 3,490,125원 · 매년 1/1 초기화" in txt0 and "기준일 2026-11-20" in txt0
             and info["btnTxt"] == "설정 수정" and info["fontSize"] >= 22 and info["fontWeight"] >= 700,
-            str(info and {k: info[k] for k in ("barW", "btnTxt", "fontSize", "fontWeight")}) + " / " + txt0.replace("\n", " ")[:180])
+            str(info and {k: info[k] for k in ("barW", "barPx", "barColor", "barCls", "btnTxt", "fontSize", "fontWeight")}) + " / " + txt0.replace("\n", " ")[:180])
     if width == 390:
         try:
             WELFARE_SHOT_DIR.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(WELFARE_SHOT_DIR / "01-mobile-390-card-welfare.png"))
+            WELFARE_BAR_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(WELFARE_BAR_SHOT_DIR / "01-mobile-390-welfare-bar.png"))
+        except Exception:
+            pass
+    else:
+        try:
+            WELFARE_BAR_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(WELFARE_BAR_SHOT_DIR / "01-desktop-1280-welfare-bar.png"))
         except Exception:
             pass
 
@@ -10983,6 +11007,10 @@ def run_welfare_demo(browser, name, width, height):
             and (cfg2.get(WELFARE_CARD_ID) or {}).get("baselineDate") == "2026-11-20"
             and (cfg2.get(WELFARE_CARD_ID) or {}).get("baselineUsed") == 3490125,
             str(info2 and (info2["limit"], info2["remaining"])) + " / " + str(cfg2.get(WELFARE_CARD_ID)))
+    r.check("한도 4,000,000원 → 잔여 비율 12.7% 막대 · 15% 미만 빨강 경고(low)",
+            info2 is not None and abs(info2["barPct"] - 12.7) < 0.05 and "잔여 12.7% · 사용 87.3%" in info2["text"]
+            and info2["barColor"] == WELFARE_RED and "low" in info2["barCls"],
+            str(info2 and {k: info2[k] for k in ("barW", "barColor", "barCls")}) + " / " + (info2["text"].replace("\n", " ")[:120] if info2 else ""))
     page.click(f'#viewRoot .welfare-card[data-welfare-card="{WELFARE_CARD_ID}"] [data-action="welfare-edit"]'); page.wait_for_timeout(220)
     page.fill('#welfareModal input[name="annualLimit"]', "3500000"); page.wait_for_timeout(120)
     page.click('#welfareModal button[type="submit"]'); page.wait_for_timeout(320)
@@ -11011,6 +11039,10 @@ def run_welfare_demo(browser, name, width, height):
             and f"{exp1['remaining']:,}원" in info4["remainTxt"] and f"사용 {exp1['used']:,}원" in txt4
             and (not exp1["baseline"] or "기준일 이후 +5,000원" in txt4),
             str(info4 and {k: info4[k] for k in ("used", "remaining", "extra", "remainTxt")}) + " / " + txt4.replace("\n", " ")[:180])
+    r.check("잔여 4,875원(0.1%) → 막대 0.1% · '잔여 0.1% · 사용 99.9%' · 빨강 슬리버 유지",
+            info4 is not None and abs(info4["barPct"] - 0.1) < 0.05 and "잔여 0.1% · 사용 99.9%" in txt4
+            and info4["barColor"] == WELFARE_RED and info4["barPx"] >= 2.0,
+            str(info4 and {k: info4[k] for k in ("barW", "barPx", "barColor")}) + " / " + txt4.replace("\n", " ")[:140])
 
     # ---------- 4) 복지카드 해제(체크 끔) → 카드 탭에서 사라짐 ----------
     page.click(f'#viewRoot .welfare-card[data-welfare-card="{WELFARE_CARD_ID}"] [data-action="welfare-edit"]'); page.wait_for_timeout(220)
@@ -11107,6 +11139,105 @@ def run_welfare_demo(browser, name, width, height):
     return r
 
 
+def _welfare_bar_shot(page, filename):
+    try:
+        WELFARE_BAR_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(WELFARE_BAR_SHOT_DIR / filename))
+    except Exception:
+        pass
+
+
+def _welfare_set_baseline_used(page, baseline_used, year, limit=3500000):
+    """데모 localStorage 의 은호행복 복지카드 기사용액을 바꿔 잔여 비율 경계를 만든다."""
+    page.evaluate("""({used, limit, year}) => {
+      const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
+      s.settings = s.settings || {};
+      s.settings.extra = s.settings.extra || {};
+      s.settings.extra.welfareCards = s.settings.extra.welfareCards || {};
+      s.settings.extra.welfareCards['cd_6'] = { enabled: true, annualLimit: limit, resetMonth: 1,
+        baselineDate: year + '-11-20', baselineYear: year, baselineUsed: used };
+      localStorage.setItem('couple-ledger-demo-v1', JSON.stringify(s));
+    }""", {"used": baseline_used, "limit": limit, "year": year})
+    page.reload(wait_until="load"); page.wait_for_timeout(480)
+    go_view(page, "cards", 390); page.wait_for_timeout(260)
+    return _welfare_card_info(page, WELFARE_CARD_ID)
+
+
+def run_welfare_bar_edges(browser):
+    """복지카드 게이지 반전(잔여 비율) — 경계 100% · 50% · 40% · 39.9% · 15% · 14.9% · 0원 · 한도 초과 (데모 390)."""
+    r = Runner("welfare-bar-edges: ")
+    ctx = browser.new_context(viewport={"width": 390, "height": 844})
+    page = ctx.new_page()
+    r.attach(page, "welfare-bar-edges")
+    page.goto(URL, wait_until="load"); page.wait_for_timeout(250)
+    enter_demo(page); page.wait_for_timeout(220)
+    year = page.evaluate("() => new Date().getFullYear()")
+
+    # 100% 잔여 (사용 0원)
+    info = _welfare_set_baseline_used(page, 0, year)
+    r.check("잔여 100% (사용 0원) — 막대 100.0% 꽉 참 · 청록(기본) · '잔여 100.0% · 사용 0.0%'",
+            info is not None and abs(info["barPct"] - 100.0) < 0.05 and info["barColor"] == WELFARE_GREEN
+            and info["barCls"] == "has-remain" and "잔여 100.0% · 사용 0.0%" in info["text"]
+            and info["barPx"] >= info["barWrapW"] - 1,
+            str(info and {k: info[k] for k in ("barW", "barPx", "barWrapW", "barColor", "barCls")}))
+
+    # 50% 잔여 — 막대 절반 · 청록
+    info = _welfare_set_baseline_used(page, 1750000, year)
+    r.check("잔여 50% — 막대 50.0% · 청록 · '잔여 50.0% · 사용 50.0%' · 막대 픽셀 폭이 트랙의 절반",
+            info is not None and abs(info["barPct"] - 50.0) < 0.05 and info["barColor"] == WELFARE_GREEN
+            and info["barCls"] == "has-remain" and "잔여 50.0% · 사용 50.0%" in info["text"]
+            and abs(info["barPx"] - info["barWrapW"] / 2) <= 2.0,
+            str(info and {k: info[k] for k in ("barW", "barPx", "barWrapW", "barColor", "barCls")}))
+    _welfare_bar_shot(page, "02-mobile-390-welfare-bar-50.png")
+
+    # 40% 경계 — 청록 유지 · 39.9% — 주황
+    info = _welfare_set_baseline_used(page, 2100000, year)
+    r.check("잔여 40% 경계 — 막대 40.0% · 청록(>= 40%)",
+            info is not None and abs(info["barPct"] - 40.0) < 0.05 and info["barColor"] == WELFARE_GREEN
+            and info["barCls"] == "has-remain" and "잔여 40.0% · 사용 60.0%" in info["text"],
+            str(info and {k: info[k] for k in ("barW", "barColor", "barCls")}))
+    info = _welfare_set_baseline_used(page, 2103500, year)
+    r.check("잔여 39.9% — 막대 39.9% · 주황 경고(warn)",
+            info is not None and abs(info["barPct"] - 39.9) < 0.05 and info["barColor"] == WELFARE_AMBER
+            and "warn" in info["barCls"] and "잔여 39.9% · 사용 60.1%" in info["text"],
+            str(info and {k: info[k] for k in ("barW", "barColor", "barCls")}) + " / " + (info["text"].replace("\n", " ")[:120] if info else ""))
+
+    # 15% 경계 — 주황 · 14.9% — 빨강
+    info = _welfare_set_baseline_used(page, 2975000, year)
+    r.check("잔여 15% 경계 — 막대 15.0% · 주황(15~39%) · '잔여 15.0% · 사용 85.0%'",
+            info is not None and abs(info["barPct"] - 15.0) < 0.05 and info["barColor"] == WELFARE_AMBER
+            and "warn" in info["barCls"] and "잔여 15.0% · 사용 85.0%" in info["text"],
+            str(info and {k: info[k] for k in ("barW", "barColor", "barCls")}) + " / " + (info["text"].replace("\n", " ")[:120] if info else ""))
+    _welfare_bar_shot(page, "03-mobile-390-welfare-bar-15.png")
+    info = _welfare_set_baseline_used(page, 2978500, year)
+    r.check("잔여 14.9% — 막대 14.9% · 빨강 경고(low)",
+            info is not None and abs(info["barPct"] - 14.9) < 0.05 and info["barColor"] == WELFARE_RED
+            and "low" in info["barCls"] and "잔여 14.9% · 사용 85.1%" in info["text"],
+            str(info and {k: info[k] for k in ("barW", "barColor", "barCls")}) + " / " + (info["text"].replace("\n", " ")[:120] if info else ""))
+
+    # 잔여 0원 — 막대 완전히 빔(폭 0px · min-width 미적용) · 빨강
+    info = _welfare_set_baseline_used(page, 3500000, year)
+    r.check("잔여 0원(한도 정확히 소진) — 막대 0.0% 완전히 빔(폭 0px · has-remain 없음) · 빨강 · '잔여 0.0% · 사용 100.0%'",
+            info is not None and info["remaining"] == 0 and abs(info["barPct"]) < 0.05
+            and info["barPx"] <= 0.5 and "has-remain" not in info["barCls"] and info["barColor"] == WELFARE_RED
+            and "잔여 0.0% · 사용 100.0%" in info["text"] and "한도 초과" not in info["text"],
+            str(info and {k: info[k] for k in ("remaining", "barW", "barPx", "barCls", "barColor")}) + " / " + (info["text"].replace("\n", " ")[:120] if info else ""))
+    _welfare_bar_shot(page, "04-mobile-390-welfare-bar-zero.png")
+
+    # 한도 초과 — 막대 0% · 빨강(over) · 한도 초과 금액
+    info = _welfare_set_baseline_used(page, 3600000, year)
+    r.check("한도 초과(3,600,000원 사용) — 막대 0.0% 빔 · 빨강(over) · '한도 초과 100,000원'",
+            info is not None and info["remaining"] == 0 and abs(info["barPct"]) < 0.05 and info["barPx"] <= 0.5
+            and "over" in info["barCls"] and info["barColor"] == WELFARE_RED
+            and "잔여 0.0% · 사용 102.9%" in info["text"] and "한도 초과 100,000원" in info["text"],
+            str(info and {k: info[k] for k in ("remaining", "barW", "barPx", "barCls", "barColor")}) + " / " + (info["text"].replace("\n", " ")[:140] if info else ""))
+    _welfare_bar_shot(page, "05-mobile-390-welfare-bar-over.png")
+
+    r.check("welfare-bar-edges 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
+    ctx.close()
+    return r
+
+
 def run_welfare_rollover(browser):
     """연도 전환(2027-01-05 고정 Date) — 복지카드 한도 3,500,000원 리셋 · 그 해 거래만 차감 (데모)."""
     r = Runner("welfare-rollover: ")
@@ -11126,11 +11257,12 @@ def run_welfare_rollover(browser):
     enter_demo(page); page.wait_for_timeout(220)
     go_view(page, "cards", 390); page.wait_for_timeout(250)
     info = _welfare_card_info(page, WELFARE_CARD_ID)
-    r.check("2027년(1/5) 전환 — 은호행복 복지카드가 3,500,000원으로 리셋(기준일 기사용액 미적용 · 사용 0원 · 0.0% 사용)",
+    r.check("2027년(1/5) 전환 — 은호행복 복지카드가 3,500,000원으로 리셋(기준일 기사용액 미적용 · 사용 0원 · 잔여 100.0% 막대 꽉 참 · 청록)",
             info is not None and info["year"] == 2027 and info["baseline"] is False and info["used"] == 0
-            and info["remaining"] == 3500000 and "3,500,000원" in info["remainTxt"] and "0.0% 사용" in info["text"]
-            and "기준일" not in info["text"],
-            str(info and {k: info[k] for k in ("year", "baseline", "used", "remaining", "remainTxt")}))
+            and info["remaining"] == 3500000 and "3,500,000원" in info["remainTxt"]
+            and "잔여 100.0% · 사용 0.0%" in info["text"] and "기준일" not in info["text"]
+            and abs(info["barPct"] - 100.0) < 0.05 and info["barColor"] == WELFARE_GREEN and "has-remain" in info["barCls"],
+            str(info and {k: info[k] for k in ("year", "baseline", "used", "remaining", "remainTxt", "barW", "barColor")}))
     page.evaluate("""() => {
       const s = JSON.parse(localStorage.getItem('couple-ledger-demo-v1'));
       const c = s.categories.find(x => x.parent === '식비' && x.name === '외식') || s.categories[0];
@@ -11145,6 +11277,10 @@ def run_welfare_rollover(browser):
             info2 is not None and info2["used"] == 12000 and info2["remaining"] == 3488000
             and info2["extra"] == 12000 and "3,488,000원" in info2["remainTxt"] and info2["baseline"] is False,
             str(info2 and {k: info2[k] for k in ("used", "remaining", "extra", "remainTxt")}))
+    r.check("2027년 12,000원 사용 후 게이지 — 잔여 99.7% 막대(청록) · '잔여 99.7% · 사용 0.3%'",
+            info2 is not None and abs(info2["barPct"] - 99.7) < 0.05 and info2["barColor"] == WELFARE_GREEN
+            and "잔여 99.7% · 사용 0.3%" in info2["text"],
+            str(info2 and {k: info2[k] for k in ("barW", "barColor")}) + " / " + (info2["text"].replace("\n", " ")[:120] if info2 else ""))
     r.check("welfare-rollover 가로 넘침 0", r.overflow(page) <= 0, str(r.overflow(page)))
     ctx.close()
     return r
@@ -11176,9 +11312,10 @@ def run_welfare_supabase_mock(browser):
 
     go_view(page, "cards", 390); page.wait_for_timeout(260)
     info = _welfare_card_info(page, wcard)
-    r.check("mock 카드 탭 — DB 카드 은호행복(하나 6913)이 복지카드 기본값으로 잔여 9,875원 / 3,500,000원 표시",
-            info is not None and info["limit"] == 3500000 and info["used"] == exp0["used"] and info["remaining"] == exp0["remaining"],
-            str(info and {k: info[k] for k in ("limit", "used", "remaining", "baseline")}))
+    r.check("mock 카드 탭 — DB 카드 은호행복(하나 6913)이 복지카드 기본값으로 잔여 9,875원 / 3,500,000원 표시 · 잔여 0.3% 막대 빨강",
+            info is not None and info["limit"] == 3500000 and info["used"] == exp0["used"] and info["remaining"] == exp0["remaining"]
+            and abs(info["barPct"] - 0.3) < 0.05 and info["barColor"] == WELFARE_RED,
+            str(info and {k: info[k] for k in ("limit", "used", "remaining", "baseline", "barW", "barColor")}))
     page.click(f'#viewRoot .welfare-card[data-welfare-card="{wcard}"] [data-action="welfare-edit"]'); page.wait_for_timeout(240)
     page.fill('#welfareModal input[name="annualLimit"]', "4000000"); page.wait_for_timeout(120)
     page.click('#welfareModal button[type="submit"]'); page.wait_for_timeout(700)
@@ -11195,9 +11332,10 @@ def run_welfare_supabase_mock(browser):
             and saved_wf.get("baselineUsed") == 3490125 and saved_wf.get("resetMonth") == 1,
             str(saved_wf))
     info2 = _welfare_card_info(page, wcard)
-    r.check("mock 한도 4,000,000원 저장 후 잔여액 즉시 509,875원 갱신",
-            info2 is not None and info2["limit"] == 4000000 and info2["remaining"] == 4000000 - exp0["used"],
-            str(info2 and (info2["limit"], info2["remaining"])))
+    r.check("mock 한도 4,000,000원 저장 후 잔여액 즉시 509,875원 갱신 · 잔여 12.7% 막대 빨강",
+            info2 is not None and info2["limit"] == 4000000 and info2["remaining"] == 4000000 - exp0["used"]
+            and abs(info2["barPct"] - 12.7) < 0.05 and info2["barColor"] == WELFARE_RED,
+            str(info2 and (info2["limit"], info2["remaining"], info2["barW"], info2["barColor"])))
 
     go_view(page, "settings", 390); page.wait_for_timeout(200)
     open_settings_tab(page, "master"); page.wait_for_timeout(150)
@@ -11225,9 +11363,10 @@ def run_welfare_supabase_mock(browser):
     go_view(page, "cards", 390); page.wait_for_timeout(260)
     exp3 = _welfare_expected(limit=4000000, extra=5000, year=cy)
     info3 = _welfare_card_info(page, wcard)
-    r.check("mock 기준일 이후 은호행복 5,000원 거래 → 잔여액 5,000원 즉시 추가 차감",
-            info3 is not None and info3["used"] == exp3["used"] and info3["remaining"] == exp3["remaining"] and info3["extra"] == 5000,
-            str(info3 and {k: info3[k] for k in ("used", "remaining", "extra")}))
+    r.check("mock 기준일 이후 은호행복 5,000원 거래 → 잔여액 5,000원 즉시 추가 차감 · 잔여 12.6% 막대",
+            info3 is not None and info3["used"] == exp3["used"] and info3["remaining"] == exp3["remaining"] and info3["extra"] == 5000
+            and abs(info3["barPct"] - 12.6) < 0.05 and info3["barColor"] == WELFARE_RED,
+            str(info3 and {k: info3[k] for k in ("used", "remaining", "extra", "barW", "barColor")}))
     r.check("운영 DB 쓰기 0회 — 모든 Supabase REST 요청은 브라우저 mock 이 응답",
             len(mock.rest(table="ledger_settings")) >= 1 and len(mock.rest(table="ledger_cards")) >= 1,
             f"settings={len(mock.rest(table='ledger_settings'))} cards={len(mock.rest(table='ledger_cards'))}")
@@ -11355,6 +11494,7 @@ def main() -> int:
         if want("welfare"):
             for name, w, h in (("mobile390", 390, 844), ("desktop1280", 1280, 900)):
                 runners.append(run_welfare_demo(browser, name, w, h))
+            runners.append(run_welfare_bar_edges(browser))
             runners.append(run_welfare_rollover(browser))
             runners.append(run_welfare_supabase_mock(browser))
 
